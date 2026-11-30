@@ -5,6 +5,7 @@ import { KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import { useChatConversation } from "@/components/chatbot/useChatConversation";
 
+import { ChatHistoryButton } from "./ChatHistoryButton";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { AssistantMark, ChatThinking } from "./ChatThinking";
 
@@ -146,9 +147,18 @@ export function DashboardChatBox({ companyName }: { companyName?: string }) {
                 ) : null,
               )}
               {chat.status === "error" && chat.error && (
-                <p role="alert" className="st-rise rounded-md border border-status-danger-border bg-status-danger-bg px-[var(--space-md)] py-[var(--space-sm)] text-body-sm text-content-primary">
-                  {chat.error}
-                </p>
+                <div role="alert" className="st-rise flex flex-wrap items-center justify-between gap-[var(--space-sm)] rounded-md border border-status-danger-border bg-status-danger-bg px-[var(--space-md)] py-[var(--space-xs)] text-body-sm text-content-primary">
+                  <span className="py-[var(--space-xs)]">{chat.error}</span>
+                  {chat.retry && (
+                    <button
+                      type="button"
+                      onClick={chat.retry}
+                      className="inline-flex min-h-11 cursor-pointer items-center rounded-md px-[var(--space-sm)] font-semibold text-content-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      Try again
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -201,6 +211,7 @@ export function DashboardChatBox({ companyName }: { companyName?: string }) {
               <span className="hidden truncate text-body-sm text-content-primary/70 md:inline">Changes always ask you first.</span>
             </div>
             <div className="flex shrink-0 items-center gap-[var(--space-xs)]">
+              <ChatHistoryButton disabled={chat.streaming} />
               {hasMessages && (
                 <button
                   type="button"

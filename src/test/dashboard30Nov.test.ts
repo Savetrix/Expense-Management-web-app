@@ -389,3 +389,26 @@ describe("Use ScanTrix in your AI app", () => {
     assert.doesNotMatch(prompt, /Bearer |token=|api[_-]?key=|eyJ/i);
   });
 });
+
+// ── when the connection drops (30 Nov, after "Failed to fetch" on the preview) ──
+
+import { CONFIRM_LOST_MESSAGE, OFFLINE_MESSAGE } from "../components/chatbot/chatTurn";
+
+describe("Chat box: a dropped connection", () => {
+  const failing = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+
+  it("says so in plain words, never the browser's 'Failed to fetch'", async () => {
+    const actions: { type?: string; payload?: unknown }[] = [];
+    const result = await runChatTurn((a) => actions.push(a as never), { text: "Add a team member", history: [], extra: {}, post: failing });
+    assert.equal(result.failed, true);
+    assert.equal(actions.find((a) => a.type === "chat/streamFailed")?.payload, OFFLINE_MESSAGE);
+  });
+
+  it("for a confirmation, warns that the change may already have gone through", async () => {
+    const actions: { type?: string; payload?: unknown }[] = [];
+    await runChatTurn((a) => actions.push(a as never), { text: "Yes, proceed.", history: [], extra: {}, post: failing, confirming: true });
+    assert.equal(actions.find((a) => a.type === "chat/streamFailed")?.payload, CONFIRM_LOST_MESSAGE);
+  });
+});

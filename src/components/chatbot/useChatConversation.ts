@@ -26,6 +26,8 @@ export function useChatConversation(companyName?: string) {
   const streaming = status === "streaming";
   // The step the server is on now ("list_invoices"…), for the live status line; null between turns.
   const [step, setStep] = useState<string | null>(null);
+  // The message to send again after a failed turn; never a confirmation, which may already have run.
+  const [retryText, setRetryText] = useState<string | null>(null);
   const stopRef = useRef<AbortController | null>(null);
 
   // send() can be re-invoked from confirmPending() well after the render that
@@ -46,10 +48,11 @@ export function useChatConversation(companyName?: string) {
     if (!text || streamingRef.current || !accessToken || !qbConnectionId) return;
     streamingRef.current = true;
     setStep(null);
+    setRetryText(null);
     const stopper = new AbortController();
     stopRef.current = stopper;
     const history = messagesRef.current.map((m) => ({ role: m.role, content: m.content }));
-    const { confirm } = await runChatTurn(dispatch, {
+    const { confirm, failed } = await runChatTurn(dispatch, {
       text,
       history,
       extra: {
@@ -63,7 +66,9 @@ export function useChatConversation(companyName?: string) {
       post: (body, signal) => authFetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", "X-QB-Id": qbConnectionId }, body, signal }),
       onStep: setStep,
       signal: stopper.signal,
+      confirming: opts.userConfirmed === true,
     });
+    if (failed && !opts.userConfirmed) setRetryText(text);
     streamingRef.current = false;
     stopRef.current = null;
     setStep(null);
@@ -97,8 +102,13 @@ export function useChatConversation(companyName?: string) {
     providerName: provider.name,
     step,
     send,
+    /** Sends the failed message again; null when there is nothing safe to resend. */
+    retry: retryText ? () => void send(retryText) : null,
     /** Stops waiting for the reply in progress. */
     stop: () => stopRef.current?.abort(),
-    newChat: () => dispatch(startNewConversation()),
+    newChat: () => {
+      setRetryText(null);
+      dispatch(startNewConversation());
+    },
   };
 }

@@ -49,10 +49,10 @@ export function agentSetupPrompt(url = MCP_SERVER_URL): string {
     `- Any other agent: ${anyAgentCommand(url)}`,
     "",
     "If you are a chat app and can't change your own settings, say so and walk me through it:",
-    `- Claude: open ${claudeConnectorLink(url)} and click Add, then Connect.`,
+    `- Claude: open ${claudeConnectorLink(url)} and click Add. Then click Connect on the ScanTrix connector: a ScanTrix sign-in window opens. If nothing opens, the browser blocked the pop-up: allow pop-ups for claude.ai (Safari blocks them by default) and click Connect again. Finish signing in in the same browser.`,
     "- ChatGPT: in Settings, add a custom MCP server (connector) with the URL above and OAuth sign-in. Some plans need Developer mode, or an admin to allow it.",
     "",
-    `Then call the read-only tool ${CHECK_TOOL} and tell me which companies I can use.`,
+    `Then call the read-only tool ${CHECK_TOOL} and tell me which companies I can use. (ScanTrix used to be called Savetrix, so its tools start with "savetrix_"; that is expected.)`,
     "Never ask for my password or a token. Ask me before you post, reject, invite or remove anyone, or change my plan.",
     "Check that the server URL is exactly the one above before you connect.",
   ].join("\n");

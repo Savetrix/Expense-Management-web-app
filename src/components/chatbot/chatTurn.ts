@@ -21,11 +21,20 @@ export interface ChatTurnInput {
   onStep?: (tool: string) => void;
   /** Aborting it stops waiting for the reply (the "Stop" button). */
   signal?: AbortSignal;
+  /** True when this turn confirms an action ("Yes, proceed."): a lost answer may mean it already ran. */
+  confirming?: boolean;
 }
+
+/** The browser's own wording ("Failed to fetch", "Load failed") never reaches the person. */
+export const OFFLINE_MESSAGE = "ScanTrix couldn't reach the server. Check your connection, then try again.";
+export const CONFIRM_LOST_MESSAGE =
+  "ScanTrix lost the connection while doing that, so it may or may not have gone through. Check the record before you ask again.";
 
 export interface ChatTurnResult {
   /** Set when the reply asks the person to confirm an action. */
   confirm: { description: string; ticket?: string } | null;
+  /** The turn ended in an error (not a Stop). */
+  failed?: boolean;
 }
 
 type Dispatch = (action: unknown) => unknown;
@@ -81,8 +90,11 @@ export async function runChatTurn(dispatch: Dispatch, input: ChatTurnInput): Pro
       dispatch(streamCompleted());
       return { confirm: null };
     }
-    dispatch(streamFailed(err instanceof Error ? err.message : "Something went wrong. Please try again."));
-    return { confirm: null };
+    // A TypeError here is the network: no answer came back at all.
+    const offline = err instanceof TypeError;
+    const message = offline ? (input.confirming ? CONFIRM_LOST_MESSAGE : OFFLINE_MESSAGE) : err instanceof Error ? err.message : "Something went wrong. Please try again.";
+    dispatch(streamFailed(message));
+    return { confirm: null, failed: true };
   } finally {
     // Persist once per completed turn — NOT per streamed token — and on the
     // failure path too, so a question whose answer errored is still in the

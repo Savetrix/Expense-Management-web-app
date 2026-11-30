@@ -142,7 +142,7 @@ export function ConnectAiDialog({ open, onClose }: { open: boolean; onClose: () 
                       Choose <B>Add to Claude</B>. Claude opens its <B>Add custom connector</B> screen with ScanTrix filled in.
                     </>,
                     <>
-                      Choose <B>Add</B>, then <B>Connect</B>, and sign in with ScanTrix.
+                      Choose <B>Add</B>. Then choose <B>Connect</B> on the ScanTrix connector: a ScanTrix sign-in window opens. Sign in there, in the same browser.
                     </>,
                   ]}
                 />
@@ -152,7 +152,8 @@ export function ConnectAiDialog({ open, onClose }: { open: boolean; onClose: () 
                   <ExternalLink size={16} strokeWidth={2} aria-hidden />
                 </a>
                 <p className="text-body-sm text-content-primary/70">
-                  On Team and Enterprise plans, a Claude owner adds it once for everyone. Added in Claude, it also shows up in Claude Code.
+                  No sign-in window? Your browser blocked the pop-up: allow pop-ups for claude.ai (Safari blocks them by default), then choose Connect again.
+                  On Team and Enterprise plans, a Claude owner adds it once for everyone.
                 </p>
               </>
             )}
