@@ -360,21 +360,32 @@ describe("Chat box: what ScanTrix says while it works", () => {
 
 // ── using ScanTrix from an AI app (MCP) ───────────────────────────────────
 
-import { MCP_SERVER_URL, agentSetupPrompt, claudeCodeCommand, cursorInstallLink } from "../lib/agentSetup";
+import { MCP_SERVER_URL, agentSetupPrompt, claudeCodeCommand, claudeConnectorLink, codexCommand, connectPlaybook, cursorInstallLink, vscodeInstallLink } from "../lib/agentSetup";
 
 describe("Use ScanTrix in your AI app", () => {
   it("the Cursor link installs exactly the ScanTrix MCP server", () => {
     const link = new URL(cursorInstallLink());
     assert.equal(link.protocol, "cursor:");
-    assert.equal(link.searchParams.get("name"), "ScanTrix");
+    assert.equal(link.searchParams.get("name"), "scantrix");
     assert.deepEqual(JSON.parse(Buffer.from(link.searchParams.get("config")!, "base64").toString("utf8")), { url: MCP_SERVER_URL });
   });
 
+  it("the VS Code and Claude links carry exactly the ScanTrix server", () => {
+    const vscode = new URL(vscodeInstallLink());
+    assert.deepEqual(JSON.parse(vscode.searchParams.get("config")!), { type: "http", url: MCP_SERVER_URL });
+    const claude = new URL(claudeConnectorLink());
+    assert.equal(claude.hostname, "claude.ai");
+    assert.equal(claude.searchParams.get("connectorUrl"), MCP_SERVER_URL);
+    assert.equal(claude.searchParams.get("connectorName"), "ScanTrix");
+  });
+
   it("the copied text names the server and how to add it, and carries no secret", () => {
+    assert.ok(agentSetupPrompt().includes(codexCommand()));
+    assert.ok(connectPlaybook().includes(agentSetupPrompt()), "the /connect.md page says the same as the copied text");
     const prompt = agentSetupPrompt();
     assert.ok(prompt.includes(MCP_SERVER_URL));
     assert.ok(prompt.includes(claudeCodeCommand()));
-    assert.match(prompt, /Never ask me for my ScanTrix password/);
+    assert.match(prompt, /Never ask for my password or a token/);
     assert.doesNotMatch(prompt, /Bearer |token=|api[_-]?key=|eyJ/i);
   });
 });

@@ -1,22 +1,23 @@
 "use client";
 
-import { Check, Copy, ExternalLink, MessageSquare, Plug, Sparkles } from "lucide-react";
+import { Check, Code2, Copy, ExternalLink, MessageSquare, Plug, Sparkles, SquareTerminal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { BrandIcon } from "@/components/icons/BrandIcon";
 import { Modal } from "@/components/v2/ui";
-import { MCP_SERVER_URL, agentSetupPrompt, claudeCodeCommand, cursorInstallLink } from "@/lib/agentSetup";
+import { MCP_SERVER_URL, agentSetupPrompt, anyAgentCommand, claudeCodeCommand, claudeConnectorLink, codexCommand, cursorInstallLink, vscodeInstallLink } from "@/lib/agentSetup";
 
 import { copyText } from "./copyText";
 
-type AppKey = "claude" | "chatgpt" | "cursor" | "claude-code" | "other";
+type AppKey = "claude" | "chatgpt" | "cursor" | "vscode" | "terminal" | "other";
 
 const APPS: { key: AppKey; label: string; icon: ReactNode }[] = [
   { key: "claude", label: "Claude", icon: <BrandIcon name="claude" size={16} /> },
   { key: "chatgpt", label: "ChatGPT", icon: <MessageSquare size={16} strokeWidth={2} aria-hidden /> },
   { key: "cursor", label: "Cursor", icon: <BrandIcon name="cursor" size={16} monochrome /> },
-  { key: "claude-code", label: "Claude Code", icon: <BrandIcon name="claude-code" size={16} /> },
-  { key: "other", label: "Other apps", icon: <Plug size={16} strokeWidth={2} aria-hidden /> },
+  { key: "vscode", label: "VS Code", icon: <Code2 size={16} strokeWidth={2} aria-hidden /> },
+  { key: "terminal", label: "Terminal", icon: <SquareTerminal size={16} strokeWidth={2} aria-hidden /> },
+  { key: "other", label: "Other", icon: <Plug size={16} strokeWidth={2} aria-hidden /> },
 ];
 
 const EXAMPLES = ["What invoices are pending review?", "Show this month's spend by vendor.", "Which invoices failed to post?"];
@@ -38,6 +39,17 @@ function Steps({ items }: { items: ReactNode[] }) {
 
 const B = ({ children }: { children: ReactNode }) => <span className="font-semibold text-content-primary">{children}</span>;
 
+function Command({ text, label }: { text: string; label: string }) {
+  return (
+    <div className="flex items-center gap-[var(--space-sm)]">
+      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-md border border-border bg-surface-alt px-[var(--space-sm)] py-[var(--space-sm)] font-mono text-body-sm text-content-primary">{text}</code>
+      <button type="button" className={SECONDARY} onClick={() => void copyText(text, "Command copied.")} aria-label={`Copy the ${label} command`}>
+        <Copy size={16} strokeWidth={2} aria-hidden />
+      </button>
+    </div>
+  );
+}
+
 /** The "Copy for your AI agent" button: the text that lets an AI agent set up ScanTrix by itself. */
 export function CopyForAgentButton({ className = "" }: { className?: string }) {
   const [copied, setCopied] = useState(false);
@@ -45,15 +57,15 @@ export function CopyForAgentButton({ className = "" }: { className?: string }) {
     <button
       type="button"
       onClick={async () => {
-        if (await copyText(agentSetupPrompt(), "Copied. Paste it into Claude, ChatGPT, Cursor or Claude Code.")) {
+        if (await copyText(agentSetupPrompt(), "Copied. Paste it into Claude, ChatGPT, Cursor, Claude Code or Codex.")) {
           setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
+          setTimeout(() => setCopied(false), 3000);
         }
       }}
       className={className || SECONDARY}
     >
       {copied ? <Check size={16} strokeWidth={2.25} aria-hidden /> : <Copy size={16} strokeWidth={2} aria-hidden />}
-      {copied ? "Copied" : "Copy for your AI agent"}
+      {copied ? "Paste it into your agent" : "Copy for your AI agent"}
     </button>
   );
 }
@@ -94,7 +106,10 @@ export function ConnectAiDialog({ open, onClose }: { open: boolean; onClose: () 
 
         <section className="flex flex-col gap-[var(--space-sm)] rounded-lg border border-border bg-surface-alt p-[var(--space-md)]">
           <p className="text-body-sm font-semibold text-content-primary">The quick way</p>
-          <p className="text-body-sm text-content-primary/80">Copy this and paste it into your AI agent. It sets itself up, or tells you the two clicks it needs.</p>
+          <p className="text-body-sm text-content-primary/80">
+            Copy this and paste it into your AI agent. Coding agents like Claude Code, Codex and Cursor set themselves up. Chat apps like Claude and
+            ChatGPT walk you through the two clicks they need.
+          </p>
           <CopyForAgentButton className={`${PRIMARY} self-start`} />
         </section>
 
@@ -124,21 +139,21 @@ export function ConnectAiDialog({ open, onClose }: { open: boolean; onClose: () 
                 <Steps
                   items={[
                     <>
-                      In Claude, open <B>Settings</B> then <B>Connectors</B>.
-                    </>,
-                    <>
-                      Choose <B>Add custom connector</B>. Name it <B>ScanTrix</B> and paste the link.
+                      Choose <B>Add to Claude</B>. Claude opens its <B>Add custom connector</B> screen with ScanTrix filled in.
                     </>,
                     <>
                       Choose <B>Add</B>, then <B>Connect</B>, and sign in with ScanTrix.
                     </>,
                   ]}
                 />
-                <p className="text-body-sm text-content-primary/70">On Team and Enterprise plans, a Claude owner adds it once in Organization settings.</p>
-                <button type="button" className={`${PRIMARY} self-start`} onClick={() => void copyLinkAndOpen("https://claude.ai")}>
-                  Copy link and open Claude
+                <a href={claudeConnectorLink()} target="_blank" rel="noopener noreferrer" className={`${PRIMARY} self-start`}>
+                  <BrandIcon name="claude" size={16} />
+                  Add to Claude
                   <ExternalLink size={16} strokeWidth={2} aria-hidden />
-                </button>
+                </a>
+                <p className="text-body-sm text-content-primary/70">
+                  On Team and Enterprise plans, a Claude owner adds it once for everyone. Added in Claude, it also shows up in Claude Code.
+                </p>
               </>
             )}
             {app === "chatgpt" && (
@@ -146,17 +161,15 @@ export function ConnectAiDialog({ open, onClose }: { open: boolean; onClose: () 
                 <Steps
                   items={[
                     <>
-                      In ChatGPT, open <B>Settings</B>, then <B>Apps &amp; Connectors</B>, then <B>Advanced settings</B>, and turn on <B>Developer mode</B>.
+                      In ChatGPT, open <B>Settings</B> and find where you add a <B>custom MCP server</B> (connector).
                     </>,
                     <>
-                      Create a connector named <B>ScanTrix</B>, paste the link, and sign in with ScanTrix.
+                      Name it <B>ScanTrix</B>, paste the link, choose <B>OAuth</B>, and sign in with ScanTrix.
                     </>,
-                    <>
-                      In a new chat, open <B>+</B>, choose <B>Developer mode</B>, and turn on ScanTrix.
-                    </>,
+                    "In a chat, turn ScanTrix on from the + menu.",
                   ]}
                 />
-                <p className="text-body-sm text-content-primary/70">Developer mode needs a paid ChatGPT plan. In a company workspace, an admin turns it on first.</p>
+                <p className="text-body-sm text-content-primary/70">Some ChatGPT plans need Developer mode, and in a company workspace an admin may need to allow it first.</p>
                 <button type="button" className={`${PRIMARY} self-start`} onClick={() => void copyLinkAndOpen("https://chatgpt.com")}>
                   Copy link and open ChatGPT
                   <ExternalLink size={16} strokeWidth={2} aria-hidden />
@@ -182,29 +195,49 @@ export function ConnectAiDialog({ open, onClose }: { open: boolean; onClose: () 
                 <p className="text-body-sm text-content-primary/70">Nothing happened? In Cursor, open Settings, then MCP, add a new server, and paste the link.</p>
               </>
             )}
-            {app === "claude-code" && (
+            {app === "vscode" && (
               <>
-                <Steps items={["Run this command in your terminal.", <>Start Claude Code, type <B>/mcp</B>, choose scantrix and sign in.</>]} />
-                <div className="flex items-center gap-[var(--space-sm)]">
-                  <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-md border border-border bg-surface-alt px-[var(--space-sm)] py-[var(--space-sm)] font-mono text-body-sm text-content-primary">
-                    {claudeCodeCommand()}
-                  </code>
-                  <button type="button" className={SECONDARY} onClick={() => void copyText(claudeCodeCommand(), "Command copied.")} aria-label="Copy the command">
-                    <Copy size={16} strokeWidth={2} aria-hidden />
-                  </button>
-                </div>
+                <Steps
+                  items={[
+                    <>
+                      Choose <B>Add to VS Code</B>. VS Code opens and shows ScanTrix; choose <B>Install</B>.
+                    </>,
+                    "Sign in with ScanTrix when VS Code asks.",
+                  ]}
+                />
+                <a href={vscodeInstallLink()} target="_blank" rel="noopener noreferrer" className={`${PRIMARY} self-start`}>
+                  Add to VS Code
+                  <ExternalLink size={16} strokeWidth={2} aria-hidden />
+                </a>
+                <p className="text-body-sm text-content-primary/70">Or run <B>MCP: Add Server</B>, choose HTTP, paste the link and choose Global.</p>
+              </>
+            )}
+            {app === "terminal" && (
+              <>
+                <p className="text-body-sm text-content-primary/80">
+                  <B>Claude Code</B>: run this, then type <B>/mcp</B>, choose scantrix and sign in.
+                </p>
+                <Command text={claudeCodeCommand()} label="Claude Code" />
+                <p className="text-body-sm text-content-primary/80">
+                  <B>Codex</B>: run this, then <B>codex mcp login scantrix</B> to sign in.
+                </p>
+                <Command text={codexCommand()} label="Codex" />
               </>
             )}
             {app === "other" && (
-              <Steps
-                items={[
-                  "Any app that supports remote MCP servers works.",
-                  <>
-                    Add a server named <B>ScanTrix</B> with the link below. Its type is <B>Streamable HTTP</B>.
-                  </>,
-                  "Sign in with ScanTrix when the app asks. No API key is needed.",
-                ]}
-              />
+              <>
+                <Steps
+                  items={[
+                    "Any app that supports remote MCP servers works.",
+                    <>
+                      Add a server named <B>ScanTrix</B> with the link below. Its type is <B>Streamable HTTP</B>.
+                    </>,
+                    "Sign in with ScanTrix when the app asks. No API key is needed.",
+                  ]}
+                />
+                <p className="text-body-sm text-content-primary/80">Or set up every agent on this computer at once:</p>
+                <Command text={anyAgentCommand()} label="add-mcp" />
+              </>
             )}
           </div>
 

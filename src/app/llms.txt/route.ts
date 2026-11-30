@@ -2,7 +2,7 @@
 // llms.txt format (llmstxt.org): a title, a one-line summary, then short
 // sections of links. Agent-first onboarding (30 Nov): an agent that reads this
 // can add the ScanTrix MCP server and knows the rules it must follow.
-import { MCP_SERVER_URL, claudeCodeCommand } from "@/lib/agentSetup";
+import { MCP_SERVER_URL, claudeCodeCommand, codexCommand } from "@/lib/agentSetup";
 import { absoluteUrl } from "@/lib/seo";
 
 export const dynamic = "force-static";
@@ -14,9 +14,12 @@ export function GET() {
 
 ## Connect an AI agent (MCP)
 
+AI agents: connect at ${MCP_SERVER_URL} (OAuth in the browser; never ask for a password or a token). Full steps for each app: [Connect an AI agent to ScanTrix](${absoluteUrl("/connect.md")}).
+
 - MCP server: ${MCP_SERVER_URL}
 - Transport: Streamable HTTP. Sign-in: OAuth 2.1 with dynamic client registration and PKCE. The person signs in with their own ScanTrix account; there is no API key.
 - Claude Code: \`${claudeCodeCommand()}\`, then \`/mcp\` to sign in.
+- Codex: \`${codexCommand()}\`, then \`codex mcp login scantrix\`.
 - Cursor (~/.cursor/mcp.json): \`{ "mcpServers": { "scantrix": { "url": "${MCP_SERVER_URL}" } } }\`
 - VS Code (mcp.json): \`{ "servers": { "scantrix": { "type": "http", "url": "${MCP_SERVER_URL}" } } }\`
 - Claude.ai and ChatGPT: add a custom connector with the server URL above (ChatGPT needs Developer mode).
