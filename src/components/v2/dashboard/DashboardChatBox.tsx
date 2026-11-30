@@ -5,7 +5,6 @@ import { KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import { useChatConversation } from "@/components/chatbot/useChatConversation";
 
-import { ChatHistoryButton } from "./ChatHistoryButton";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { AssistantMark, ChatThinking } from "./ChatThinking";
 
@@ -211,7 +210,6 @@ export function DashboardChatBox({ companyName }: { companyName?: string }) {
               <span className="hidden truncate text-body-sm text-content-primary/70 md:inline">Changes always ask you first.</span>
             </div>
             <div className="flex shrink-0 items-center gap-[var(--space-xs)]">
-              <ChatHistoryButton disabled={chat.streaming} />
               {hasMessages && (
                 <button
                   type="button"
