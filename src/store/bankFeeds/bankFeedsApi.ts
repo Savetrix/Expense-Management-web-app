@@ -402,10 +402,10 @@ export const fetchVendorMemory = createAsyncThunk<MemoryVote[], string, { state:
   },
 );
 
-export type FeatureKey = "aiPrefill" | "receiptWarning" | "autoMatch" | "transferSuggestions";
+export type FeatureKey = "aiPrefill" | "receiptWarning" | "autoMatch" | "transferSuggestions" | "newDashboard";
 export type FeaturesDto = Record<FeatureKey, boolean>;
 /** Before the settings load (or on an older server): everything off, as for a company that never switched them on. */
-export const ALL_FEATURES_OFF: FeaturesDto = { aiPrefill: false, receiptWarning: false, autoMatch: false, transferSuggestions: false };
+export const ALL_FEATURES_OFF: FeaturesDto = { aiPrefill: false, receiptWarning: false, autoMatch: false, transferSuggestions: false, newDashboard: false };
 
 export interface SuggestionSettingsDto {
   autoClassification: AutoClassification;

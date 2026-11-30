@@ -1,7 +1,7 @@
 // GET /api/suggestion-settings — the company's Smart Suggestions settings:
 //   { autoClassification: "off" | "suggest" | "fill", features, canChange }.
 // PUT /api/suggestion-settings — { autoClassification?, features? }. Owner or Admin only.
-//   features: { aiPrefill, receiptWarning, autoMatch, transferSuggestions } (each on unless false).
+//   features: { aiPrefill, receiptWarning, autoMatch, transferSuggestions, newDashboard } (each off unless true).
 //   Applied to the lines to review at once: Off clears every suggestion,
 //   Suggest only takes back what ScanTrix filled in by itself.
 import { can } from "@/lib/bankFeeds/door";

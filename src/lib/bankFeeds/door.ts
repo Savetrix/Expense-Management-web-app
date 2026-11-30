@@ -48,6 +48,8 @@ export interface CallerConnection {
   /** "quickbooks" | "xero"; absent on older backends = QuickBooks. */
   providerId: string;
   providerName: string;
+  /** A contributor's pages (src/lib/pageAccess.ts); null = every page. */
+  pageAccess: string[] | null;
 }
 
 export interface Caller {
@@ -104,6 +106,7 @@ export function readConnections(payload: unknown): CallerConnection[] {
       role: toRole(item.role),
       providerId,
       providerName: typeof provider?.name === "string" ? provider.name : providerId === "xero" ? "Xero" : "QuickBooks",
+      pageAccess: Array.isArray(item.pageAccess) ? item.pageAccess.filter((p): p is string => typeof p === "string") : null,
     });
   }
   return out;

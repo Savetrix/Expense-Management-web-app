@@ -13,6 +13,7 @@ export const runtime = "nodejs";
 // tool calls start timing out in production.
 export const maxDuration = 60;
 
+import { makeChatAuditor } from "@/lib/chatbot/audit";
 import OpenAI from "openai";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import type { RunnableToolFunctionWithParse } from "openai/lib/RunnableFunction";
@@ -191,6 +192,7 @@ export async function POST(request: Request) {
           consumed,
           confirmedTicket: typeof body.confirmationToken === "string" ? body.confirmationToken : undefined,
           pendingTickets,
+          audit: makeChatAuditor(qbConnectionId, identity.userId),
         });
       },
     },

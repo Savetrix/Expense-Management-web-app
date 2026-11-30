@@ -30,8 +30,9 @@ export async function setAutoClassification(db: Db, args: { qbConnectionId: stri
  *   receiptWarning      — "Post it anyway?" when nothing is attached
  *   autoMatch           — suggested bill matches, open bills read from QuickBooks/Xero, "Post bill and pay"
  *   transferSuggestions — suggested transfer pairs
+ *   newDashboard        — the chat-first Dashboard and the Invoices top row (30 Nov; no Autopilot switch, set per company)
  */
-export const FEATURE_KEYS: FeatureKey[] = ["aiPrefill", "receiptWarning", "autoMatch", "transferSuggestions"];
+export const FEATURE_KEYS: FeatureKey[] = ["aiPrefill", "receiptWarning", "autoMatch", "transferSuggestions", "newDashboard"];
 export type Features = Record<FeatureKey, boolean>;
 
 export async function readFeatures(db: Db, qbConnectionId: string): Promise<Features> {

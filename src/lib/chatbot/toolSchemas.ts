@@ -9,6 +9,37 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
   {
     type: "function",
     function: {
+      name: "get_pending_summary",
+      description:
+        "What is waiting for the signed-in person today, per feature: invoices to review, bank lines to post, " +
+        "reimbursements waiting for their approval, and month-end schedules to review — only the features their role can use. " +
+        "These are the same numbers as the Dashboard's \"Needs your attention\" cards. Use it for \"what's pending?\" or \"what needs me today?\".",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "invite_team_member",
+      description:
+        "Invite someone to the active company's team by email, with a role. Needs the person's name and email: " +
+        "if the user didn't give either one, ask for it in plain words and do not call this tool until you have both. Never invent an email. " +
+        "The role is admin, accountant or contributor; if the user didn't say, use accountant and say so in the confirmation.",
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "The new team member's name, as the user gave it." },
+          email: { type: "string", description: "The new team member's email address, exactly as the user gave it." },
+          role: { type: "string", enum: ["admin", "accountant", "contributor"], description: "Their role. Default: accountant." },
+          confirm: { type: "boolean", description: "Must be true — this sends an invite email and gives access to the company." },
+        },
+        required: ["name", "email", "confirm"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "list_invoices",
       description:
         "List invoices for the signed-in user's currently active company, optionally filtered by status, vendor name, or date range. Use for questions like 'what invoices are pending' or 'show invoices from Acme'.",

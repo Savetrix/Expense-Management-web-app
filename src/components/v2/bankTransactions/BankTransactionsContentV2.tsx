@@ -218,7 +218,7 @@ export function BankTransactionsContentV2() {
   }, [dispatch, qbConnectionId, billIdsKey]);
   const closed = useMemo(() => closedBills(txns, candidates, paidBills), [txns, candidates, paidBills]);
 
-  // Auto-classification and the 24 Nov feature switches (Autopilot > Settings); all on until they load.
+  // Auto-classification and the 24 Nov feature switches (Autopilot > Settings); all off until they load.
   const [settings, setSettings] = useState<SuggestionSettingsDto | null>(null);
   useEffect(() => {
     if (!qbConnectionId) return;
