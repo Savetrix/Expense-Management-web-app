@@ -679,7 +679,7 @@ export function AccountingSoftwaresContentV2() {
             <div className="flex flex-col gap-[var(--space-sm)]">
               {showMcpAvailable && (
                 <IntegrationRow
-                  icon={<BrandIcon name="claude" size={22} />}
+                  icon={<BrandIcon name="mcp" size={22} />}
                   name="AI apps (MCP)"
                   nameBadge={<BetaBadge />}
                   description="Use ScanTrix inside Claude, ChatGPT, Cursor and other AI apps."

@@ -14,7 +14,7 @@ Follow these rules for every new or changed screen.
 
 - The screen must look like a product that people pay for: as clean as Linear, Mercury or the Stripe dashboard.
 - Each screen has one clear main action.
-- The screen is calm, with a lot of white space.
+- The screen is clean and aligned. A dashboard uses the full width and is full of real information, with more behind clicks (Saurabh, 30 Nov). Other screens can be calmer.
 - Numbers are easy to scan.
 
 ## Design pass after each screen

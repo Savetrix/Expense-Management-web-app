@@ -269,7 +269,6 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
 
   const latestStatus = statusHistory.length > 0 ? statusHistory[statusHistory.length - 1] : null;
   const reasonDisplay = useMemo(() => translateInvoiceReason(latestStatus?.reason), [latestStatus]);
-  const [showTechnicalReason, setShowTechnicalReason] = useState(false);
 
   const handleDeleteInvoice = async () => {
     const confirmed = await confirmDialog({
@@ -386,10 +385,6 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
                 ? {
                     title: "Why this failed",
                     message: reasonDisplay.message,
-                    isTranslated: reasonDisplay.isTranslated,
-                    raw: reasonDisplay.raw,
-                    showTechnicalReason,
-                    onToggleTechnicalReason: () => setShowTechnicalReason((v) => !v),
                   }
                 : null
             }

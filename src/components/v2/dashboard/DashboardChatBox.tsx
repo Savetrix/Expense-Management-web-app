@@ -251,14 +251,14 @@ export function DashboardChatBox({ companyName }: { companyName?: string }) {
         </section>
       </div>
 
-      <div className="flex flex-wrap justify-center gap-[var(--space-sm)]" aria-label="Example questions">
+      <div className="flex flex-wrap gap-[var(--space-sm)]" aria-label="Example questions">
         {DASHBOARD_PROMPTS.map(({ text, icon: Icon }) => (
           <button
             key={text}
             type="button"
             onClick={() => submit(text)}
             disabled={chat.streaming || !chat.ready}
-            className="inline-flex min-h-11 cursor-pointer items-center gap-[var(--space-sm)] rounded-pill border border-border bg-surface px-[var(--space-md)] text-body-sm text-content-primary transition-colors hover:border-border-strong hover:bg-surface-alt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-11 cursor-pointer items-center gap-[var(--space-xs)] rounded-pill border border-border bg-surface px-[var(--space-sm)] text-body-sm text-content-primary transition-colors hover:border-border-strong hover:bg-surface-alt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Icon size={16} strokeWidth={2} className="text-accent-text-on-bg" aria-hidden />
             {text}

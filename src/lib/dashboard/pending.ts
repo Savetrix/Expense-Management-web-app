@@ -14,9 +14,9 @@ import { readyDb, type Db } from "@/lib/bankFeeds/db";
 import { authorizeBank, can, type CallerConnection } from "@/lib/bankFeeds/door";
 import { canOpenPage } from "@/lib/pageAccess";
 
-import type { PendingCard, PendingKey } from "./cards";
+import { PENDING_ITEMS, type PendingCard, type PendingItem, type PendingKey } from "./cards";
 
-export type { PendingCard, PendingKey } from "./cards";
+export type { PendingCard, PendingItem, PendingKey } from "./cards";
 
 export interface PendingSummary {
   cards: PendingCard[];
@@ -34,7 +34,7 @@ export const PENDING_LABEL: Record<PendingKey, string> = {
   invoices: "Invoices to review",
   bank: "Bank lines to post",
   reimbursements: "Reimbursements waiting for your approval",
-  monthEnd: "Month-end schedules to review",
+  monthEnd: "Prepayment schedules to review (month end)",
 };
 
 const STAFF_ROLES = ["owner", "admin", "accountant"];
@@ -72,53 +72,174 @@ async function backendGet(path: string, accessToken: string, qbConnectionId: str
   return body?.data ?? {};
 }
 
-type InvoicePage = { invoices?: { postedStatus?: string }[]; pagination?: { totalPages?: number } };
+/** The fields the Dashboard reads from the backend's invoice list. */
+export interface ListedInvoice {
+  _id?: string;
+  postedStatus?: string;
+  createdAt?: string;
+  file?: { originalName?: string };
+  extractedData?: {
+    vendorName?: string;
+    invoiceNumber?: string;
+    invoiceDate?: string | null;
+    totalAmount?: number;
+    currency?: string;
+    glAccountId?: string | null;
+    lineItems?: { amount?: number; glAccountId?: string | null }[];
+    extraCharges?: { amount?: number; glAccountId?: string | null }[];
+    discounts?: { amount?: number; glAccountId?: string | null }[];
+  };
+}
 
-/** Pending invoices. The backend ignores a status filter, so every page is read and counted, as the Invoices screen does. */
-async function countPendingInvoices(accessToken: string, qbConnectionId: string): Promise<number> {
+type InvoicePage = { invoices?: ListedInvoice[]; pagination?: { totalPages?: number } };
+
+/** Every invoice of the company. The backend ignores a status filter, so every page is read, as the Invoices screen does. */
+export async function listInvoices(accessToken: string, qbConnectionId: string): Promise<ListedInvoice[]> {
   const get = (page: number) => backendGet(`/invoices?page=${page}&limit=${INVOICE_PAGE}`, accessToken, qbConnectionId) as Promise<InvoicePage>;
   const first = await get(1);
   const pages = Math.max(1, Number(first.pagination?.totalPages) || 1);
   const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) => get(i + 2)));
-  return [first, ...rest].reduce((n, p) => n + (p.invoices ?? []).filter((inv) => inv.postedStatus === "pending").length, 0);
+  return [first, ...rest].flatMap((p) => p.invoices ?? []);
 }
 
-async function countAssignedClaims(accessToken: string, qbConnectionId: string): Promise<number> {
+/** Read once per request, shared by the invoice row and the spend chart. */
+export function once<T>(load: () => Promise<T>): () => Promise<T> {
+  let promise: Promise<T> | null = null;
+  return () => (promise ??= load());
+}
+
+const newestFirst = (a: string | null | undefined, b: string | null | undefined) => (b ?? "").localeCompare(a ?? "");
+
+type Counted = { count: number; items: PendingItem[] };
+
+async function pendingInvoices(invoices: () => Promise<ListedInvoice[]>): Promise<Counted> {
+  const pending = (await invoices()).filter((inv) => inv.postedStatus === "pending").sort((a, b) => newestFirst(a.createdAt, b.createdAt));
+  return {
+    count: pending.length,
+    items: pending.slice(0, PENDING_ITEMS).map((inv, i) => ({
+      id: inv._id ?? `invoice-${i}`,
+      title: inv.extractedData?.vendorName?.trim() || inv.file?.originalName || "Invoice",
+      ref: inv.extractedData?.invoiceNumber ? `#${inv.extractedData.invoiceNumber}` : null,
+      date: inv.extractedData?.invoiceDate ?? inv.createdAt ?? null,
+      amount: typeof inv.extractedData?.totalAmount === "number" ? inv.extractedData.totalAmount : null,
+      currency: inv.extractedData?.currency ?? null,
+      href: inv._id ? `/invoices/${encodeURIComponent(inv._id)}/review` : PENDING_HREF.invoices,
+    })),
+  };
+}
+
+async function pendingBank(db: Db, qbConnectionId: string): Promise<Counted> {
+  const [count, lines] = await Promise.all([
+    countBankToReview(db, qbConnectionId),
+    db.txns
+      .find({ qbConnectionId, removedAt: null, $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }] })
+      .project<{ _id: string; payee: string | null; merchantName: string | null; counterpartyName: string | null; description: string; amountCents: number; currency: string | null; date: string }>({ payee: 1, merchantName: 1, counterpartyName: 1, description: 1, amountCents: 1, currency: 1, date: 1 })
+      .sort({ date: -1, _id: 1 })
+      .limit(PENDING_ITEMS)
+      .toArray(),
+  ]);
+  return {
+    count,
+    items: lines.map((l) => ({
+      id: l._id,
+      title: l.payee || l.merchantName || l.counterpartyName || l.description,
+      ref: null,
+      date: l.date,
+      amount: l.amountCents / 100,
+      currency: l.currency,
+      href: PENDING_HREF.bank,
+    })),
+  };
+}
+
+type Approvable = { id?: string; status?: string; approver?: { userId?: string } | null; createdAt?: string; currency?: string | null };
+type Claim = Approvable & { claimant?: { name?: string }; total?: number; receipts?: unknown[] };
+type Trip = Approvable & { driver?: { name?: string }; amount?: number; km?: number; date?: string };
+
+async function pendingClaims(accessToken: string, qbConnectionId: string, userId: string | undefined): Promise<Counted> {
   const data = await backendGet("/expense-claims/summary", accessToken, qbConnectionId);
-  return Number(data.assignedToMe) || 0;
+  const count = Number(data.assignedToMe) || 0;
+  if (count === 0 || !userId) return { count, items: [] };
+  // The items are extra: if a list can't be read, the row still shows its count.
+  const waiting = (x: Approvable) => x.status === "awaiting_review" && x.approver?.userId === userId;
+  const [claims, trips] = await Promise.all([
+    backendGet("/expense-claims", accessToken, qbConnectionId).then((d) => (Array.isArray(d.claims) ? (d.claims as Claim[]) : []), () => []),
+    backendGet("/mileage/journeys", accessToken, qbConnectionId).then((d) => (Array.isArray(d.journeys) ? (d.journeys as Trip[]) : []), () => []),
+  ]);
+  const items: PendingItem[] = [
+    ...claims.filter(waiting).map((c, i) => ({
+      id: c.id ?? `claim-${i}`,
+      title: c.claimant?.name || "Expense claim",
+      ref: Array.isArray(c.receipts) ? `${c.receipts.length} receipt${c.receipts.length === 1 ? "" : "s"}` : null,
+      date: c.createdAt ?? null,
+      amount: typeof c.total === "number" ? c.total : null,
+      currency: c.currency ?? null,
+      href: PENDING_HREF.reimbursements,
+    })),
+    ...trips.filter(waiting).map((t, i) => ({
+      id: t.id ?? `trip-${i}`,
+      title: t.driver?.name || "Business trip",
+      ref: typeof t.km === "number" ? `${t.km} km` : null,
+      date: t.date ?? t.createdAt ?? null,
+      amount: typeof t.amount === "number" ? t.amount : null,
+      currency: null,
+      href: PENDING_HREF.reimbursements,
+    })),
+  ];
+  return { count, items: items.sort((a, b) => newestFirst(a.date, b.date)).slice(0, PENDING_ITEMS) };
 }
 
-async function countMonthEndReview(accessToken: string, qbConnectionId: string): Promise<number> {
+type Prepayment = { _id?: string; displayStatus?: string; vendorName?: string | null; sourceRef?: string | null; total?: number; currency?: string | null; months?: number; startDate?: string; createdAt?: string };
+
+async function pendingPrepayments(accessToken: string, qbConnectionId: string): Promise<Counted> {
   const data = await backendGet("/month-end/prepayments", accessToken, qbConnectionId);
-  const list = Array.isArray(data.prepayments) ? (data.prepayments as { displayStatus?: string }[]) : [];
-  return list.filter((p) => p.displayStatus === "review").length;
+  const list = (Array.isArray(data.prepayments) ? (data.prepayments as Prepayment[]) : []).filter((p) => p.displayStatus === "review").sort((a, b) => newestFirst(a.createdAt, b.createdAt));
+  return {
+    count: list.length,
+    items: list.slice(0, PENDING_ITEMS).map((p, i) => ({
+      id: p._id ?? `prepayment-${i}`,
+      title: p.vendorName || "Prepayment",
+      ref: [p.sourceRef ? `#${p.sourceRef}` : null, p.months ? `${p.months} month${p.months === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ") || null,
+      date: p.startDate ?? null,
+      amount: typeof p.total === "number" ? p.total : null,
+      currency: p.currency ?? null,
+      href: PENDING_HREF.monthEnd,
+    })),
+  };
 }
 
 /**
- * Every visible card's count, read at the same time. One slow or failing
- * source shows as that card's error; it never holds up or hides the others.
+ * Every visible row's count and its newest items, read at the same time. One
+ * slow or failing source shows as that row's error; it never holds up or
+ * hides the others.
  */
 export async function computePending(args: {
   db: Db | null;
   accessToken: string;
   connection: Pick<CallerConnection, "id" | "role" | "pageAccess">;
   bankFeedsOn: boolean;
+  /** The signed-in person: picks the reimbursements sent to them. */
+  userId?: string;
+  /** The company's invoices, when the caller reads them anyway (the spend chart). */
+  invoices?: () => Promise<ListedInvoice[]>;
 }): Promise<PendingSummary> {
   const { db, accessToken, connection } = args;
   const keys = visibleCards(connection, args.bankFeedsOn && db !== null);
-  const counters: Record<PendingKey, () => Promise<number>> = {
-    invoices: () => countPendingInvoices(accessToken, connection.id),
-    bank: () => countBankToReview(db as Db, connection.id),
-    reimbursements: () => countAssignedClaims(accessToken, connection.id),
-    monthEnd: () => countMonthEndReview(accessToken, connection.id),
+  const invoices = args.invoices ?? once(() => listInvoices(accessToken, connection.id));
+  const counters: Record<PendingKey, () => Promise<Counted>> = {
+    invoices: () => pendingInvoices(invoices),
+    bank: () => pendingBank(db as Db, connection.id),
+    reimbursements: () => pendingClaims(accessToken, connection.id, args.userId),
+    monthEnd: () => pendingPrepayments(accessToken, connection.id),
   };
   const cards = await Promise.all(
     keys.map(async (key): Promise<PendingCard> => {
       try {
-        return { key, count: await counters[key](), error: null, href: PENDING_HREF[key] };
+        const { count, items } = await counters[key]();
+        return { key, count, error: null, href: PENDING_HREF[key], items };
       } catch (error) {
         console.error(`[dashboard] pending ${key}:`, (error as Error)?.message ?? "failed");
-        return { key, count: null, error: "Couldn't load this count.", href: PENDING_HREF[key] };
+        return { key, count: null, error: "Couldn't load this count.", href: PENDING_HREF[key], items: [] };
       }
     }),
   );

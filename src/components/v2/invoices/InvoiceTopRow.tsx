@@ -65,21 +65,23 @@ export function InvoiceTopRow({ counts }: { counts: InvoiceCounts }) {
       </div>
 
       <div className="flex min-w-0 flex-col gap-[var(--space-md)] lg:col-span-2">
+        {/* The same highlighted card as main's Dashboard (round 2: Saurabh noticed it had turned plain). */}
         <Link
           href="/invoices?type=pending"
-          className="group flex items-center justify-between gap-[var(--space-md)] rounded-lg border border-border bg-surface p-[var(--space-lg)] shadow-sm transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex items-center gap-[var(--space-sm)] rounded-lg bg-nav-bg p-[var(--space-md)] text-white shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
         >
-          <span className="min-w-0">
-            <span className="flex items-center gap-[var(--space-sm)] text-body-sm text-content-primary/70">
-              <Clock size={16} strokeWidth={2} aria-hidden />
-              Pending review
-            </span>
-            <span className="mt-[var(--space-xs)] block text-h2 font-semibold tabular-nums text-content-primary">{counts.pending}</span>
-            <span className="text-body-sm text-content-primary/70">{counts.pending === 1 ? "invoice needs your review" : "invoices need your review"}</span>
+          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-accent">
+            <Clock size={22} strokeWidth={2} className="text-accent-ink" aria-hidden />
           </span>
-          <span className="inline-flex shrink-0 items-center gap-[var(--space-xs)] text-body-sm font-semibold text-accent-text-on-bg">
-            Review
-            <ArrowRight size={16} strokeWidth={2} className="transition-transform group-hover:translate-x-0.5" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="block text-caption font-bold uppercase tracking-wide text-nav-text">Pending Review</span>
+            <span className="mt-[var(--space-xs)] block text-body-sm font-medium text-white">
+              {counts.pending === 1 ? "1 invoice needs your review" : `${counts.pending} invoices need your review`}
+            </span>
+          </span>
+          <span className="flex shrink-0 items-center gap-[var(--space-sm)]">
+            <span className="flex h-7 min-w-7 items-center justify-center rounded-pill bg-nav-hover px-[var(--space-xs)] text-body-sm font-bold text-white">{counts.pending}</span>
+            <ArrowRight size={18} strokeWidth={2} className="shrink-0 text-white" aria-hidden />
           </span>
         </Link>
         {connected && <AccountingSyncCard lastSyncedAt={lastFetchedAt} syncInvoices={syncInvoices} />}

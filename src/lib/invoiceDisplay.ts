@@ -163,15 +163,16 @@ export function getInvoiceFailureReason(invoice: InvoiceLike): string {
 }
 
 // Backend/QuickBooks failure reasons land in statusHistory[].reason verbatim
-// (e.g. raw QBO fault text like "Business Validation Error: ... (code: 6000)").
-// That's fine for support/debugging but reads as alarming, technical noise to
-// a non-technical end user, so anything that *looks* raw gets swapped for a
-// short plain-language explanation; the original is kept alongside for a
-// "Show technical details" toggle rather than discarded.
+// (e.g. raw QBO fault text like "Business Validation Error: ... (code: 6000)",
+// or "Pipeline failed: 401 Incorrect API key provided: sk-…" from the
+// backend's invoice reader). Anything that *looks* raw is swapped for a short
+// plain-language message. The raw text is never shown on screen — no
+// "technical details" toggle — because it can hold part of a key (30 Nov,
+// round 2). The details stay in the backend's own records and logs.
 export interface TranslatedInvoiceReason {
   /** Plain-language text safe to show by default. */
   message: string;
-  /** The untouched backend/QuickBooks text, for a "technical details" toggle. */
+  /** The untouched backend/QuickBooks text. Never render it: it can hold part of a key. */
   raw: string;
   /** False when `raw` already read as plain language and was passed through unchanged. */
   isTranslated: boolean;
@@ -186,6 +187,15 @@ const RAW_REASON_SIGNS: RegExp[] = [
   /invalid_grant/i, // Intuit OAuth error code for a dead/revoked refresh token
   /invalid_token/i,
   /refresh token/i,
+  // The backend's invoice reader and the AI/HTTP services behind it (30 Nov, round 2).
+  /pipeline failed/i,
+  /api[\s_-]?key/i,
+  /\bsk-[\w*.…-]+/i,
+  /\bbearer\s/i,
+  /\b(?:openai|anthropic|gemini)\b/i,
+  /\b(?:401|403|429|500|502|503|504)\b/,
+  /\b(?:ECONN\w+|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)\b/,
+  /unauthori[sz]ed|forbidden|socket hang up|status code/i,
 ];
 
 const KNOWN_REASON_TRANSLATIONS: { test: RegExp; message: string }[] = [
@@ -197,6 +207,10 @@ const KNOWN_REASON_TRANSLATIONS: { test: RegExp; message: string }[] = [
   {
     test: /invalid_grant|invalid_token|refresh token/i,
     message: "The accounting software connection needs to be reconnected.",
+  },
+  {
+    test: /pipeline failed|api[\s_-]?key|\bsk-|openai|anthropic|gemini/i,
+    message: "Couldn't read this invoice. Try again, or contact support.",
   },
 ];
 

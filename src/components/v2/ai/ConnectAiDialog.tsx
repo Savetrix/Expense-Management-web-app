@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Code2, Copy, ExternalLink, MessageSquare, Plug, Sparkles, SquareTerminal } from "lucide-react";
+import { Check, Copy, ExternalLink, Sparkles } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { BrandIcon } from "@/components/icons/BrandIcon";
@@ -9,15 +9,16 @@ import { MCP_SERVER_URL, agentSetupPrompt, anyAgentCommand, claudeCodeCommand, c
 
 import { copyText } from "./copyText";
 
-type AppKey = "claude" | "chatgpt" | "cursor" | "vscode" | "terminal" | "other";
+type AppKey = "claude" | "chatgpt" | "cursor" | "vscode" | "claudecode" | "codex" | "other";
 
 const APPS: { key: AppKey; label: string; icon: ReactNode }[] = [
   { key: "claude", label: "Claude", icon: <BrandIcon name="claude" size={16} /> },
-  { key: "chatgpt", label: "ChatGPT", icon: <MessageSquare size={16} strokeWidth={2} aria-hidden /> },
+  { key: "chatgpt", label: "ChatGPT", icon: <BrandIcon name="openai" size={16} monochrome /> },
   { key: "cursor", label: "Cursor", icon: <BrandIcon name="cursor" size={16} monochrome /> },
-  { key: "vscode", label: "VS Code", icon: <Code2 size={16} strokeWidth={2} aria-hidden /> },
-  { key: "terminal", label: "Terminal", icon: <SquareTerminal size={16} strokeWidth={2} aria-hidden /> },
-  { key: "other", label: "Other", icon: <Plug size={16} strokeWidth={2} aria-hidden /> },
+  { key: "vscode", label: "VS Code", icon: <BrandIcon name="vscode" size={20} className="-m-[2px]" /> },
+  { key: "claudecode", label: "Claude Code", icon: <BrandIcon name="claude-code" size={16} /> },
+  { key: "codex", label: "Codex", icon: <BrandIcon name="openai" size={16} monochrome /> },
+  { key: "other", label: "Other apps", icon: <BrandIcon name="mcp" size={16} monochrome /> },
 ];
 
 const EXAMPLES = ["What invoices are pending review?", "Show this month's spend by vendor.", "Which invoices failed to post?"];
@@ -47,6 +48,28 @@ function Command({ text, label }: { text: string; label: string }) {
         <Copy size={16} strokeWidth={2} aria-hidden />
       </button>
     </div>
+  );
+}
+
+// VS Code's official Mac icon has padding around the mark, so it is drawn larger (scale).
+const LOGO_ROW: { name: Parameters<typeof BrandIcon>[0]["name"]; mono?: boolean; scale?: number }[] = [
+  { name: "claude" },
+  { name: "openai", mono: true },
+  { name: "cursor", mono: true },
+  { name: "vscode", scale: 0.85 },
+  { name: "claude-code" },
+];
+
+/** The AI apps ScanTrix works with, as a row of their real logos. */
+export function AiAppLogos({ size = 28 }: { size?: number }) {
+  return (
+    <span className="flex -space-x-1" aria-hidden>
+      {LOGO_ROW.map(({ name, mono, scale }) => (
+        <span key={name} className="flex items-center justify-center rounded-full border border-border bg-surface text-content-primary" style={{ width: size, height: size }}>
+          <BrandIcon name={name} size={Math.round(size * (scale ?? 0.6))} monochrome={mono} />
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -172,6 +195,7 @@ export function ConnectAiDialog({ open, onClose }: { open: boolean; onClose: () 
                 />
                 <p className="text-body-sm text-content-primary/70">Some ChatGPT plans need Developer mode, and in a company workspace an admin may need to allow it first.</p>
                 <button type="button" className={`${PRIMARY} self-start`} onClick={() => void copyLinkAndOpen("https://chatgpt.com")}>
+                  <BrandIcon name="openai" size={16} monochrome />
                   Copy link and open ChatGPT
                   <ExternalLink size={16} strokeWidth={2} aria-hidden />
                 </button>
@@ -207,20 +231,25 @@ export function ConnectAiDialog({ open, onClose }: { open: boolean; onClose: () 
                   ]}
                 />
                 <a href={vscodeInstallLink()} target="_blank" rel="noopener noreferrer" className={`${PRIMARY} self-start`}>
+                  <BrandIcon name="vscode" size={20} className="-m-[2px]" />
                   Add to VS Code
                   <ExternalLink size={16} strokeWidth={2} aria-hidden />
                 </a>
                 <p className="text-body-sm text-content-primary/70">Or run <B>MCP: Add Server</B>, choose HTTP, paste the link and choose Global.</p>
               </>
             )}
-            {app === "terminal" && (
+            {app === "claudecode" && (
               <>
                 <p className="text-body-sm text-content-primary/80">
-                  <B>Claude Code</B>: run this, then type <B>/mcp</B>, choose scantrix and sign in.
+                  Run this in your terminal. Then type <B>/mcp</B> in Claude Code, choose scantrix and sign in.
                 </p>
                 <Command text={claudeCodeCommand()} label="Claude Code" />
+              </>
+            )}
+            {app === "codex" && (
+              <>
                 <p className="text-body-sm text-content-primary/80">
-                  <B>Codex</B>: run this, then <B>codex mcp login scantrix</B> to sign in.
+                  Run this in your terminal. Then run <B>codex mcp login scantrix</B> to sign in.
                 </p>
                 <Command text={codexCommand()} label="Codex" />
               </>

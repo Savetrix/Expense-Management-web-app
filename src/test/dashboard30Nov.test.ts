@@ -82,10 +82,11 @@ describe("Needs your attention: cards follow the person's role", () => {
     assert.deepEqual(visibleCards(as("contributor", ["dashboard", "invoices"]), true), ["invoices"]);
   });
 
-  it("waiting work comes first, then cards that couldn't load, then All clear", () => {
-    const card = (key: "invoices" | "bank" | "reimbursements" | "monthEnd", count: number | null) => ({ key, count, error: count === null ? "x" : null, href: "/" });
+  it("waiting work comes first, then rows that couldn't load; a feature with nothing waiting is left out", () => {
+    const card = (key: "invoices" | "bank" | "reimbursements" | "monthEnd", count: number | null) => ({ key, count, error: count === null ? "x" : null, href: "/", items: [] });
     const order = orderCards([card("invoices", 0), card("bank", null), card("reimbursements", 3), card("monthEnd", 1)]).map((c) => c.key);
-    assert.deepEqual(order, ["reimbursements", "monthEnd", "bank", "invoices"]);
+    assert.deepEqual(order, ["reimbursements", "monthEnd", "bank"]);
+    assert.deepEqual(orderCards([card("invoices", 0), card("bank", 0)]), []);
   });
 });
 

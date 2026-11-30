@@ -1,18 +1,17 @@
 "use client";
 
 import { ChevronRight } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-import { BrandIcon } from "@/components/icons/BrandIcon";
-import { ConnectAiDialog, CopyForAgentButton } from "@/components/v2/ai/ConnectAiDialog";
-
+import { AiAppLogos, ConnectAiDialog, CopyForAgentButton } from "@/components/v2/ai/ConnectAiDialog";
 import { capitalizeWords } from "@/lib/textFormat";
-import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { getInvoices } from "@/store/invoice/invoiceApi";
+import { useAppSelector } from "@/store/hooks";
 
-import { AttentionCards } from "./AttentionCards";
+import { AttentionList, waitingTotal } from "./AttentionList";
 import { DashboardChatBox } from "./DashboardChatBox";
 import { DashboardCharts } from "./DashboardCharts";
+import { RecentChats } from "./RecentChats";
+import { useDashboardSummary } from "./useDashboardSummary";
 
 function timeOfDayGreeting(): string {
   const hour = new Date().getHours();
@@ -21,74 +20,82 @@ function timeOfDayGreeting(): string {
   return "Good evening";
 }
 
+const TODAY = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
+const COLUMNS = "flex flex-col gap-[var(--space-lg)] lg:grid lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_420px]";
+
 /**
- * The new Dashboard (30 Nov, per-company switch "newDashboard"): the chat
- * first, then what needs the person's attention, then two light charts. The
- * old top row (upload, status counts, pending review, sync) is on Invoices.
+ * The new Dashboard (switch "newDashboard"). Round 2 (30 Nov, Saurabh): full
+ * width and full of real information — the chat and what needs attention on
+ * the left, charts across features on the right, recent chats at the bottom
+ * where they never push anything down.
  */
 export function DashboardHome() {
-  const dispatch = useAppDispatch();
   const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
   const connections = useAppSelector((state) => state.quickBooks.connections);
   const user = useAppSelector((state) => state.auth.user);
   const company = connections.find((c) => c._id === qbConnectionId)?.name;
   const [connectOpen, setConnectOpen] = useState(false);
+  const { state, reload } = useDashboardSummary();
   const name = capitalizeWords(user?.data?.user?.firstName || user?.data?.user?.email?.split("@")[0] || "there");
+  const total = waitingTotal(state);
 
-  useEffect(() => {
-    if (qbConnectionId) void dispatch(getInvoices());
-  }, [dispatch, qbConnectionId]);
+  const backToChat = () => {
+    const box = document.getElementById("dashboard-chat");
+    box?.scrollIntoView({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+    box?.focus({ preventScroll: true });
+  };
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-[var(--space-md)] pb-[var(--space-xxl)] sm:px-[var(--space-lg)]">
-      <section className="mx-auto flex min-h-[64vh] w-full max-w-3xl flex-col justify-center gap-[var(--space-lg)] py-[var(--space-xl)]">
-        <div className="text-center">
-          {/* Rendered on the server too, so the hour can differ from the browser's. */}
-          <h1 className="text-h1 font-semibold text-content-primary" suppressHydrationWarning>
-            {timeOfDayGreeting()}, {name}
-          </h1>
-          <p className="mt-[var(--space-xs)] text-body text-content-primary/70">Ask ScanTrix anything, or tell it what to do.</p>
-        </div>
-        <DashboardChatBox companyName={company} />
-        {/* "Copy for your AI agent" (30 Nov): use ScanTrix from Claude, ChatGPT or Cursor through its MCP server. */}
-        <div className="mx-auto flex max-w-full flex-wrap items-center justify-center gap-x-[var(--space-xs)] rounded-pill border border-border bg-surface px-[var(--space-sm)] shadow-sm">
-          <span className="inline-flex items-center gap-[var(--space-sm)] px-[var(--space-sm)] text-body-sm text-content-primary/80">
-            <span className="flex -space-x-1" aria-hidden>
-              <span className="flex h-6 w-6 items-center justify-center rounded-full border border-border bg-surface">
-                <BrandIcon name="claude" size={13} />
-              </span>
-              <span className="flex h-6 w-6 items-center justify-center rounded-full border border-border bg-surface">
-                <BrandIcon name="cursor" size={12} monochrome />
-              </span>
+    <div className="flex w-full flex-col gap-[var(--space-lg)] px-[var(--space-md)] pb-[var(--space-xxl)] pt-[var(--space-lg)] sm:px-[var(--space-lg)]">
+      <header>
+        {/* Rendered on the server too, so the hour and day can differ from the browser's. */}
+        <h1 className="text-h2 font-semibold text-content-primary" suppressHydrationWarning>
+          {timeOfDayGreeting()}, {name}
+        </h1>
+        <p className="text-body-sm text-content-primary/70" suppressHydrationWarning>
+          {TODAY.format(new Date())}
+        </p>
+      </header>
+
+      <div className={`${COLUMNS} lg:items-start`}>
+        <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-[var(--space-lg)]">
+          <DashboardChatBox companyName={company} />
+
+          {/* "Copy for your AI agent" (30 Nov): use ScanTrix from Claude, ChatGPT, Cursor and more through its MCP server. */}
+          <div className="flex flex-wrap items-center gap-x-[var(--space-sm)] gap-y-[var(--space-xs)] rounded-lg border border-border bg-surface px-[var(--space-md)] py-[var(--space-xs)] shadow-sm">
+            <AiAppLogos />
+            <span className="min-w-[10rem] flex-1 text-body-sm text-content-primary/80">Use ScanTrix in your AI app</span>
+            <span className="flex items-center gap-[var(--space-xs)]">
+              <CopyForAgentButton className="inline-flex min-h-11 cursor-pointer items-center gap-[var(--space-xs)] rounded-md px-[var(--space-sm)] text-body-sm font-semibold text-accent-text-on-bg transition-colors hover:bg-surface-alt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+              <button
+                type="button"
+                onClick={() => setConnectOpen(true)}
+                className="inline-flex min-h-11 cursor-pointer items-center gap-[2px] rounded-md px-[var(--space-sm)] text-body-sm text-content-primary/70 transition-colors hover:bg-surface-alt hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                More ways
+                <ChevronRight size={16} strokeWidth={2} aria-hidden />
+              </button>
             </span>
-            Use ScanTrix in your AI app
-          </span>
-          <CopyForAgentButton className="inline-flex min-h-11 cursor-pointer items-center gap-[var(--space-xs)] rounded-pill px-[var(--space-sm)] text-body-sm font-semibold text-accent-text-on-bg transition-colors hover:bg-surface-alt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
-          <button
-            type="button"
-            onClick={() => setConnectOpen(true)}
-            className="inline-flex min-h-11 cursor-pointer items-center gap-[2px] rounded-pill px-[var(--space-sm)] text-body-sm text-content-primary/70 transition-colors hover:bg-surface-alt hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            More ways
-            <ChevronRight size={16} strokeWidth={2} aria-hidden />
-          </button>
+          </div>
+          <ConnectAiDialog open={connectOpen} onClose={() => setConnectOpen(false)} />
+
+          <section aria-labelledby="attention-heading" className="flex flex-col gap-[var(--space-sm)]">
+            <h2 id="attention-heading" className="flex items-baseline gap-[var(--space-sm)] text-body-sm font-semibold text-content-primary">
+              Needs your attention
+              {total !== null && total > 0 && <span className="font-normal tabular-nums text-content-primary/70">{total.toLocaleString()} waiting</span>}
+            </h2>
+            <AttentionList state={state} onRetry={reload} />
+          </section>
+
+          <div className="order-last lg:order-none">
+            <RecentChats onOpened={backToChat} />
+          </div>
         </div>
-        <ConnectAiDialog open={connectOpen} onClose={() => setConnectOpen(false)} />
-      </section>
 
-      <section aria-labelledby="attention-heading" className="flex flex-col gap-[var(--space-md)]">
-        <h2 id="attention-heading" className="text-body-sm font-semibold text-content-primary">
-          Needs your attention
-        </h2>
-        <AttentionCards />
-      </section>
-
-      <section aria-labelledby="charts-heading" className="mt-[var(--space-xxl)] flex flex-col gap-[var(--space-md)]">
-        <h2 id="charts-heading" className="text-body-sm font-semibold text-content-primary">
-          Invoices at a glance
-        </h2>
-        <DashboardCharts />
-      </section>
+        <aside aria-label="At a glance" className="flex min-w-0 flex-col gap-[var(--space-md)]">
+          <DashboardCharts state={state} />
+        </aside>
+      </div>
     </div>
   );
 }

@@ -454,3 +454,19 @@ test("resolveUploadSource downloads fileUrl and infers name and type", async () 
     assert.ok(resolved.bytes.length > 0);
     scope.restore();
 });
+// 30 Nov, round 2: a failed scan's raw error (with part of a key) never reaches the AI app.
+import { PLAIN_READ_ERROR, scrubRawErrors } from "../client/invoices.js";
+test("invoices: raw reader errors and key fragments are replaced with a plain message", () => {
+    const invoice = {
+        _id: "inv-1",
+        postedStatus: "failed",
+        extractedData: { vendorName: "SparkFun", totalAmount: 89.4 },
+        statusHistory: [{ status: "failed", reason: "Pipeline failed: 401 Incorrect API key provided: sk-proj-abc…xyz" }, { reason: "Rejected by user" }],
+    };
+    const out = scrubRawErrors(invoice);
+    assert.equal(out.statusHistory[0].reason, PLAIN_READ_ERROR);
+    assert.equal(out.statusHistory[1].reason, "Rejected by user");
+    assert.equal(out.extractedData.vendorName, "SparkFun");
+    assert.equal(out.extractedData.totalAmount, 89.4);
+    assert.ok(!JSON.stringify(out).includes("sk-"));
+});

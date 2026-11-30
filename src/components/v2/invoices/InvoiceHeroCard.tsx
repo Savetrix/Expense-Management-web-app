@@ -47,10 +47,6 @@ export interface InvoiceHeroReason {
   /** e.g. "Why this requires review" / "Why this failed". */
   title: string;
   message: string;
-  isTranslated: boolean;
-  raw: string;
-  showTechnicalReason: boolean;
-  onToggleTechnicalReason: () => void;
   /** Every problem found with the invoice, one per line. When present it replaces
    *  `message`; an empty list reads as "nothing outstanding". */
   issues?: string[];
@@ -175,20 +171,6 @@ export function InvoiceHeroCard({
                   )
                 ) : (
                   <p className="mt-1 text-body-sm font-medium text-status-danger-text">{reason.message}</p>
-                )}
-                {reason.isTranslated && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={reason.onToggleTechnicalReason}
-                      className="mt-1 text-caption font-semibold text-content-secondary underline"
-                    >
-                      {reason.showTechnicalReason ? "Hide technical details" : "Show technical details"}
-                    </button>
-                    {reason.showTechnicalReason && (
-                      <p className="mt-1 break-words text-caption text-content-secondary">{reason.raw}</p>
-                    )}
-                  </>
                 )}
               </div>
             </div>
