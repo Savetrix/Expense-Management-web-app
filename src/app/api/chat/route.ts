@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto";
 
 import { resolveChatUser } from "@/lib/chatHistory/identity";
 import { ConsumedOperations } from "@/lib/chatbot/consent";
-import { CONFIRM_MARKER, CONSENT_FRAME_PREFIX, CONSENT_FRAME_SUFFIX } from "@/lib/chatbot/confirmMarker";
+import { CONFIRM_MARKER, CONSENT_FRAME_PREFIX, CONSENT_FRAME_SUFFIX, STEP_FRAME_PREFIX, STEP_FRAME_SUFFIX } from "@/lib/chatbot/confirmMarker";
 import { chatToolSchemas } from "@/lib/chatbot/toolSchemas";
 import { buildSystemPrompt, CHAT_MODEL } from "@/lib/chatbot/systemPrompt";
 import { callTool, TOOL_NAMES } from "@/lib/chatbot/tools";
@@ -249,6 +249,10 @@ export async function POST(request: Request) {
       // which can include invoice/banking data (architecture doc §5).
       runner.on("functionToolCall", (call) => {
         console.log("[chat] tool call:", call.name);
+        // Tell the app what is happening now (only known tool names, never arguments).
+        if ((TOOL_NAMES as readonly string[]).includes(call.name)) {
+          controller.enqueue(encoder.encode(`${STEP_FRAME_PREFIX}${call.name}${STEP_FRAME_SUFFIX}`));
+        }
       });
       runner.on("error", (error) => {
         streamErrored = true;

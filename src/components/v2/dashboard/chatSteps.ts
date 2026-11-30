@@ -1,0 +1,39 @@
+// What the chat box says while ScanTrix works (30 Nov). Each tool the server
+// starts (STEP frames, src/lib/chatbot/confirmMarker.ts) has a plain label, so
+// the person sees what is really happening, not a bare spinner.
+export const STEP_LABEL: Record<string, string> = {
+  list_invoices: "Looking through your invoices",
+  get_invoice_detail: "Opening the invoice",
+  summarize_spend: "Adding up your spend",
+  list_vendors: "Checking your vendors",
+  list_gl_accounts: "Checking your GL accounts",
+  list_tax_codes: "Checking your tax codes",
+  get_pending_summary: "Counting what's waiting for you",
+  update_invoice: "Preparing the change",
+  post_invoice_to_qb: "Getting the invoice ready to post",
+  reject_invoice: "Preparing the rejection",
+  create_vendor: "Setting up the vendor",
+  update_vendor: "Preparing the vendor change",
+  deactivate_vendor: "Preparing the vendor change",
+  reactivate_vendor: "Reactivating the vendor",
+  create_gl_account: "Setting up the GL account",
+  sync_accounts: "Syncing your accounts",
+  sync_tax_codes: "Syncing your tax codes",
+  invite_team_member: "Preparing the invite",
+};
+
+/** Before any step: what the model is doing, in order. */
+export const OPENING = ["Reading your question", "Thinking", "Writing your answer"];
+
+const OPENING_STEP_MS = 2200;
+const AFTER_STEP_MS = 2500;
+const SLOW_MS = 15000;
+
+/** The status line for a turn in progress. Pure, so it can be tested. */
+export function thinkingLabel(args: { step: string | null; sinceStartMs: number; sinceStepMs: number | null }): string {
+  if (args.sinceStartMs > SLOW_MS) return "Still working, this one takes a little longer";
+  if (args.step) {
+    return args.sinceStepMs !== null && args.sinceStepMs > AFTER_STEP_MS ? "Writing your answer" : (STEP_LABEL[args.step] ?? "Working on it");
+  }
+  return OPENING[Math.min(Math.floor(args.sinceStartMs / OPENING_STEP_MS), OPENING.length - 1)];
+}

@@ -93,7 +93,7 @@ export function AttentionCards() {
               </span>
             ) : waiting ? (
               <span>
-                <span className="block text-h2 font-semibold tabular-nums text-content-primary">{card.count.toLocaleString()}</span>
+                <span className="block text-h1 font-semibold tabular-nums text-content-primary">{card.count.toLocaleString()}</span>
                 <span className="text-body-sm text-content-primary/70">{meta.noun(card.count)}</span>
               </span>
             ) : (

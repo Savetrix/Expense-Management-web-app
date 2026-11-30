@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { authFetch } from "@/lib/authFetch";
 import { CONFIRM_MARKER } from "@/lib/chatbot/confirmMarker";
@@ -24,6 +24,9 @@ export function useChatConversation(companyName?: string) {
   const status = useAppSelector((state) => state.chat.status);
   const error = useAppSelector((state) => state.chat.error);
   const streaming = status === "streaming";
+  // The step the server is on now ("list_invoices"…), for the live status line; null between turns.
+  const [step, setStep] = useState<string | null>(null);
+  const stopRef = useRef<AbortController | null>(null);
 
   // send() can be re-invoked from confirmPending() well after the render that
   // created it (it awaits a real click on the confirm dialog) — reading
@@ -42,6 +45,9 @@ export function useChatConversation(companyName?: string) {
   const send = async (text: string, opts: { userConfirmed?: boolean; confirmationToken?: string } = {}) => {
     if (!text || streamingRef.current || !accessToken || !qbConnectionId) return;
     streamingRef.current = true;
+    setStep(null);
+    const stopper = new AbortController();
+    stopRef.current = stopper;
     const history = messagesRef.current.map((m) => ({ role: m.role, content: m.content }));
     const { confirm } = await runChatTurn(dispatch, {
       text,
@@ -54,9 +60,13 @@ export function useChatConversation(companyName?: string) {
       },
       // authFetch refreshes an expired token and re-sends once (safe: the
       // route refuses a token before starting any work).
-      post: (body) => authFetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", "X-QB-Id": qbConnectionId }, body }),
+      post: (body, signal) => authFetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", "X-QB-Id": qbConnectionId }, body, signal }),
+      onStep: setStep,
+      signal: stopper.signal,
     });
     streamingRef.current = false;
+    stopRef.current = null;
+    setStep(null);
     if (confirm) void confirmPending(confirm.description, confirm.ticket);
   };
 
@@ -85,7 +95,10 @@ export function useChatConversation(companyName?: string) {
     streaming,
     ready: Boolean(accessToken && qbConnectionId),
     providerName: provider.name,
+    step,
     send,
+    /** Stops waiting for the reply in progress. */
+    stop: () => stopRef.current?.abort(),
     newChat: () => dispatch(startNewConversation()),
   };
 }

@@ -670,3 +670,133 @@ button:not(:disabled),
 .lp-prose tr:last-child td {
   border-bottom: 0;
 }
+
+/* ==========================================================================
+   Dashboard chat box (30 Nov). A ScanTrix-teal light travels round the
+   border: slowly while the box has focus (an invitation), quickly while
+   ScanTrix is working on an answer (it is busy). Still when idle, so the
+   page stays calm; motion always means something. Colours come only from
+   the app's tokens. Nothing moves for people who reduce motion.
+   ========================================================================== */
+@property --st-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.st-composer {
+  position: relative;
+  border-radius: 18px;
+  padding: 1.5px;
+  /* The page's main element: a firmer edge than a card's, in both themes. */
+  background: rgb(var(--border-strong));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 12px 32px -20px rgb(var(--text-primary) / 0.18);
+  transition: box-shadow 220ms ease, background-color 220ms ease;
+}
+.st-composer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  /* A comet: a short bright head with a fading tail. */
+  background: conic-gradient(
+    from var(--st-angle),
+    transparent 0deg 200deg,
+    rgb(var(--accent) / 0.15) 250deg,
+    rgb(var(--accent) / 0.7) 330deg,
+    rgb(var(--accent)) 352deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0;
+  transition: opacity 300ms ease;
+}
+.st-composer:focus-within {
+  background: rgb(var(--accent) / 0.45);
+  box-shadow: 0 0 0 4px rgb(var(--accent) / 0.12), 0 12px 32px -20px rgb(var(--text-primary) / 0.22);
+}
+.st-composer:focus-within::before {
+  opacity: 0.75;
+  animation: st-orbit 7s linear infinite;
+}
+.st-composer[data-working="true"] {
+  box-shadow: 0 0 0 4px rgb(var(--accent) / 0.14), 0 14px 40px -18px rgb(var(--accent) / 0.55);
+}
+.st-composer[data-working="true"]::before {
+  opacity: 1;
+  animation: st-orbit 2.4s linear infinite;
+}
+@keyframes st-orbit {
+  to {
+    --st-angle: 360deg;
+  }
+}
+
+/* "Checking your invoices…": a light sweeps across the status words. */
+.st-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgb(var(--text-primary) / 0.68) 0%,
+    rgb(var(--text-primary) / 0.68) 38%,
+    rgb(var(--accent-text-on-bg)) 50%,
+    rgb(var(--text-primary) / 0.68) 62%,
+    rgb(var(--text-primary) / 0.68) 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: st-shimmer 2.2s linear infinite;
+}
+@keyframes st-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -160% 0; }
+}
+
+/* The ScanTrix mark breathes while it works. */
+.st-ai-mark { position: relative; }
+.st-ai-mark[data-working="true"]::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 10px;
+  border: 2px solid rgb(var(--accent) / 0.55);
+  animation: st-ring 1.6s ease-out infinite;
+}
+@keyframes st-ring {
+  from { transform: scale(0.86); opacity: 0.9; }
+  to { transform: scale(1.28); opacity: 0; }
+}
+
+/* New messages and rotating examples arrive softly. */
+.st-rise { animation: st-rise 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes st-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.st-fade { animation: st-fade 420ms ease-out both; }
+@keyframes st-fade {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-composer::before,
+  .st-composer:focus-within::before,
+  .st-composer[data-working="true"]::before,
+  .st-ai-mark[data-working="true"]::after,
+  .st-shimmer,
+  .st-rise,
+  .st-fade {
+    animation: none !important;
+  }
+  /* Working, without motion: a steady teal border says the same thing. */
+  .st-composer[data-working="true"] { background: rgb(var(--accent)); }
+  .st-composer[data-working="true"]::before,
+  .st-composer:focus-within::before { opacity: 0; }
+  .st-shimmer { color: rgb(var(--text-primary) / 0.7); background: none; }
+}

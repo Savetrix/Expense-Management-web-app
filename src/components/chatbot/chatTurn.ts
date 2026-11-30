@@ -3,7 +3,7 @@
 // conversation, save the conversation, and say whether the reply asks the
 // person to confirm an action. No React here, so a test can run a whole turn.
 // Moved from ChatPanel.sendText; the behaviour is unchanged.
-import { CONFIRM_MARKER, extractConsentTicket, stripConsentFrame } from "@/lib/chatbot/confirmMarker";
+import { CONFIRM_MARKER, extractConsentTicket, splitStepFrames, stripConsentFrame } from "@/lib/chatbot/confirmMarker";
 import { saveCurrentConversation } from "@/store/chat/chatApi";
 import { appendAssistantChunk, sendMessage, startAssistantMessage, streamCompleted, streamFailed } from "@/store/chat/chatSlice";
 
@@ -16,7 +16,11 @@ export interface ChatTurnInput {
   /** companyName, providerName, and userConfirmed/confirmationToken after a confirmed action. */
   extra: Record<string, unknown>;
   /** Sends the JSON body to /api/chat (authFetch in the app, a stub in tests). */
-  post: (body: string) => Promise<Response>;
+  post: (body: string, signal?: AbortSignal) => Promise<Response>;
+  /** Called with each step the server starts ("list_invoices"…), for a live status line. */
+  onStep?: (tool: string) => void;
+  /** Aborting it stops waiting for the reply (the "Stop" button). */
+  signal?: AbortSignal;
 }
 
 export interface ChatTurnResult {
@@ -33,7 +37,7 @@ export async function runChatTurn(dispatch: Dispatch, input: ChatTurnInput): Pro
 
   let assistantText = "";
   try {
-    const res = await input.post(JSON.stringify({ message: input.text, history: input.history, ...input.extra }));
+    const res = await input.post(JSON.stringify({ message: input.text, history: input.history, ...input.extra }), input.signal);
     if (!res.ok) {
       const body = await res.json().catch(() => null);
       throw new Error(body?.error || "Something went wrong. Please try again.");
@@ -42,6 +46,7 @@ export async function runChatTurn(dispatch: Dispatch, input: ChatTurnInput): Pro
     if (!reader) throw new Error("Streaming isn't supported in this browser.");
     const decoder = new TextDecoder();
     let shownText = "";
+    let lastStep: string | null = null;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -53,7 +58,12 @@ export async function runChatTurn(dispatch: Dispatch, input: ChatTurnInput): Pro
         // new: stripping each chunk separately leaked a frame split across
         // two chunks (its second half carries no marker), showing the
         // ticket and saving it into history.
-        const visible = stripConsentFrame(assistantText);
+        const { text: withoutSteps, step } = splitStepFrames(assistantText);
+        if (step && step !== lastStep) {
+          lastStep = step;
+          input.onStep?.(step);
+        }
+        const visible = stripConsentFrame(withoutSteps);
         if (visible.length > shownText.length) {
           dispatch(appendAssistantChunk({ id: assistantId, delta: visible.slice(shownText.length) }));
           shownText = visible;
@@ -62,9 +72,15 @@ export async function runChatTurn(dispatch: Dispatch, input: ChatTurnInput): Pro
     }
     dispatch(streamCompleted());
     return assistantText.includes(CONFIRM_MARKER)
-      ? { confirm: { description: stripConsentFrame(assistantText), ticket: extractConsentTicket(assistantText) } }
+      ? { confirm: { description: stripConsentFrame(splitStepFrames(assistantText).text), ticket: extractConsentTicket(assistantText) } }
       : { confirm: null };
   } catch (err) {
+    if (input.signal?.aborted) {
+      // The person pressed Stop: end the turn quietly, not as an error.
+      if (!assistantText) dispatch(appendAssistantChunk({ id: assistantId, delta: "Stopped." }));
+      dispatch(streamCompleted());
+      return { confirm: null };
+    }
     dispatch(streamFailed(err instanceof Error ? err.message : "Something went wrong. Please try again."));
     return { confirm: null };
   } finally {

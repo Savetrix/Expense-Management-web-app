@@ -36,13 +36,13 @@ export function DashboardHome() {
 
   return (
     <div className="mx-auto w-full max-w-5xl px-[var(--space-md)] pb-[var(--space-xxl)] sm:px-[var(--space-lg)]">
-      <section className="flex min-h-[64vh] flex-col justify-center gap-[var(--space-lg)] py-[var(--space-xl)]">
-        <div>
+      <section className="mx-auto flex min-h-[64vh] w-full max-w-3xl flex-col justify-center gap-[var(--space-lg)] py-[var(--space-xl)]">
+        <div className="text-center">
           {/* Rendered on the server too, so the hour can differ from the browser's. */}
           <h1 className="text-h1 font-semibold text-content-primary" suppressHydrationWarning>
             {timeOfDayGreeting()}, {name}
           </h1>
-          <p className="mt-[var(--space-xs)] text-body-sm text-content-primary/70">Ask ScanTrix anything, or tell it what to do.</p>
+          <p className="mt-[var(--space-xs)] text-body text-content-primary/70">Ask ScanTrix anything, or tell it what to do.</p>
         </div>
         <DashboardChatBox companyName={company} />
       </section>

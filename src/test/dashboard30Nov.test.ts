@@ -312,3 +312,48 @@ describe("Needs your attention, on the database", { skip: DB_URL ? false : "BANK
     console.log(`# speed: pending counts for 2,000 bank lines + 1,000 invoices in ${Math.round(ms)} ms`);
   });
 });
+
+// ── the chat box's live status (30 Nov, second round) ────────────────────
+
+import { splitStepFrames } from "../lib/chatbot/confirmMarker";
+import { STEP_LABEL, thinkingLabel } from "../components/v2/dashboard/chatSteps";
+import { TOOL_NAMES } from "../lib/chatbot/tools";
+
+describe("Chat box: what ScanTrix says while it works", () => {
+  const frame = (tool: string) => `\u001eSAVETRIX_STEP:${tool}\u001e`;
+
+  it("step frames never show in the answer, even when one arrives split across two chunks", async () => {
+    const steps: string[] = [];
+    const actions: { type?: string; payload?: unknown }[] = [];
+    const whole = `${frame("get_pending_summary")}Pending today: 2 invoices.`;
+    const cut = 12; // inside the frame
+    const stream = new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(whole.slice(0, cut))); c.enqueue(new TextEncoder().encode(whole.slice(cut))); c.close(); } }));
+    await runChatTurn((a) => actions.push(a as never), { text: "q", history: [], extra: {}, post: async () => stream, onStep: (s) => steps.push(s) });
+    const shown = actions.filter((a) => a.type === "chat/appendAssistantChunk").map((a) => (a.payload as { delta: string }).delta).join("");
+    assert.equal(shown, "Pending today: 2 invoices.");
+    assert.deepEqual(steps, ["get_pending_summary"]);
+    assert.deepEqual(splitStepFrames(`a${frame("list_invoices")}b\u001eSAVETRIX_ST`), { text: "ab", step: "list_invoices" });
+  });
+
+  it("every chat tool has a plain status line; the words follow the real step", () => {
+    for (const tool of TOOL_NAMES) assert.ok(STEP_LABEL[tool], `no status words for ${tool}`);
+    assert.equal(thinkingLabel({ step: null, sinceStartMs: 0, sinceStepMs: null }), "Reading your question");
+    assert.equal(thinkingLabel({ step: "list_invoices", sinceStartMs: 3000, sinceStepMs: 500 }), "Looking through your invoices");
+    assert.equal(thinkingLabel({ step: "list_invoices", sinceStartMs: 6000, sinceStepMs: 3000 }), "Writing your answer");
+    assert.equal(thinkingLabel({ step: null, sinceStartMs: 20_000, sinceStepMs: null }), "Still working, this one takes a little longer");
+  });
+
+  it("Stop ends the turn quietly, with no error", async () => {
+    const actions: { type?: string; payload?: unknown }[] = [];
+    const stopper = new AbortController();
+    const turn = runChatTurn((a) => actions.push(a as never), {
+      text: "q", history: [], extra: {}, signal: stopper.signal,
+      post: (_body, signal) => new Promise<Response>((_resolve, reject) => signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")))),
+    });
+    stopper.abort();
+    await turn;
+    assert.ok(!actions.some((a) => a.type === "chat/streamFailed"));
+    assert.ok(actions.some((a) => a.type === "chat/streamCompleted"));
+    assert.equal(actions.filter((a) => a.type === "chat/appendAssistantChunk").map((a) => (a.payload as { delta: string }).delta).join(""), "Stopped.");
+  });
+});
