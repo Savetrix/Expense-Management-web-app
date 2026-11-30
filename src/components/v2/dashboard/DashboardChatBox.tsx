@@ -1,21 +1,14 @@
 "use client";
 
-import { ArrowUp, Building2, ListChecks, RotateCcw, Square, UserPlus, Wallet } from "lucide-react";
+import { ArrowUp, Building2, RotateCcw, Square } from "lucide-react";
 import { KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import { useChatConversation } from "@/components/chatbot/useChatConversation";
+import type { PendingCard } from "@/lib/dashboard/cards";
 
 import { ChatMarkdown } from "./ChatMarkdown";
 import { AssistantMark, ChatThinking } from "./ChatThinking";
-
-// One tap sends these (30 Nov). Each one is something the chat can answer
-// today: the pending summary, a team invite (it asks for the name and email),
-// and the spend total.
-export const DASHBOARD_PROMPTS = [
-  { text: "What's pending today?", icon: ListChecks },
-  { text: "Add a team member", icon: UserPlus },
-  { text: "How much did I spend this month?", icon: Wallet },
-] as const;
+import { SUGGESTIONS, WHAT_CAN_YOU_DO, pickSuggestions, shuffled } from "./chatSuggestions";
 
 // Shown one after another in the empty box, as ideas.
 const EXAMPLES = ["What's pending today?", "How much did we spend this month?", "Show invoices that failed to post", "Add a team member"];
@@ -70,8 +63,11 @@ function UserMessage({ text }: { text: string }) {
  * (globals.css .st-composer) circles slowly while the box has focus and
  * quickly while ScanTrix works.
  */
-export function DashboardChatBox({ companyName }: { companyName?: string }) {
+export function DashboardChatBox({ companyName, waitingWork = null }: { companyName?: string; waitingWork?: PendingCard[] | null }) {
   const chat = useChatConversation(companyName);
+  // A new order on each visit (this page renders only in the browser, after sign-in).
+  const [order] = useState(() => shuffled(SUGGESTIONS));
+  const prompts = [...pickSuggestions(order, waitingWork), WHAT_CAN_YOU_DO];
   const [input, setInput] = useState("");
   const [focused, setFocused] = useState(false);
   const [example, setExample] = useState(0);
@@ -250,7 +246,7 @@ export function DashboardChatBox({ companyName }: { companyName?: string }) {
       </div>
 
       <div className="flex flex-wrap gap-[var(--space-sm)]" aria-label="Example questions">
-        {DASHBOARD_PROMPTS.map(({ text, icon: Icon }) => (
+        {prompts.map(({ text, icon: Icon }) => (
           <button
             key={text}
             type="button"

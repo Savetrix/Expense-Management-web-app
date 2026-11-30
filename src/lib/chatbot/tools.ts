@@ -783,6 +783,56 @@ export async function getPendingSummary(accessToken: string, qbConnectionId: str
   return pendingForChat(accessToken, qbConnectionId);
 }
 
+// ── get_my_profile / list_team_members (30 Nov, chat brief) ─────────────
+// "What is my name?" — the chat now knows who it is talking to. Both read the
+// Team screen's own list (GET /qb-connections/:id/members) with the person's
+// own token; the plan is their own (GET /subscription). Read only: the chat
+// never changes payment or plan. No ids go back to the model.
+
+type MemberUser = { _id?: string; firstName?: string; lastName?: string; email?: string } | null | undefined;
+type MembersResponse = { data?: { owner?: { userId?: MemberUser }; members?: { userId?: MemberUser; invitedEmail?: string; role?: string; status?: string }[] } };
+
+const fullName = (u: MemberUser) => [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim();
+
+async function readMembers(accessToken: string, qbConnectionId: string) {
+  const res = await savetrixGet<MembersResponse>(`/qb-connections/${pathSegment(qbConnectionId, "qbConnectionId")}/members`, accessToken, qbConnectionId);
+  const owner = res.data?.data?.owner?.userId;
+  const members = res.data?.data?.members ?? [];
+  return [
+    ...(owner ? [{ user: owner, email: owner.email ?? null, role: "owner", status: "active" }] : []),
+    ...members.map((m) => ({ user: m.userId, email: m.userId?.email ?? m.invitedEmail ?? null, role: m.role ?? "member", status: m.userId ? m.status ?? "active" : "invited" })),
+  ];
+}
+
+export async function getMyProfile(accessToken: string, qbConnectionId: string): Promise<unknown> {
+  const door = await authorizeBank(new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } }), "paperwork");
+  if (!door.ok) return { error: door.error };
+  const [members, plan] = await Promise.all([
+    readMembers(accessToken, qbConnectionId).catch(() => null),
+    savetrixGet<{ data?: { planName?: string; status?: string; trialEndsAt?: string | null } }>("/subscription", accessToken, qbConnectionId)
+      .then((r) => r.data?.data ?? null)
+      .catch(() => null),
+  ]);
+  const me = members?.find((m) => m.user?._id === door.caller.userId);
+  return {
+    name: fullName(me?.user) || null,
+    email: me?.email ?? null,
+    company: door.connection.name,
+    roleOnThisCompany: door.connection.role,
+    accountingSoftware: door.connection.providerName,
+    plan: plan ? { name: plan.planName ?? null, status: plan.status ?? null, trialEndsAt: plan.trialEndsAt ?? null } : null,
+    note: "To change your name, email or password, open your Profile page. Plans are changed on the Plans page, not in the chat.",
+  };
+}
+
+export async function listTeamMembers(accessToken: string, qbConnectionId: string): Promise<unknown> {
+  const members = await readMembers(accessToken, qbConnectionId);
+  return {
+    count: members.length,
+    members: members.map((m) => ({ name: fullName(m.user) || null, email: m.email, role: m.role, status: m.status })),
+  };
+}
+
 // ── invite_team_member ──────────────────────────────────────────────────
 // Same request and rules as the Team screen's invite (inviteQBMember,
 // TeamMembersContentV2): owners and admins invite; only the owner invites an
@@ -857,6 +907,8 @@ export const TOOL_NAMES = [
   "invite_team_member",
   // ── read (30 Nov) ───────────────────────────────────────────────────────
   "get_pending_summary",
+  "get_my_profile",
+  "list_team_members",
 ] as const;
 
 /** Tools that change something: each success writes an audit event (CallToolOptions.audit). */
@@ -1067,6 +1119,10 @@ async function runTool(name: string, args: Record<string, unknown>, accessToken:
       return await inviteTeamMember(accessToken, qbConnectionId, args as unknown as InviteTeamMemberArgs);
     case "get_pending_summary":
       return await getPendingSummary(accessToken, qbConnectionId);
+    case "get_my_profile":
+      return await getMyProfile(accessToken, qbConnectionId);
+    case "list_team_members":
+      return await listTeamMembers(accessToken, qbConnectionId);
     default:
       return { error: `Unknown tool: ${name}` };
   }

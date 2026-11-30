@@ -250,7 +250,9 @@ export async function computePending(args: {
  * For the chat: the same summary, checked against the person's own role on
  * the company (the same door the Dashboard route uses).
  */
-export async function pendingForChat(accessToken: string, qbConnectionId: string): Promise<{ items: { what: string; count: number | null; error: string | null; link: string }[] } | { error: string }> {
+type ChatPendingItem = { title: string; ref: string | null; date: string | null; amount: number | null; currency: string | null };
+
+export async function pendingForChat(accessToken: string, qbConnectionId: string): Promise<{ items: { what: string; count: number | null; error: string | null; link: string; newest: ChatPendingItem[] }[] } | { error: string }> {
   const door = await authorizeBank(new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } }), "paperwork");
   if (!door.ok) return { error: door.error };
   const store = readStoreConfig();
@@ -261,6 +263,15 @@ export async function pendingForChat(accessToken: string, qbConnectionId: string
     db = null;
   }
   const bank = readBankConfig();
-  const summary = await computePending({ db, accessToken, connection: door.connection, bankFeedsOn: bank.ok && bank.config.enabled });
-  return { items: summary.cards.map((c) => ({ what: PENDING_LABEL[c.key], count: c.count, error: c.error, link: c.href })) };
+  const summary = await computePending({ db, accessToken, connection: door.connection, bankFeedsOn: bank.ok && bank.config.enabled, userId: door.caller.userId });
+  return {
+    items: summary.cards.map((c) => ({
+      what: PENDING_LABEL[c.key],
+      count: c.count,
+      error: c.error,
+      link: c.href,
+      // No ids: the chat shows names, never database keys.
+      newest: c.items.map(({ title, ref, date, amount, currency }) => ({ title, ref, date, amount, currency })),
+    })),
+  };
 }

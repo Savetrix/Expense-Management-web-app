@@ -13,7 +13,29 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
       description:
         "What is waiting for the signed-in person today, per feature: invoices to review, bank lines to post, " +
         "reimbursements waiting for their approval, and month-end schedules to review — only the features their role can use. " +
-        "These are the same numbers as the Dashboard's \"Needs your attention\" cards. Use it for \"what's pending?\" or \"what needs me today?\".",
+        "These are the same numbers as the Dashboard's \"Needs your attention\" rows, each with up to 5 of the newest waiting items " +
+        "(who or which vendor, a reference, the date and the amount). Use it for \"what's pending?\", \"what needs me today?\", " +
+        "and to list bank lines to post, reimbursements waiting for approval or prepayments to review.",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_my_profile",
+      description:
+        "Who the signed-in person is: their name, email, their role on the active company, the company's name and accounting software, " +
+        "and their own plan (name, status, trial end). Use it for \"what is my name?\", \"what's my role?\", \"which plan am I on?\".",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_team_members",
+      description:
+        "Everyone on the active company's team: name, email, role (owner, admin, accountant, contributor) and whether they accepted the invite. " +
+        "Use it for \"who is on my team?\" or before inviting someone, to check they aren't on the team already.",
       parameters: { type: "object", properties: {} },
     },
   },

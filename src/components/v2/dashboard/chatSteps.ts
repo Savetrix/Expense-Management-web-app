@@ -20,6 +20,8 @@ export const STEP_LABEL: Record<string, string> = {
   sync_accounts: "Syncing your accounts",
   sync_tax_codes: "Syncing your tax codes",
   invite_team_member: "Preparing the invite",
+  get_my_profile: "Checking your profile",
+  list_team_members: "Checking your team",
 };
 
 /** Before any step: what the model is doing, in order. */
