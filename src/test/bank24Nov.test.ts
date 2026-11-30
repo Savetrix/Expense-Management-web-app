@@ -390,7 +390,7 @@ describe("24 Nov, on the database", { skip: URL ? false : "BANK_TEST_MONGODB_URI
   });
 
   it("feature switches: off by default, on per company, other companies untouched", async () => {
-    assert.deepEqual(await readFeatures(db, QB), { aiPrefill: false, receiptWarning: false, autoMatch: false, transferSuggestions: false });
+    assert.deepEqual(await readFeatures(db, QB), { aiPrefill: false, receiptWarning: false, autoMatch: false, transferSuggestions: false, newDashboard: false });
     await setFeatures(db, { qbConnectionId: QB, userId: "u1", features: { transferSuggestions: true, aiPrefill: true, bogus: true } });
     assert.equal((await readFeatures(db, QB)).transferSuggestions, true);
     assert.equal((await readFeatures(db, QB)).receiptWarning, false);
