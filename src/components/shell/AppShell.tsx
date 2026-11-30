@@ -533,7 +533,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="grid h-16 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-[var(--space-sm)]  bg-surface px-[var(--space-md)] lg:gap-[var(--space-md)] lg:px-[var(--space-lg)]">
+        <header className="grid h-16 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[1fr_auto_1fr] gap-[var(--space-sm)]  bg-surface px-[var(--space-md)] lg:gap-[var(--space-md)] lg:px-[var(--space-lg)]">
           <div className="flex min-w-0 items-center gap-[var(--space-sm)]">
             <button
               type="button"
@@ -552,7 +552,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   type="button"
                   onClick={() => setSwitcherOpen((v) => !v)}
                   aria-expanded={switcherOpen}
-                  className={`flex min-w-0 items-center gap-[var(--space-sm)] rounded-lg border px-[var(--space-sm)] py-[var(--space-xs)] text-left text-body-sm ${
+                  className={`flex min-w-0 max-w-full items-center gap-[var(--space-sm)] rounded-lg border px-[var(--space-sm)] py-[var(--space-xs)] text-left text-body-sm ${
                     needsEntitySelection
                       ? "animate-pulse border-accent bg-accent-bg ring-2 ring-accent-soft"
                       : "border-border bg-page"
