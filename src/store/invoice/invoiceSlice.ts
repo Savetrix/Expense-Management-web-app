@@ -164,6 +164,8 @@ interface InvoiceState {
   // invoiceApi.ts's `condition` can block a genuine duplicate in-flight
   // request without touching `loading`'s existing (broader) meaning.
   invoicesFetchPending: boolean;
+  /** When the invoice list last loaded (ms), for "Last synced" (30 Nov). */
+  lastFetchedAt: number | null;
   /** Which invoiceId getInvoiceDetails currently has in flight, or null. */
   invoiceDetailsFetchId: string | null;
   // Which invoice's getInvoiceDetails last failed. The "not found → back to
@@ -196,6 +198,7 @@ interface InvoiceState {
 const initialState: InvoiceState = {
   loading: false,
   invoicesFetchPending: false,
+  lastFetchedAt: null,
   invoiceDetailsFetchId: null,
   invoiceDetailsErrorFor: null,
   invoiceData: null,
@@ -308,6 +311,7 @@ const invoiceSlice = createSlice({
       // it's shared with getInvoiceDetails, which may still be in flight.
       if (!action.meta?.arg?.background) state.loading = false;
       state.invoicesFetchPending = false;
+      state.lastFetchedAt = Date.now();
       state.invoices = action.payload || [];
 
       state.autoPostedInvoices = state.invoices.filter(

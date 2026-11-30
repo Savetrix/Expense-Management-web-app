@@ -58,6 +58,11 @@ import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
 import { BrandIcon } from "@/components/icons/BrandIcon";
 import { isRejectedInvoice } from "@/lib/outcomeMix";
+import { WEEKLY_SCAN_WEEKS, computeWeeklyScans } from "@/lib/weeklyScans";
+import { AccountingSyncCard } from "@/components/v2/invoices/AccountingSyncCard";
+import { InvoiceDropzoneV2 } from "@/components/v2/invoices/InvoiceDropzone";
+import { StatRowV2 } from "@/components/v2/invoices/StatRow";
+import { useInvoiceUpload, useProcessingPoll } from "@/components/v2/invoices/useInvoiceUpload";
 
 /**
  * v2 redesign of DashboardContent (see .claude/skills/redesign-v2). All
@@ -70,150 +75,6 @@ import { isRejectedInvoice } from "@/lib/outcomeMix";
  *    cards.
  *  - Top vendors uses the multi-tone TopVendorsCardV2 bar palette.
  */
-
-function timeAgo(ms: number): string {
-  const minutes = Math.floor((Date.now() - ms) / 60000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
-  const days = Math.floor(hours / 24);
-  return `${days} day${days === 1 ? "" : "s"} ago`;
-}
-
-const MAX_UPLOAD_FILES = 10;
-const WEEKLY_SCAN_WEEKS = 5;
-const SYNC_COOLDOWN_MS = 2 * 60 * 1000;
-
-function InvoiceDropzoneV2({
-  uploading,
-  progressLabel,
-  onFilesSelected,
-}: {
-  uploading: boolean;
-  progressLabel?: string;
-  onFilesSelected: (files: File[]) => void;
-}) {
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [dragActive, setDragActive] = useState(false);
-  const dragDepth = useRef(0);
-
-  const openPicker = () => {
-    if (!uploading) fileInputRef.current?.click();
-  };
-
-  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    dragDepth.current += 1;
-    setDragActive(true);
-  };
-
-  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-  };
-
-  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    dragDepth.current = Math.max(0, dragDepth.current - 1);
-    if (dragDepth.current === 0) setDragActive(false);
-  };
-
-  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    dragDepth.current = 0;
-    setDragActive(false);
-    const files = Array.from(event.dataTransfer.files ?? []);
-    if (files.length > 0) onFilesSelected(files);
-  };
-
-  const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files ?? []);
-    event.target.value = "";
-    if (files.length > 0) onFilesSelected(files);
-  };
-
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-label="Upload invoices — drag and drop or click to browse, up to 20 at a time"
-      onClick={openPicker}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          openPicker();
-        }
-      }}
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      className={`flex min-h-[250px] flex-1 cursor-pointer flex-col items-center justify-center gap-[var(--space-sm)] rounded-lg border-2 border-dashed p-[var(--space-xl)] text-center shadow-sm transition-colors ${
-        dragActive
-          ? "border-accent bg-accent-bg"
-          : "border-border-strong hover:border-accent hover:bg-accent-bg"
-      } ${uploading ? "pointer-events-none opacity-70" : ""}`}
-    >
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*,.pdf"
-        multiple
-        className="hidden"
-        disabled={uploading}
-        onChange={handleChange}
-      />
-      <span className="flex h-14 w-14 items-center justify-center rounded-full bg-accent shadow-sm">
-        {uploading ? (
-          <Spinner size="md" />
-        ) : (
-          <Upload size={26} strokeWidth={2.25} className="text-white" />
-        )}
-      </span>
-      <p className="text-body font-bold text-text-primary">
-        {uploading
-          ? progressLabel || "Uploading…"
-          : "Drag & drop your invoices"}
-      </p>
-      <p className="text-body-sm text-text-secondary">
-        {uploading
-          ? "This won't take long."
-          : `or click to browse — PDF or photo, up to ${MAX_UPLOAD_FILES} at a time`}
-      </p>
-    </div>
-  );
-}
-
-// Plain colored-number row (no tinted background) — matches the reference
-// design's stats card. Same status color tokens the app uses everywhere
-// else (status-success/warning/danger), just applied to the number only.
-function StatRowV2({
-  count,
-  label,
-  href,
-  colorClass,
-  last,
-}: {
-  count: number;
-  label: string;
-  href: string;
-  colorClass: string;
-  last?: boolean;
-}) {
-  return (
-    <Link
-      href={href}
-      className={`flex items-center justify-between gap-[var(--space-sm)] py-[var(--space-sm)] ${
-        last ? "" : "border-b border-border"
-      }`}
-    >
-      <span className="text-body-sm font-medium text-text-secondary">
-        {label}
-      </span>
-      <span className={`text-h2 font-bold ${colorClass}`}>{count}</span>
-    </Link>
-  );
-}
 
 function receivedLabel(dateStr?: string): string {
   if (!dateStr) return "—";
@@ -331,13 +192,8 @@ export function DashboardContentV2() {
   const dispatch = useAppDispatch();
   const router = useRouter();
   const provider = useActiveProvider();
-  const [uploading, setUploading] = useState(false);
-  const [uploadCount, setUploadCount] = useState<number | null>(null);
   const [connectingQB, setConnectingQB] = useState(false);
-  const [syncingQB, setSyncingQB] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
-  const [lastQBSyncAt, setLastQBSyncAt] = useState<number | null>(null);
-  const [, setSyncLabelTick] = useState(0);
   const [recentTab, setRecentTab] = useState<
     "all" | "auto" | "pending" | "failed"
   >("all");
@@ -370,81 +226,12 @@ export function DashboardContentV2() {
 
   const needsEntitySelection = connected && !qbConnectionId;
 
-  useEffect(() => {
-    const interval = setInterval(() => setSyncLabelTick((t) => t + 1), 60000);
-    return () => clearInterval(interval);
-  }, []);
-
   const accessToken: string | undefined = user?.data?.accessToken;
 
   const syncInvoices = useCallback(async () => {
     await dispatch(getInvoices());
     setLastSyncedAt(Date.now());
   }, [dispatch]);
-
-  const syncCooldownActive =
-    lastQBSyncAt !== null && Date.now() - lastQBSyncAt < SYNC_COOLDOWN_MS;
-
-  const handleSyncNow = async () => {
-    if (!accessToken || !qbConnectionId || syncingQB) return;
-    if (syncCooldownActive) {
-      const secondsLeft = Math.ceil(
-        (SYNC_COOLDOWN_MS - (Date.now() - (lastQBSyncAt ?? 0))) / 1000,
-      );
-      showToast(`Please wait ${secondsLeft}s before syncing again.`, "error");
-      return;
-    }
-    setSyncingQB(true);
-    try {
-      const [, vendorsResult, accountsResult, taxCodesResult] =
-        await Promise.all([
-          dispatch(getQuickBooksStatus({ accessToken, qbConnectionId })),
-          dispatch(syncQuickBooksVendors({ accessToken })),
-          dispatch(syncQuickBooksAccounts({ accessToken })),
-          dispatch(syncQuickBooksTaxCodes({ accessToken })),
-        ]);
-      const vendorsOk = syncQuickBooksVendors.fulfilled.match(vendorsResult);
-      const accountsOk = syncQuickBooksAccounts.fulfilled.match(accountsResult);
-      const taxCodesOk = syncQuickBooksTaxCodes.fulfilled.match(taxCodesResult);
-      const okCount = [vendorsOk, accountsOk, taxCodesOk].filter(
-        Boolean,
-      ).length;
-
-      await syncInvoices();
-
-      // Sync only updates the backend's copy — reload the store's lists so
-      // the review dropdowns, vendor dialog and search see what just synced.
-      if (vendorsOk) dispatch(fetchQuickBooksVendors({ accessToken }));
-      if (accountsOk) dispatch(fetchQuickBooksAccounts({ accessToken }));
-      if (taxCodesOk) dispatch(fetchQuickBooksTaxCodes({ accessToken }));
-
-      if (okCount === 3) {
-        const vendorCount = vendorsOk
-          ? vendorsResult.payload?.data?.count
-          : undefined;
-        const accountCount = accountsOk
-          ? accountsResult.payload?.data?.count
-          : undefined;
-        const taxCodeCount = taxCodesOk
-          ? taxCodesResult.payload?.data?.count
-          : undefined;
-        showToast(
-          `Synced ${vendorCount ?? 0} vendor(s), ${accountCount ?? 0} GL account(s), and ${taxCodeCount ?? 0} tax code(s) from ${provider.name}.`,
-          "success",
-        );
-      } else if (okCount > 0) {
-        showToast(
-          "Synced, but part of it failed. Try again in a moment.",
-          "error",
-        );
-      } else {
-        showToast(`Could not sync with ${provider.name}. Please try again.`, "error");
-      }
-    } finally {
-      setLastQBSyncAt(Date.now());
-      setSyncingQB(false);
-    }
-  };
 
   const handleConnectQuickBooks = async () => {
     if (!accessToken || connectingQB) return;
@@ -486,20 +273,9 @@ export function DashboardContentV2() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qbConnectionId]);
 
-  // Keyed on the boolean, not the invoices array, so each poll's new array
-  // doesn't tear the interval down and rebuild it every tick.
-  const hasProcessing = invoices.some((invoice) => invoice.postedStatus === "processing");
-  useEffect(() => {
-    if (!hasProcessing) return;
-    const interval = setInterval(async () => {
-      // Nobody's looking at a hidden tab — pick back up on the next tick
-      // after it's visible again.
-      if (document.visibilityState === "hidden") return;
-      await dispatch(getInvoices({ background: true }));
-      setLastSyncedAt(Date.now());
-    }, 3000);
-    return () => clearInterval(interval);
-  }, [hasProcessing, dispatch]);
+  const markSynced = useCallback(() => setLastSyncedAt(Date.now()), []);
+  useProcessingPoll(markSynced);
+  const upload = useInvoiceUpload(syncInvoices);
 
   const pendingText =
     pendingInvoices.length === 1
@@ -601,86 +377,8 @@ export function DashboardContentV2() {
     }
   };
 
-  const weeklyScans = useMemo(() => {
-    const msPerWeek = 7 * 24 * 60 * 60 * 1000;
-    const now = Date.now();
-    const buckets = Array.from({ length: WEEKLY_SCAN_WEEKS }, (_, i) => ({
-      count: 0,
-      weekStart: new Date(now - (WEEKLY_SCAN_WEEKS - i) * msPerWeek),
-    }));
+  const weeklyScans = useMemo(() => computeWeeklyScans(invoices), [invoices]);
 
-    for (const invoice of invoices) {
-      if (!invoice.createdAt) continue;
-      const scannedAt = new Date(invoice.createdAt).getTime();
-      if (Number.isNaN(scannedAt)) continue;
-
-      const age = now - scannedAt;
-      if (age < 0 || age >= WEEKLY_SCAN_WEEKS * msPerWeek) continue;
-
-      const bucketFromNewest = Math.floor(age / msPerWeek);
-      buckets[WEEKLY_SCAN_WEEKS - 1 - bucketFromNewest].count += 1;
-    }
-
-    return {
-      buckets,
-      total: buckets.reduce((sum, bucket) => sum + bucket.count, 0),
-      max: Math.max(...buckets.map((bucket) => bucket.count), 1),
-    };
-  }, [invoices]);
-
-  const uploadFiles = useCallback(
-    async (files: File[]) => {
-      if (!qbConnectionId) {
-        showToast(
-          "Please connect your accounting software (QuickBooks or Xero) before scanning invoices.",
-          "error",
-        );
-        return;
-      }
-
-      if (files.length > MAX_UPLOAD_FILES) {
-        showToast(
-          `You can upload up to ${MAX_UPLOAD_FILES} invoices at a time. Please select ${MAX_UPLOAD_FILES} or fewer.`,
-          "error",
-        );
-        return;
-      }
-
-      setUploading(true);
-      setUploadCount(files.length);
-      try {
-        const result = await dispatch(
-          scanInvoice({ files, qbId: qbConnectionId }),
-        );
-        if (!scanInvoice.fulfilled.match(result)) {
-          const payload = result.payload;
-          showToast(
-            typeof payload === "string" ? payload : "Invoice upload failed.",
-            "error",
-          );
-        } else {
-          const failed = (
-            result.payload as {
-              data?: { failed?: { fileName?: string; message?: string }[] };
-            }
-          )?.data?.failed;
-          if (failed && failed.length > 0) {
-            showToast(
-              `${failed.length} of ${files.length} file(s) failed: ${failed
-                .map((f) => f.fileName || "unknown file")
-                .join(", ")}. The rest were uploaded.`,
-              "error",
-            );
-          }
-        }
-        setTimeout(syncInvoices, 1500);
-      } finally {
-        setUploading(false);
-        setUploadCount(null);
-      }
-    },
-    [dispatch, qbConnectionId, syncInvoices],
-  );
 
   if (needsEntitySelection) {
     return (
@@ -737,13 +435,9 @@ export function DashboardContentV2() {
             with a plain stats column beside it. */}
         <div className="flex flex-col  gap-[var(--space-sm)] md:flex-row">
           <InvoiceDropzoneV2
-            uploading={uploading}
-            progressLabel={
-              uploadCount
-                ? `Uploading ${uploadCount} invoice${uploadCount === 1 ? "" : "s"}…`
-                : undefined
-            }
-            onFilesSelected={uploadFiles}
+            uploading={upload.uploading}
+            progressLabel={upload.progressLabel}
+            onFilesSelected={upload.uploadFiles}
           />
           <div className="flex flex-col justify-center rounded-lg border border-border  p-[var(--space-lg)] shadow-sm md:w-64">
             <StatRowV2
@@ -803,47 +497,7 @@ export function DashboardContentV2() {
             />
           </div>
         </Link>
-        {connected && (
-          <Card>
-            <div className="flex items-center gap-[var(--space-sm)]">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border">
-                <BrandIcon name={provider.id} size={16} />
-              </span>
-              <h4 className="text-body font-bold text-text-primary">
-                {provider.name}
-              </h4>
-              <span className="ml-auto inline-flex shrink-0 items-center gap-[var(--space-xs)] rounded-pill bg-status-success-bg px-[var(--space-sm)] py-[2px] text-caption font-bold text-status-success-text">
-                <span className="h-1.5 w-1.5 rounded-full bg-status-success-text" />
-                Synced
-              </span>
-            </div>
-            <p className="mt-[var(--space-sm)] text-caption text-text-secondary text-end">
-              {lastSyncedAt
-                ? `Last synced ${timeAgo(lastSyncedAt)}`
-                : "Not synced yet this session."}
-            </p>
-            <div className="mt-[var(--space-md)] flex w-full justify-end">
-              <button
-                type="button"
-                onClick={handleSyncNow}
-                disabled={syncingQB || syncCooldownActive}
-                title={
-                  syncCooldownActive
-                    ? "You can sync again in a couple of minutes."
-                    : undefined
-                }
-                className="inline-flex h-9 min-w-[120px] w-[50%] items-center justify-center gap-[var(--space-xs)] rounded-pill border border-border px-[var(--space-lg)] text-body-sm font-bold text-text-primary hover:bg-background-alt disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <RefreshCw
-                  size={14}
-                  strokeWidth={2.25}
-                  className={syncingQB ? "animate-spin" : ""}
-                />
-                {syncingQB ? "Syncing…" : "Sync now"}
-              </button>
-            </div>
-          </Card>
-        )}
+        {connected && <AccountingSyncCard lastSyncedAt={lastSyncedAt} syncInvoices={syncInvoices} />}
       </div>
       
       <div className="flex min-w-0 flex-col gap-[var(--space-md)] sm:col-span-2 lg:col-span-4">

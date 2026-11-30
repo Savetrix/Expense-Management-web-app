@@ -48,6 +48,7 @@ import { fetchClaimSummary } from "@/store/expenseClaims/expenseClaimsApi";
 import { canOpenPage, pageKeyOf } from "@/lib/pageAccess";
 import { Spinner } from "@/components/ui/Spinner";
 import type { QBConnection } from "@/store/quickBooks/useQuickBooksConnections";
+import { useNewDashboard } from "@/components/v2/dashboard/useNewDashboard";
 
 // QuickBooks connection management now lives entirely under Integrations
 // (see AccountingSoftwaresContent's connected-accounts drill-down) — a
@@ -150,6 +151,8 @@ function timeOfDayGreeting(): string {
 export function AppShell({ children }: { children: ReactNode }) {
   const dispatch = useAppDispatch();
   const pathname = usePathname();
+  const newDashboard = useNewDashboard();
+  const greetsOnPage = pathname === "/dashboard" && newDashboard === true;
   const router = useRouter();
   const logout = useLogout();
 
@@ -624,8 +627,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             )}
           </div>
 
-          {/* Rendered on the server too, so the hour can differ from the browser's. */}
-          <h2 className="hidden truncate text-center text-h3 font-bold text-content-primary sm:block" suppressHydrationWarning>
+          {/* Rendered on the server too, so the hour can differ from the browser's.
+              The new Dashboard greets the person itself, so the header doesn't repeat it there. */}
+          <h2
+            className={`hidden truncate text-center text-h3 font-bold text-content-primary sm:block ${greetsOnPage ? "invisible" : ""}`}
+            aria-hidden={greetsOnPage || undefined}
+            suppressHydrationWarning
+          >
             {timeOfDayGreeting()}, {name}
           </h2>
 

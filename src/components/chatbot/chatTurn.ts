@@ -1,0 +1,76 @@
+// One chat turn, shared by the header chat panel and the Dashboard chat box
+// (30 Nov): send the message to /api/chat, stream the reply into the Redux
+// conversation, save the conversation, and say whether the reply asks the
+// person to confirm an action. No React here, so a test can run a whole turn.
+// Moved from ChatPanel.sendText; the behaviour is unchanged.
+import { CONFIRM_MARKER, extractConsentTicket, stripConsentFrame } from "@/lib/chatbot/confirmMarker";
+import { saveCurrentConversation } from "@/store/chat/chatApi";
+import { appendAssistantChunk, sendMessage, startAssistantMessage, streamCompleted, streamFailed } from "@/store/chat/chatSlice";
+
+let nextMessageId = 0;
+export const newMessageId = () => `chat-${Date.now()}-${++nextMessageId}`;
+
+export interface ChatTurnInput {
+  text: string;
+  history: { role: "user" | "assistant"; content: string }[];
+  /** companyName, providerName, and userConfirmed/confirmationToken after a confirmed action. */
+  extra: Record<string, unknown>;
+  /** Sends the JSON body to /api/chat (authFetch in the app, a stub in tests). */
+  post: (body: string) => Promise<Response>;
+}
+
+export interface ChatTurnResult {
+  /** Set when the reply asks the person to confirm an action. */
+  confirm: { description: string; ticket?: string } | null;
+}
+
+type Dispatch = (action: unknown) => unknown;
+
+export async function runChatTurn(dispatch: Dispatch, input: ChatTurnInput): Promise<ChatTurnResult> {
+  dispatch(sendMessage({ id: newMessageId(), role: "user", content: input.text }));
+  const assistantId = newMessageId();
+  dispatch(startAssistantMessage({ id: assistantId }));
+
+  let assistantText = "";
+  try {
+    const res = await input.post(JSON.stringify({ message: input.text, history: input.history, ...input.extra }));
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error(body?.error || "Something went wrong. Please try again.");
+    }
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error("Streaming isn't supported in this browser.");
+    const decoder = new TextDecoder();
+    let shownText = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const delta = decoder.decode(value, { stream: true });
+      if (delta) {
+        assistantText += delta;
+        // The consent frame is a control message, not content. Work out the
+        // visible text from the WHOLE reply so far and append only what's
+        // new: stripping each chunk separately leaked a frame split across
+        // two chunks (its second half carries no marker), showing the
+        // ticket and saving it into history.
+        const visible = stripConsentFrame(assistantText);
+        if (visible.length > shownText.length) {
+          dispatch(appendAssistantChunk({ id: assistantId, delta: visible.slice(shownText.length) }));
+          shownText = visible;
+        }
+      }
+    }
+    dispatch(streamCompleted());
+    return assistantText.includes(CONFIRM_MARKER)
+      ? { confirm: { description: stripConsentFrame(assistantText), ticket: extractConsentTicket(assistantText) } }
+      : { confirm: null };
+  } catch (err) {
+    dispatch(streamFailed(err instanceof Error ? err.message : "Something went wrong. Please try again."));
+    return { confirm: null };
+  } finally {
+    // Persist once per completed turn — NOT per streamed token — and on the
+    // failure path too, so a question whose answer errored is still in the
+    // history. Not awaited: saving must never block the answer on screen.
+    dispatch(saveCurrentConversation());
+  }
+}
