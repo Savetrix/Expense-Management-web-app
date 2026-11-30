@@ -109,7 +109,7 @@ export const createRemoteApp = (config: Config): express.Express => {
       resource: new URL("/mcp", base).toString(),
       authorization_servers: [base.toString()],
       scopes_supported: ["mcp"],
-      resource_name: "Savetrix",
+      resource_name: "ScanTrix",
     });
   });
 
@@ -137,7 +137,7 @@ export const createRemoteApp = (config: Config): express.Express => {
       issuerUrl,
       resourceServerUrl: resourceUrl,
       scopesSupported: ["mcp"],
-      resourceName: "Savetrix",
+      resourceName: "ScanTrix",
     }),
   );
 
@@ -220,7 +220,7 @@ export const createRemoteApp = (config: Config): express.Express => {
 
         let userError: string;
         if (isAxiosError(error) && !error.response) {
-          userError = "Could not reach Scantrix servers. Please check your connection and try again.";
+          userError = "Could not reach ScanTrix servers. Please check your connection and try again.";
         } else if (status && status >= 400 && status < 500) {
           userError =
             "Google sign-in didn't go through. Please try again, or sign in with your email and password.";
@@ -470,7 +470,7 @@ export const startRemote = (config: Config): void => {
   app.listen(config.port, () => {
     // eslint-disable-next-line no-console
     console.error(
-      `Savetrix MCP connector (remote/OAuth) listening on :${config.port} — public URL ${config.publicUrl}`,
+      `ScanTrix MCP connector (remote/OAuth) listening on :${config.port} — public URL ${config.publicUrl}`,
     );
   });
 };

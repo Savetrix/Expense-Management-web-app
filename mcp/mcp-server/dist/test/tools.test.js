@@ -90,6 +90,7 @@ test("buildServer registers the full savetrix tool set", async () => {
         "savetrix_team_list",
         "savetrix_team_invite",
         "savetrix_team_remove",
+        "savetrix_pending_summary",
         "savetrix_subscription_plans",
         "savetrix_subscription_my",
         "savetrix_subscription_choose",
@@ -331,4 +332,53 @@ test("id schemas still accept the id shapes the backend really returns", () => {
         assert.equal(S.setActiveSchema.safeParse({ qbConnectionId: good }).success, true, good);
         assert.equal(S.invoiceListSchema.safeParse({ qbConnectionId: good }).success, true, good);
     }
+});
+// ── 30 Nov: invite needs confirm; "what's pending" ───────────────────────
+async function connectWith(setup) {
+    const instance = axios.create();
+    const mock = new MockAdapter(instance);
+    const client = new SavetrixClient({ baseURL: "https://api.test", session: new MemorySessionStore(), axiosInstance: instance });
+    client.setTokens("at", "rt");
+    mock.onGet("/qb-connections").reply(200, { data: { connections: [{ _id: "qb-1", status: "active" }] } });
+    setup(mock);
+    const server = new McpServer({ name: "test", version: "0.0.0" });
+    registerSavetrixTools(server, client, {});
+    const mcpClient = new Client({ name: "test", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await mcpClient.connect(clientTransport);
+    return { mock, mcpClient };
+}
+test("savetrix_team_invite sends nothing without confirm=true, and invites once with it", async () => {
+    const { mock, mcpClient } = await connectWith((m) => m.onPost("/qb-connections/qb-1/members").reply(200, { data: { invited: true } }));
+    const refused = await mcpClient.callTool({ name: "savetrix_team_invite", arguments: { email: "demo@example.com", role: "accountant", confirm: false } });
+    assert.equal(refused.isError, true);
+    assert.equal(mock.history.post.length, 0, "no invite before the go-ahead");
+    const done = await mcpClient.callTool({ name: "savetrix_team_invite", arguments: { email: "demo@example.com", role: "accountant", confirm: true } });
+    assert.notEqual(done.isError, true);
+    assert.equal(mock.history.post.length, 1);
+    assert.deepEqual(JSON.parse(mock.history.post[0].data), { email: "demo@example.com", role: "accountant" });
+    mock.restore();
+});
+test("savetrix_pending_summary counts every invoice page; one failing source doesn't hide the others", async () => {
+    const { mock, mcpClient } = await connectWith((m) => {
+        m.onGet("/invoices", { params: { page: 1, limit: 100 } }).reply(200, {
+            data: { invoices: [{ postedStatus: "pending" }, { postedStatus: "auto" }], pagination: { page: 1, totalPages: 2 } },
+        });
+        m.onGet("/invoices", { params: { page: 2, limit: 100 } }).reply(200, {
+            data: { invoices: [{ postedStatus: "pending" }, { postedStatus: "pending" }], pagination: { page: 2, totalPages: 2 } },
+        });
+        m.onGet("/expense-claims/summary").reply(200, { data: { assignedToMe: 4 } });
+        m.onGet("/month-end/prepayments").reply(403, { message: "Not allowed" });
+    });
+    const result = await mcpClient.callTool({ name: "savetrix_pending_summary", arguments: {} });
+    assert.notEqual(result.isError, true);
+    const body = JSON.parse(String(result.content?.[0]?.text ?? "{}"));
+    assert.deepEqual(body.items.map((i) => [i.what, i.count]), [
+        ["Invoices to review", 3],
+        ["Reimbursements waiting for your approval", 4],
+        ["Month-end schedules to review", null],
+    ]);
+    assert.match(body.bankLines, /dashboard/);
+    mock.restore();
 });

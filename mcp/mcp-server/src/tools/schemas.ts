@@ -17,7 +17,7 @@ import { z } from "zod";
 const idString = () =>
   z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/, "must be a plain id (letters, digits, _ or -)");
 
-// This remote connector is stateless per request (a fresh SavetrixClient is
+// This remote connector is stateless per request (a fresh ScanTrixClient is
 // built for every /mcp call — see handleMcp in remoteServer.ts), so
 // savetrix_qb_set_active setting an in-memory activeQbId has zero effect on
 // the NEXT tool call: it just gets discarded and resolveQbId() re-derives
@@ -34,7 +34,7 @@ const qbConnectionIdOverride = idString()
     "Explicitly target this QuickBooks connection (from savetrix_qb_connections). " +
       "Required on every call after switching companies with savetrix_qb_set_active — " +
       "this stateless server cannot remember your selection between tool calls, so you " +
-      "must pass it yourself on every subsequent Savetrix tool call for the rest of this conversation.",
+      "must pass it yourself on every subsequent ScanTrix tool call for the rest of this conversation.",
   );
 
 // Shared empty-args-plus-override schema for QB-scoped tools that otherwise
@@ -196,6 +196,7 @@ export const connectSchema = z.object({ redirectAfter: z.string().optional() });
 export const inviteMemberSchema = z.object({
   email: z.string().email(),
   role: z.enum(["admin", "accountant", "contributor"]),
+  confirm: z.boolean(),
   qbConnectionId: qbConnectionIdOverride,
 });
 export const removeMemberSchema = z.object({

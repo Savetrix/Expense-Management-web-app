@@ -231,7 +231,7 @@ test("Savetrix being unreachable is reported as a connection problem", async () 
     const { reqToken } = await beginAuthorization(connector.url);
     const res = await postForm(`${connector.url}/login/google`, { req: reqToken, credential: GOOD_TOKEN });
     assert.equal(res.status, 401);
-    assert.match(await res.text(), /Could not reach Scantrix servers/);
+    assert.match(await res.text(), /Could not reach ScanTrix servers/);
   } finally {
     await connector.close();
   }

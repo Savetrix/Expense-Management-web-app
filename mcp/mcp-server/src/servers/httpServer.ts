@@ -54,5 +54,5 @@ export const runHttp = async (config: Config): Promise<void> => {
   await new Promise<void>((resolve) => {
     app.listen(config.port, () => resolve());
   });
-  console.error(`Savetrix MCP server listening on http://0.0.0.0:${config.port}/mcp`);
+  console.error(`ScanTrix MCP server listening on http://0.0.0.0:${config.port}/mcp`);
 };

@@ -263,7 +263,7 @@ export class SavetrixOAuthProvider implements OAuthServerProvider {
       if (expiresAt !== undefined && expiresAt > now) return session;
       // Gone for good (e.g. revoked, or the account signed in elsewhere):
       // invalid_grant makes Claude ask the person to sign in again.
-      throw new InvalidGrantError("Your Scantrix session has ended. Please sign in again.");
+      throw new InvalidGrantError("Your ScanTrix session has ended. Please sign in again.");
     }
   }
 

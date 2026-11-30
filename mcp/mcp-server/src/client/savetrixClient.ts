@@ -9,7 +9,7 @@ interface RetryConfig extends InternalAxiosRequestConfig {
 // Read by both people (stdio users run savetrix_login) and Claude (remote
 // users reconnect the connector).
 const SESSION_EXPIRED =
-  "Your Scantrix session has expired. Reconnect the Scantrix connector in Claude, or run the savetrix_login tool.";
+  "Your ScanTrix session has expired. Reconnect the ScanTrix connector in Claude, or run the savetrix_login tool.";
 
 interface LoginResponse {
   data: {

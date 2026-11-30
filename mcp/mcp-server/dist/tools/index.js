@@ -9,6 +9,7 @@ import * as vendorsClient from "../client/vendors.js";
 import * as accountsClient from "../client/accounts.js";
 import * as taxcodesClient from "../client/taxcodes.js";
 import * as teamClient from "../client/team.js";
+import * as pendingClient from "../client/pending.js";
 import * as quickbooksClient from "../client/quickbooks.js";
 import * as subscriptionClient from "../client/subscription.js";
 const text = (value) => ({
@@ -153,7 +154,7 @@ export const registerSavetrixTools = (server, client, host = {}) => {
     // ── Onboarding ────────────────────────────────────────────────────────
     server.registerTool("savetrix_get_started", {
         ...meta("Get started / sign in", READ_QB),
-        description: "Show a step-by-step onboarding guide with clickable links to sign in to Savetrix (scantrix.ai) and connect QuickBooks. Call this first if you are not sure whether you are logged in or connected.",
+        description: "Show a step-by-step onboarding guide with clickable links to sign in to ScanTrix (scantrix.ai) and connect QuickBooks. Call this first if you are not sure whether you are logged in or connected.",
         inputSchema: S.confirmSchema.omit({ confirm: true }),
     }, async () => {
         const loggedIn = Boolean(client.getAccessToken());
@@ -174,9 +175,9 @@ export const registerSavetrixTools = (server, client, host = {}) => {
             }
         }
         const step1 = loggedIn
-            ? "✅ **Signed in to Savetrix.**"
+            ? "✅ **Signed in to ScanTrix.**"
             : [
-                "**1. Sign in to Savetrix**",
+                "**1. Sign in to ScanTrix**",
                 `   • Open **[${web}](${web}/)** to sign in or create an account.`,
                 "   • Then log in here by running the **savetrix_login** tool with your email and password.",
             ].join("\n");
@@ -199,7 +200,7 @@ export const registerSavetrixTools = (server, client, host = {}) => {
             ? "Signed in. Run **savetrix_logout** to sign out, or **savetrix_login** to switch accounts."
             : "Not signed in. Run **savetrix_login** with your email and password.";
         return md([
-            "# Savetrix — Get Started",
+            "# ScanTrix — Get Started",
             "",
             links,
             "",
@@ -214,8 +215,8 @@ export const registerSavetrixTools = (server, client, host = {}) => {
     });
     // ── Auth / account ────────────────────────────────────────────────────
     server.registerTool("savetrix_login", {
-        ...meta("Login to Savetrix", WRITE),
-        description: "Log in to the Savetrix invoice app with email and password. Sign up or reset a password at scantrix.ai. Required before any data operation if SAVETRIX_EMAIL/SAVETRIX_PASSWORD are not configured.",
+        ...meta("Login to ScanTrix", WRITE),
+        description: "Log in to the ScanTrix invoice app with email and password. Sign up or reset a password at scantrix.ai. Required before any data operation if SAVETRIX_EMAIL/SAVETRIX_PASSWORD are not configured.",
         inputSchema: S.loginSchema,
     }, async (a) => {
         try {
@@ -263,7 +264,7 @@ export const registerSavetrixTools = (server, client, host = {}) => {
     });
     server.registerTool("savetrix_logout", {
         ...meta("Logout", WRITE),
-        description: "Sign out of the current Savetrix session and clear stored tokens. Safe to call any time; run savetrix_login to sign back in.",
+        description: "Sign out of the current ScanTrix session and clear stored tokens. Safe to call any time; run savetrix_login to sign back in.",
         inputSchema: S.confirmSchema.omit({ confirm: true }),
     }, async () => {
         try {
@@ -458,7 +459,7 @@ export const registerSavetrixTools = (server, client, host = {}) => {
         description: "Switch which connected QuickBooks company subsequent tool calls operate on. " +
             "IMPORTANT: this server is stateless between tool calls, so this only affects THIS " +
             "response, not future ones. You (the model) must pass the returned qbConnectionId " +
-            "explicitly on every Savetrix tool call for the rest of the conversation — see the " +
+            "explicitly on every ScanTrix tool call for the rest of the conversation — see the " +
             "warning in the result.",
         inputSchema: S.setActiveSchema,
     }, run(async (c, a) => {
@@ -467,7 +468,7 @@ export const registerSavetrixTools = (server, client, host = {}) => {
             success: true,
             activeQbId: a.qbConnectionId,
             warning: `Pass qbConnectionId: "${a.qbConnectionId}" explicitly as an argument on every ` +
-                "Savetrix tool call for the rest of this conversation. This server has no memory " +
+                "ScanTrix tool call for the rest of this conversation. This server has no memory " +
                 "between tool calls — without that argument, the next call silently falls back to " +
                 "whichever connection the backend itself flags active, which may be a different company.",
         };
@@ -514,9 +515,15 @@ export const registerSavetrixTools = (server, client, host = {}) => {
     }, run((c) => teamClient.listTeamMembers(c)));
     server.registerTool("savetrix_team_invite", {
         ...meta("Invite team member", { ...DESTRUCTIVE, idempotent: false, openWorld: true }),
-        description: "Invite someone to the team with a role: admin, accountant, or contributor.",
+        description: "Invite someone to the team with a role: admin, accountant, or contributor. Sends an invite email and gives them access to the company's books. " +
+            "If the user didn't give the email, ask for it; never guess. Destructive: requires confirm=true — first tell the user the email and role and get their go-ahead.",
         inputSchema: S.inviteMemberSchema,
-    }, run((c, a) => teamClient.inviteTeamMember(c, a)));
+    }, run((c, a) => {
+        const gate = requireConfirm(a, "invite team member");
+        if (!gate.ok)
+            throw new Error(gate.message);
+        return teamClient.inviteTeamMember(c, a);
+    }));
     server.registerTool("savetrix_team_remove", {
         ...meta("Remove team member", DESTRUCTIVE),
         description: "Remove a member from the team by member id. Destructive: requires confirm=true.",
@@ -527,6 +534,13 @@ export const registerSavetrixTools = (server, client, host = {}) => {
             throw new Error(gate.message);
         return teamClient.removeTeamMember(c, a.memberId);
     }));
+    server.registerTool("savetrix_pending_summary", {
+        ...meta("What's pending", READ),
+        description: "What is waiting for the signed-in person in the active company: invoices to review, reimbursements waiting for their approval, " +
+            "and month-end schedules to review — the same rules as the ScanTrix Dashboard. Use it for \"what's pending?\" or \"what needs me today?\". " +
+            "Report each item with its number exactly as returned. Bank lines to post are on the ScanTrix Dashboard (link in the result).",
+        inputSchema: S.qbScopedSchema,
+    }, run((c) => pendingClient.pendingSummary(c, c.webUrl)));
     // ── Subscription ──────────────────────────────────────────────────────
     server.registerTool("savetrix_subscription_plans", {
         ...meta("List subscription plans", READ),

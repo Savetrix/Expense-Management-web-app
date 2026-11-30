@@ -119,8 +119,8 @@ export const assertUpstreamOk = (res: AxiosResponse, what: string): void => {
   throw new UpstreamPayloadError(
     "upstream_failure",
     message
-      ? `Savetrix reported a failure for ${what}: ${message}`
-      : `Savetrix reported a failure for ${what} (no message supplied). This is NOT an empty result.`,
+      ? `ScanTrix reported a failure for ${what}: ${message}`
+      : `ScanTrix reported a failure for ${what} (no message supplied). This is NOT an empty result.`,
     { upstreamMessage: message, httpStatus: res.status },
   );
 };
@@ -166,13 +166,13 @@ export const unwrapList = <T = unknown>(
   if (message) {
     throw new UpstreamPayloadError(
       "upstream_failure",
-      `Savetrix returned a message instead of ${what}: ${message}`,
+      `ScanTrix returned a message instead of ${what}: ${message}`,
       { upstreamMessage: message, httpStatus: res.status },
     );
   }
   throw new UpstreamPayloadError(
     "unrecognized_response",
-    `Could not interpret the Savetrix response for ${what}: expected ${keys
+    `Could not interpret the ScanTrix response for ${what}: expected ${keys
       .map((k) => `data.${k}`)
       .join(" or ")} to be an array, got ${describe(payload)}. ` +
       "Refusing to report this as an empty list.",
@@ -204,7 +204,7 @@ export const unwrapOne = <T = unknown>(
   if (message) {
     throw new UpstreamPayloadError(
       "upstream_failure",
-      `Savetrix returned a message instead of the requested ${what}: ${message}`,
+      `ScanTrix returned a message instead of the requested ${what}: ${message}`,
       { upstreamMessage: message, httpStatus: res.status },
     );
   }
@@ -213,7 +213,7 @@ export const unwrapOne = <T = unknown>(
   if (rec && Object.keys(rec).length > 0) return rec as T;
   throw new UpstreamPayloadError(
     "unrecognized_response",
-    `Could not interpret the Savetrix response for ${what}: expected ${keys
+    `Could not interpret the ScanTrix response for ${what}: expected ${keys
       .map((k) => `data.${k}`)
       .join(" or ")}, got ${describe(payload)}.`,
     { httpStatus: res.status },

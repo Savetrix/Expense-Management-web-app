@@ -26,6 +26,7 @@ AI agents: connect at ${MCP_SERVER_URL} (OAuth in the browser; never ask for a p
 
 ## What an agent can do
 
+- What's pending: invoices to review, reimbursements waiting for the person's approval, month-end schedules to review.
 - Invoices: list, read, upload, update, post to QuickBooks or Xero, reject.
 - Vendors, GL accounts and tax codes: list, create, update, sync from the accounting software.
 - Team: list members, invite a member, remove a member.
