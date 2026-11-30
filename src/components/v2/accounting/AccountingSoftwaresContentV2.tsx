@@ -23,6 +23,7 @@ import { ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { BrandIcon, type BrandName } from "@/components/icons/BrandIcon";
 import { Badge } from "@/components/ui/Badge";
 import { BetaBadge } from "@/components/ui/BetaBadge";
+import { ConnectAiDialog } from "@/components/v2/ai/ConnectAiDialog";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonListRows } from "@/components/ui/Skeleton";
@@ -95,12 +96,6 @@ const COMING_SOON: { key: string; brand: BrandName | null; name: string; descrip
     name: "Zoho Books",
     description: "Automate invoice posting and reconciliation with Zoho Books.",
   },
-];
-
-const MCP_EXAMPLES = [
-  "What invoices are pending review?",
-  "Show me this month's vendor totals.",
-  "Which invoices failed to post?",
 ];
 
 // Carries no display utility on purpose — every call site pairs it with
@@ -255,26 +250,6 @@ function StatusDot({ tone }: { tone: "success" | "warning" | "muted" }) {
   return <span className={`h-2 w-2 shrink-0 rounded-full ${toneClass}`} />;
 }
 
-interface McpStepProps {
-  number: number;
-  title: string;
-  children: ReactNode;
-}
-
-function McpStep({ number, title, children }: McpStepProps) {
-  return (
-    <div className="flex gap-[var(--space-sm)]">
-      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-bg text-caption font-bold text-accent-text-on-bg">
-        {number}
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="text-body-sm font-semibold text-content-primary">{title}</p>
-        <div className="mt-[var(--space-xs)]">{children}</div>
-      </div>
-    </div>
-  );
-}
-
 export function AccountingSoftwaresContentV2() {
   const dispatch = useAppDispatch();
   const accessToken = useAppSelector((state) => state.auth.user?.data?.accessToken);
@@ -294,7 +269,6 @@ export function AccountingSoftwaresContentV2() {
   const [realmCopied, setRealmCopied] = useState(false);
 
   // Falls back to the live production server — see .env.local.example.
-  const mcpServerUrl = process.env.NEXT_PUBLIC_MCP_SERVER_URL || "https://mcp.scantrix.ai/mcp";
 
   const {
     connections,
@@ -347,11 +321,6 @@ export function AccountingSoftwaresContentV2() {
     if (await drive.disconnect()) closeDetail();
   };
 
-  const handleCopyMcpUrl = async () => {
-    if (!mcpServerUrl || typeof navigator === "undefined" || !navigator.clipboard) return;
-    await navigator.clipboard.writeText(mcpServerUrl);
-    showToast("Server URL copied.", "success");
-  };
 
   const handleCopyRealmId = async (realmId: string) => {
     if (typeof navigator === "undefined" || !navigator.clipboard) return;
@@ -475,7 +444,7 @@ export function AccountingSoftwaresContentV2() {
   const visibleStorage = storageDrives.filter((drive) =>
     matches(drive.name, `Posted invoices are copied to your ${drive.shortName}`, "Save a copy of every posted invoice"),
   );
-  const showMcpAvailable = matches("Claude MCP", "Ask Claude about your invoices and vendors");
+  const showMcpAvailable = matches("AI apps MCP Claude ChatGPT Cursor", "Use ScanTrix inside Claude, ChatGPT, Cursor and other AI apps");
 
   const connectedCount = activeConnections.length;
   const showConnectedSection =
@@ -711,9 +680,9 @@ export function AccountingSoftwaresContentV2() {
               {showMcpAvailable && (
                 <IntegrationRow
                   icon={<BrandIcon name="claude" size={22} />}
-                  name="Claude MCP"
+                  name="AI apps (MCP)"
                   nameBadge={<BetaBadge />}
-                  description="Ask Claude about your invoices and vendors from ScanTrix. Still in testing."
+                  description="Use ScanTrix inside Claude, ChatGPT, Cursor and other AI apps."
                   actions={
                     <Button
                       type="button"
@@ -998,88 +967,8 @@ export function AccountingSoftwaresContentV2() {
         )}
       </Modal>
 
-      {/* ── Claude MCP setup guide ───────────────────────────────────────── */}
-      <Modal
-        open={detail?.type === "mcp"}
-        onClose={closeDetail}
-        widthClassName="max-w-lg"
-        title={
-          <span className="flex min-w-0 items-center gap-[var(--space-sm)]">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface-alt">
-              <BrandIcon name="claude" size={18} />
-            </span>
-            <span className="flex min-w-0 flex-col">
-              <span className="text-tiny font-bold uppercase tracking-[0.08em] text-content-secondary">Setup guide</span>
-              <span className="flex min-w-0 items-center gap-[var(--space-xs)]">
-                <span className="truncate text-h3 font-bold text-content-primary">Claude MCP</span>
-                <BetaBadge />
-              </span>
-            </span>
-          </span>
-        }
-      >
-        <div className="flex flex-col gap-[var(--space-lg)]">
-          <McpStep number={1} title="Copy your server URL">
-            <div className="flex items-center gap-[var(--space-sm)]">
-              <span className="min-w-0 flex-1 truncate rounded-md border border-border bg-surface-alt px-[var(--space-sm)] py-[var(--space-xs)] font-mono text-caption text-content-secondary">
-                {mcpServerUrl}
-              </span>
-              <button
-                type="button"
-                onClick={handleCopyMcpUrl}
-                className="flex h-8 shrink-0 cursor-pointer items-center gap-[var(--space-xs)] rounded-md border border-border bg-surface px-[var(--space-sm)] text-caption font-semibold text-content-primary hover:bg-surface-alt"
-              >
-                <Copy size={12} strokeWidth={2.5} />
-                Copy
-              </button>
-            </div>
-          </McpStep>
-
-          <McpStep number={2} title="Add ScanTrix as a connector">
-            <p className="text-caption text-content-secondary">
-              <span className="font-semibold text-content-primary">Claude.ai / Claude Desktop:</span>
-            </p>
-            <ol className="mt-[var(--space-xs)] flex list-decimal flex-col gap-[var(--space-xs)] pl-[var(--space-md)] text-caption text-content-secondary">
-              <li>
-                Open <span className="font-semibold text-content-primary">Settings → Customize → Connectors</span>.
-              </li>
-              <li>
-                Click <span className="font-semibold text-content-primary">Add custom connector</span>.
-              </li>
-              <li>
-                For the name, enter <span className="font-semibold text-content-primary">ScanTrix</span>.
-              </li>
-              <li>Paste the URL you copied in Step 1.</li>
-              <li>
-                Click <span className="font-semibold text-content-primary">Add</span> /{" "}
-                <span className="font-semibold text-content-primary">Connect</span>.
-              </li>
-            </ol>
-            <p className="mt-[var(--space-sm)] text-caption text-content-secondary">
-              <span className="font-semibold text-content-primary">Claude Code:</span>
-            </p>
-            <pre className="mt-[var(--space-xs)] overflow-x-auto rounded-md border border-border bg-surface-alt px-[var(--space-sm)] py-[var(--space-xs)] font-mono text-caption text-content-primary">
-              claude mcp add --transport http scantrix {mcpServerUrl}
-            </pre>
-          </McpStep>
-
-          <McpStep number={3} title="Authorize and start asking">
-            <p className="text-caption text-content-secondary">
-              Sign in with your ScanTrix account when prompted, then try:
-            </p>
-            <ul className="mt-[var(--space-xs)] flex flex-col gap-[var(--space-xs)]">
-              {MCP_EXAMPLES.map((example) => (
-                <li
-                  key={example}
-                  className="rounded-md border border-border bg-surface-alt px-[var(--space-sm)] py-[var(--space-xs)] text-caption italic text-content-secondary"
-                >
-                  “{example}”
-                </li>
-              ))}
-            </ul>
-          </McpStep>
-        </div>
-      </Modal>
+      {/* ── AI apps (MCP): the shared "Use ScanTrix in your AI app" dialog (30 Nov) ── */}
+      <ConnectAiDialog open={detail?.type === "mcp"} onClose={closeDetail} />
     </div>
   );
 }

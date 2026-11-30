@@ -26,12 +26,10 @@ const reducedMotion = () => typeof window !== "undefined" && window.matchMedia?.
 
 /** An answer that arrived while the box was open types itself out; older ones show at once. */
 function useReveal(text: string, animate: boolean): string {
-  const [shown, setShown] = useState(animate ? 0 : text.length);
+  const [shown, setShown] = useState(0);
+  const still = !animate || reducedMotion();
   useEffect(() => {
-    if (!animate || reducedMotion()) {
-      setShown(text.length);
-      return;
-    }
+    if (still) return;
     let frame = 0;
     let count = 0;
     const perFrame = Math.max(3, Math.ceil(text.length / 45));
@@ -42,8 +40,8 @@ function useReveal(text: string, animate: boolean): string {
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [text, animate]);
-  return text.slice(0, shown);
+  }, [text, still]);
+  return still ? text : text.slice(0, shown);
 }
 
 function AssistantMessage({ text, animate }: { text: string; animate: boolean }) {
@@ -79,13 +77,13 @@ export function DashboardChatBox({ companyName }: { companyName?: string }) {
   const [example, setExample] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  // Answers that were still empty while this box was open: those type themselves out.
-  const arriving = useRef(new Set<string>()).current;
+  // Answers that arrive while this box is open type themselves out; ones from
+  // history show at once. A message id carries its creation time (chatTurn.ts newMessageId).
+  const [openedAt] = useState(() => Date.now());
+  const arrivedHere = (id: string) => Number(id.split("-")[1]) >= openedAt;
   const hasMessages = chat.messages.length > 0;
   const last = chat.messages[chat.messages.length - 1];
   const waiting = chat.streaming && last?.role === "assistant" && !last.content;
-
-  for (const m of chat.messages) if (m.role === "assistant" && !m.content) arriving.add(m.id);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: reducedMotion() ? "auto" : "smooth" });
@@ -142,7 +140,7 @@ export function DashboardChatBox({ companyName }: { companyName?: string }) {
                 message.role === "user" ? (
                   <UserMessage key={message.id} text={message.content} />
                 ) : message.content ? (
-                  <AssistantMessage key={message.id} text={message.content} animate={arriving.has(message.id)} />
+                  <AssistantMessage key={message.id} text={message.content} animate={arrivedHere(message.id)} />
                 ) : chat.streaming ? (
                   <ChatThinking key={message.id} step={chat.step} />
                 ) : null,

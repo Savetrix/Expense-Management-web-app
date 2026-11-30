@@ -357,3 +357,24 @@ describe("Chat box: what ScanTrix says while it works", () => {
     assert.equal(actions.filter((a) => a.type === "chat/appendAssistantChunk").map((a) => (a.payload as { delta: string }).delta).join(""), "Stopped.");
   });
 });
+
+// ── using ScanTrix from an AI app (MCP) ───────────────────────────────────
+
+import { MCP_SERVER_URL, agentSetupPrompt, claudeCodeCommand, cursorInstallLink } from "../lib/agentSetup";
+
+describe("Use ScanTrix in your AI app", () => {
+  it("the Cursor link installs exactly the ScanTrix MCP server", () => {
+    const link = new URL(cursorInstallLink());
+    assert.equal(link.protocol, "cursor:");
+    assert.equal(link.searchParams.get("name"), "ScanTrix");
+    assert.deepEqual(JSON.parse(Buffer.from(link.searchParams.get("config")!, "base64").toString("utf8")), { url: MCP_SERVER_URL });
+  });
+
+  it("the copied text names the server and how to add it, and carries no secret", () => {
+    const prompt = agentSetupPrompt();
+    assert.ok(prompt.includes(MCP_SERVER_URL));
+    assert.ok(prompt.includes(claudeCodeCommand()));
+    assert.match(prompt, /Never ask me for my ScanTrix password/);
+    assert.doesNotMatch(prompt, /Bearer |token=|api[_-]?key=|eyJ/i);
+  });
+});

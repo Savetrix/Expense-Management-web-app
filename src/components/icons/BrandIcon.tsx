@@ -1,6 +1,6 @@
 import Image from "next/image";
 
-import { siClaude, siGoogledrive, siQuickbooks, siSage, siXero, siZoho } from "simple-icons";
+import { siClaude, siClaudecode, siCursor, siGoogledrive, siQuickbooks, siSage, siXero, siZoho } from "simple-icons";
 
 // Licensed brand marks (CC0-1.0, simple-icons — built specifically for
 // representing third-party brands/integrations, see DESIGN_ASSUMPTIONS.md
@@ -14,6 +14,9 @@ const BRANDS = {
   sage: siSage,
   xero: siXero,
   claude: siClaude,
+  // AI apps people connect to ScanTrix through MCP (30 Nov). Cursor's mark is black: render it monochrome.
+  cursor: siCursor,
+  "claude-code": siClaudecode,
 } as const;
 
 // Brands with no simple-icons entry at all, rendered from the vendor's own

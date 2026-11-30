@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { thinkingLabel } from "./chatSteps";
 
@@ -19,18 +19,27 @@ export function AssistantMark({ working = false }: { working?: boolean }) {
  * invoices…"), from the step the server reports, plus the seconds so far.
  */
 export function ChatThinking({ step }: { step: string | null }) {
-  const [startedAt] = useState(() => Date.now());
-  const [now, setNow] = useState(() => Date.now());
-  const [stepSeen, setStepSeen] = useState<{ step: string; at: number } | null>(null);
-
+  // The clock is read only in the timer, never while drawing; the step is picked up on the next tick (≤ 300 ms).
+  const [clock, setClock] = useState(() => {
+    const now = Date.now();
+    return { startedAt: now, now, step: null as string | null, stepAt: now };
+  });
+  const stepRef = useRef(step);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 400);
+    stepRef.current = step;
+  }, [step]);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setClock((c) => {
+        const now = Date.now();
+        return stepRef.current !== c.step ? { ...c, now, step: stepRef.current, stepAt: now } : { ...c, now };
+      });
+    }, 300);
     return () => clearInterval(timer);
   }, []);
-  if (step && stepSeen?.step !== step) setStepSeen({ step, at: Date.now() });
 
-  const label = thinkingLabel({ step, sinceStartMs: now - startedAt, sinceStepMs: stepSeen && step ? now - stepSeen.at : null });
-  const seconds = Math.floor((now - startedAt) / 1000);
+  const label = thinkingLabel({ step: clock.step, sinceStartMs: clock.now - clock.startedAt, sinceStepMs: clock.step ? clock.now - clock.stepAt : null });
+  const seconds = Math.floor((clock.now - clock.startedAt) / 1000);
 
   return (
     <div className="st-rise flex items-center gap-[var(--space-sm)]" role="status" aria-live="polite">

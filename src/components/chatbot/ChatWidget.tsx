@@ -10,7 +10,8 @@ import { useAppDispatch, useAppSelector } from "@/store/hooks";
 // Mounted in AppShell's header (see architecture doc §6.1) so it only ever
 // renders once the user is authenticated, next to the other global,
 // always-available header affordances (GlobalSearchBar, notifications).
-export function ChatWidget({ companyName }: { companyName?: string }) {
+/** `showButton` false: the button is hidden (the new Dashboard has its own chat box) but the company-switch reset still runs. */
+export function ChatWidget({ companyName, showButton = true }: { companyName?: string; showButton?: boolean }) {
   const dispatch = useAppDispatch();
   const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
   const [open, setOpen] = useState(false);
@@ -28,6 +29,8 @@ export function ChatWidget({ companyName }: { companyName?: string }) {
     }
     previousQbConnectionId.current = qbConnectionId;
   }, [qbConnectionId, dispatch]);
+
+  if (!showButton) return null;
 
   return (
     <>

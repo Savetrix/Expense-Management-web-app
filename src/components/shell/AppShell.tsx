@@ -640,7 +640,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="flex shrink-0 items-center justify-end gap-[var(--space-xs)] lg:gap-[var(--space-sm)]">
             <GlobalSearchBar />
 
-            <ChatWidget companyName={activeConnection?.name} />
+            <ChatWidget companyName={activeConnection?.name} showButton={!greetsOnPage} />
 
             <ThemeToggle />
 
