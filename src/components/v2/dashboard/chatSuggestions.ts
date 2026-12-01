@@ -43,6 +43,8 @@ export const SUGGESTIONS: Suggestion[] = [
   { text: "Show my GL accounts", icon: BookOpen },
   { text: "Which plan am I on?", icon: CreditCard },
   { text: "What's my role on this company?", icon: UserCircle },
+  { text: "Show my bank lines to post", icon: Landmark },
+  { text: "Show my prepayment schedules", icon: CalendarClock },
 ];
 
 export const WHAT_CAN_YOU_DO: Suggestion = { text: "What can you do?", icon: Sparkles };

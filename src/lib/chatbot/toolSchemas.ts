@@ -9,6 +9,78 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
   {
     type: "function",
     function: {
+      name: "list_bank_lines",
+      description: "Bank lines waiting on the Bank Transactions screen's To review tab (newest 25), with their GL account if one is picked, ScanTrix's suggested GL account and how sure it is. Optional search by payee or description. Use it before post_bank_line or exclude_bank_line.",
+      parameters: {"type": "object", "properties": {"search": {"type": "string", "description": "Part of the payee or description, e.g. 'uber'."}}},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "post_bank_line",
+      description: "Post one bank line to the accounting software, as the bank screen's Post does: saves its GL account (and vendor / tax code if given) and sends it. Needs a GL account: the line's own, or glAccountId (from list_gl_accounts). Changes the books, so it asks the person to confirm.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "glAccountId": {"type": "string", "description": "GL account id from list_gl_accounts, when the line has none or the person picks another."}, "vendorId": {"type": "string", "description": "Vendor id from list_vendors (optional)."}, "taxCodeId": {"type": "string", "description": "Tax code id from list_tax_codes (optional)."}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["transactionId", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "exclude_bank_line",
+      description: "Exclude one bank line: it isn't part of the books (a personal or duplicate line). It can be restored on the bank screen. Asks the person to confirm.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["transactionId", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_reimbursements_to_approve",
+      description: "Expense claims and mileage trips sent to the signed-in person for approval, with who, the total and the receipts. Use it before approve_reimbursement or reject_reimbursement.",
+      parameters: {"type": "object", "properties": {}},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "approve_reimbursement",
+      description: "Approve one expense claim or mileage trip, as the Reimbursements screen's Approve does: the bill goes to the accounting software and it waits to be paid. Asks the person to confirm.",
+      parameters: {"type": "object", "properties": {"kind": {"type": "string", "enum": ["claim", "trip"]}, "id": {"type": "string", "description": "The id from list_reimbursements_to_approve."}, "expectedTotal": {"type": "number", "description": "For a claim: the total you showed the person."}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["kind", "id", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "reject_reimbursement",
+      description: "Reject one expense claim or mileage trip with a reason the claimant sees. Ask the person for the reason first. Asks the person to confirm.",
+      parameters: {"type": "object", "properties": {"kind": {"type": "string", "enum": ["claim", "trip"]}, "id": {"type": "string", "description": "The id from list_reimbursements_to_approve."}, "reason": {"type": "string", "description": "Why, in the person's words."}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["kind", "id", "reason", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_prepayments",
+      description: "Month-end prepayment schedules: vendor, total, months, dates and expense account. Default: the ones to review; 'all' for every schedule.",
+      parameters: {"type": "object", "properties": {"status": {"type": "string", "enum": ["review", "active", "completed", "archived", "all"]}}},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "publish_prepayment",
+      description: "Publish one prepayment schedule, as the Month-End screen's Publish does: its monthly journals go to the accounting software. Asks the person to confirm.",
+      parameters: {"type": "object", "properties": {"prepaymentId": {"type": "string", "description": "The id from list_prepayments."}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["prepaymentId", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "remove_team_member",
+      description: "Remove one person from the active company's team, by email (from list_team_members). Only owners and admins; never the owner or yourself. They lose access at once. Asks the person to confirm.",
+      parameters: {"type": "object", "properties": {"email": {"type": "string"}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["email", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "get_pending_summary",
       description:
         "What is waiting for the signed-in person today, per feature: invoices to review, bank lines to post, " +

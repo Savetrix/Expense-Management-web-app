@@ -1,0 +1,221 @@
+// SERVER-ONLY. Chat step 3 (30 Nov chat brief): the chat can do the daily
+// work of the other screens — bank lines, reimbursements, month-end
+// prepayments and the team. Each tool calls the same code as its screen, with
+// the person's own token and role check, so the chat can never do more than
+// the person could on that screen. Every change is in DESTRUCTIVE_TOOLS
+// (tools.ts): it runs only after the person clicks Confirm in the app.
+//
+// Ids go to the model only so it can pass them to its next call; the system
+// prompt forbids showing them to the person.
+import { SAVETRIX_API_BASE_URL } from "@/lib/bankFeeds/config";
+import { accountNames, readLists } from "@/lib/bankFeeds/companyLists";
+import { authorizeBank } from "@/lib/bankFeeds/door";
+import { bankContext } from "@/lib/bankFeeds/http";
+import { postingServices } from "@/lib/bankFeeds/ledger";
+import { LedgerError } from "@/lib/bankFeeds/ledger/types";
+import { postLines } from "@/lib/bankFeeds/posting";
+import { decide, readPatch } from "@/lib/bankFeeds/transactions";
+
+const LINE_ID = /^[0-9a-f-]{36}$/i;
+const BACKEND_ID = /^[a-zA-Z0-9_-]{1,64}$/;
+const LIST_MAX = 25;
+
+/** The person's own request to our bank routes' checks, made from the chat. */
+const asRequest = (accessToken: string, qbConnectionId: string) =>
+  new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } });
+
+/** A refusal from a check (a Response) as a plain tool result. */
+async function refusal(res: Response): Promise<{ success: false; message: string }> {
+  const body = (await res.json().catch(() => null)) as { error?: string } | null;
+  return { success: false, message: body?.error || "You can't do that on this company." };
+}
+
+async function backend(method: "GET" | "POST" | "DELETE", path: string, accessToken: string, qbConnectionId: string, body?: unknown): Promise<Record<string, unknown>> {
+  const res = await fetch(`${SAVETRIX_API_BASE_URL}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId, Accept: "application/json", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(method === "GET" ? 15_000 : 90_000),
+    cache: "no-store",
+  });
+  const json = (await res.json().catch(() => null)) as { data?: Record<string, unknown>; message?: string } | null;
+  if (!res.ok) throw new Error(json?.message || `That didn't work (${res.status}).`);
+  return json?.data ?? {};
+}
+
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// ── bank lines ───────────────────────────────────────────────────────────
+
+export async function listBankLines(accessToken: string, qbConnectionId: string, args: { search?: string }): Promise<unknown> {
+  const ctx = await bankContext(asRequest(accessToken, qbConnectionId), "view");
+  if (ctx instanceof Response) return refusal(ctx);
+  const filter: Record<string, unknown> = {
+    qbConnectionId,
+    removedAt: null,
+    $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }],
+  };
+  const search = typeof args.search === "string" ? args.search.trim().slice(0, 60) : "";
+  if (search) {
+    const re = { $regex: escapeRegex(search), $options: "i" };
+    filter.$and = [{ $or: [{ description: re }, { payee: re }, { merchantName: re }, { counterpartyName: re }] }];
+  }
+  const [total, lines, names, lists] = await Promise.all([
+    ctx.db.txns.countDocuments(filter),
+    ctx.db.txns.find(filter).sort({ date: -1, _id: 1 }).limit(LIST_MAX).toArray(),
+    accountNames(ctx.db, qbConnectionId),
+    readLists(ctx.db, qbConnectionId),
+  ]);
+  const vendorName = new Map((lists?.vendors ?? []).map((v) => [v.id, v.name]));
+  return {
+    total,
+    shown: lines.length,
+    lines: lines.map((l) => {
+      const s = l.suggestion as { glAccountId?: string; confidence?: string } | null;
+      return {
+        id: l._id,
+        date: l.date,
+        description: l.payee || l.merchantName || l.counterpartyName || l.description,
+        amount: l.amountCents / 100,
+        currency: l.currency,
+        moneyIn: l.amountCents > 0,
+        glAccount: l.glAccountId ? (names.get(l.glAccountId) ?? "an account not in the saved chart") : null,
+        vendor: l.vendorId ? (vendorName.get(l.vendorId) ?? null) : null,
+        suggestedGlAccount: s?.glAccountId ? (names.get(s.glAccountId) ?? null) : null,
+        suggestionConfidence: s?.confidence ?? null,
+        postFailed: l.postingStatus === "failed",
+      };
+    }),
+    note: total > LIST_MAX ? `Only the newest ${LIST_MAX} are listed; the Bank Transactions screen shows them all.` : undefined,
+  };
+}
+
+export interface PostBankLineArgs {
+  transactionId: string;
+  glAccountId?: string;
+  vendorId?: string;
+  taxCodeId?: string;
+}
+
+/** The bank screen's Post: save the coding as ready, then send the line to QuickBooks/Xero. */
+export async function postBankLine(accessToken: string, qbConnectionId: string, args: PostBankLineArgs): Promise<unknown> {
+  if (!LINE_ID.test(args.transactionId ?? "")) return { success: false, message: "Unknown bank line. Call list_bank_lines first." };
+  const ctx = await bankContext(asRequest(accessToken, qbConnectionId), "post", { requireLiveConnection: true });
+  if (ctx instanceof Response) return refusal(ctx);
+  const patch = readPatch({ status: "ready", categoryId: args.glAccountId, vendorId: args.vendorId, taxCodeId: args.taxCodeId });
+  if (typeof patch === "string") return { success: false, message: patch };
+  const decided = await decide(ctx.db, { qbConnectionId, id: args.transactionId, userId: ctx.caller.userId, patch, action: "bank.chat_post" });
+  if (!decided.ok) return { success: false, message: decided.error };
+  try {
+    const services = await postingServices(accessToken, qbConnectionId);
+    const [result] = await postLines(ctx.db, services, { qbConnectionId, ids: [args.transactionId], userId: ctx.caller.userId });
+    return result?.ok
+      ? { success: true, message: `Posted to ${ctx.connection.providerName}.` }
+      : { success: false, message: result?.error ?? "It couldn't be posted.", savedAsReady: true };
+  } catch (error) {
+    const message = error instanceof LedgerError ? error.message : "It couldn't be posted.";
+    return { success: false, message, savedAsReady: true };
+  }
+}
+
+/** The bank screen's Exclude: the line isn't part of the books (Restore on the screen undoes it). */
+export async function excludeBankLine(accessToken: string, qbConnectionId: string, args: { transactionId: string }): Promise<unknown> {
+  if (!LINE_ID.test(args.transactionId ?? "")) return { success: false, message: "Unknown bank line. Call list_bank_lines first." };
+  const ctx = await bankContext(asRequest(accessToken, qbConnectionId), "code");
+  if (ctx instanceof Response) return refusal(ctx);
+  const decided = await decide(ctx.db, { qbConnectionId, id: args.transactionId, userId: ctx.caller.userId, patch: { status: "excluded" }, action: "bank.chat_exclude" });
+  return decided.ok ? { success: true, message: "Excluded. It can be restored from the Transfers / Excluded tab." } : { success: false, message: decided.error };
+}
+
+// ── reimbursements ───────────────────────────────────────────────────────
+
+type Approvable = { id?: string; status?: string; approver?: { userId?: string } | null; createdAt?: string; currency?: string | null };
+type Claim = Approvable & { claimant?: { name?: string }; total?: number; month?: string; receipts?: { vendor?: string; amount?: number }[] };
+type Trip = Approvable & { driver?: { name?: string }; amount?: number; km?: number; date?: string; purpose?: string };
+
+async function caller(accessToken: string, qbConnectionId: string) {
+  const door = await authorizeBank(asRequest(accessToken, qbConnectionId), "paperwork");
+  return door.ok ? door : null;
+}
+
+export async function listReimbursementsToApprove(accessToken: string, qbConnectionId: string): Promise<unknown> {
+  const door = await caller(accessToken, qbConnectionId);
+  if (!door) return { success: false, message: "You can't see reimbursements on this company." };
+  const [claimsData, tripsData] = await Promise.all([
+    backend("GET", "/expense-claims", accessToken, qbConnectionId),
+    backend("GET", "/mileage/journeys", accessToken, qbConnectionId).catch(() => ({ journeys: [] })),
+  ]);
+  const mine = (x: Approvable) => x.status === "awaiting_review" && x.approver?.userId === door.caller.userId;
+  const claims = (Array.isArray(claimsData.claims) ? (claimsData.claims as Claim[]) : []).filter(mine);
+  const trips = (Array.isArray(tripsData.journeys) ? (tripsData.journeys as Trip[]) : []).filter(mine);
+  return {
+    claims: claims.map((c) => ({ kind: "claim", id: c.id, person: c.claimant?.name ?? null, month: c.month ?? null, total: c.total ?? null, currency: c.currency ?? null, receipts: (c.receipts ?? []).map((r) => ({ vendor: r.vendor ?? null, amount: r.amount ?? null })) })),
+    trips: trips.map((t) => ({ kind: "trip", id: t.id, person: t.driver?.name ?? null, date: t.date ?? null, km: t.km ?? null, amount: t.amount ?? null, purpose: t.purpose ?? null })),
+  };
+}
+
+export interface ReimbursementArgs {
+  kind: "claim" | "trip";
+  id: string;
+  /** For a claim: the total the person was shown; the backend refuses if the receipts changed since. */
+  expectedTotal?: number;
+  reason?: string;
+}
+
+const reimbursementPath = (args: ReimbursementArgs) => (args.kind === "trip" ? `/mileage/journeys/${encodeURIComponent(args.id)}` : `/expense-claims/${encodeURIComponent(args.id)}`);
+
+/** Approve (the Reimbursements screen's Approve, without paying): the bill goes to QuickBooks/Xero. */
+export async function approveReimbursement(accessToken: string, qbConnectionId: string, args: ReimbursementArgs): Promise<unknown> {
+  if (!BACKEND_ID.test(args.id ?? "") || (args.kind !== "claim" && args.kind !== "trip")) return { success: false, message: "Unknown reimbursement. Call list_reimbursements_to_approve first." };
+  await backend("POST", `${reimbursementPath(args)}/approve`, accessToken, qbConnectionId, args.kind === "claim" ? { expectedTotal: args.expectedTotal } : undefined);
+  return { success: true, message: "Approved. It is now waiting to be paid." };
+}
+
+export async function rejectReimbursement(accessToken: string, qbConnectionId: string, args: ReimbursementArgs): Promise<unknown> {
+  if (!BACKEND_ID.test(args.id ?? "") || (args.kind !== "claim" && args.kind !== "trip")) return { success: false, message: "Unknown reimbursement. Call list_reimbursements_to_approve first." };
+  const reason = (args.reason ?? "").trim();
+  if (!reason) return { success: false, needs: ["reason"], message: "Ask the person why it is rejected: the claimant sees the reason." };
+  await backend("POST", `${reimbursementPath(args)}/reject`, accessToken, qbConnectionId, { reason: reason.slice(0, 500) });
+  return { success: true, message: "Rejected. The claimant sees your reason." };
+}
+
+// ── month end: prepayments ───────────────────────────────────────────────
+
+type Prepayment = { _id?: string; displayStatus?: string; vendorName?: string | null; sourceRef?: string | null; total?: number; currency?: string | null; months?: number; startDate?: string; endDate?: string; pnlAccountName?: string | null };
+
+export async function listPrepayments(accessToken: string, qbConnectionId: string, args: { status?: string }): Promise<unknown> {
+  const data = await backend("GET", "/month-end/prepayments", accessToken, qbConnectionId);
+  const want = typeof args.status === "string" ? args.status : "review";
+  const list = (Array.isArray(data.prepayments) ? (data.prepayments as Prepayment[]) : []).filter((p) => want === "all" || p.displayStatus === want);
+  return {
+    prepayments: list.slice(0, LIST_MAX).map((p) => ({ id: p._id, vendor: p.vendorName ?? null, invoiceNumber: p.sourceRef ?? null, total: p.total ?? null, currency: p.currency ?? null, months: p.months ?? null, from: p.startDate ?? null, to: p.endDate ?? null, expenseAccount: p.pnlAccountName ?? null, status: p.displayStatus ?? null })),
+  };
+}
+
+/** The Month-End screen's Publish: the monthly journals go to QuickBooks/Xero. */
+export async function publishPrepayment(accessToken: string, qbConnectionId: string, args: { prepaymentId: string }): Promise<unknown> {
+  if (!BACKEND_ID.test(args.prepaymentId ?? "")) return { success: false, message: "Unknown schedule. Call list_prepayments first." };
+  await backend("POST", `/month-end/prepayments/${encodeURIComponent(args.prepaymentId)}/publish`, accessToken, qbConnectionId);
+  return { success: true, message: "Published. The monthly journals are being posted." };
+}
+
+// ── team ─────────────────────────────────────────────────────────────────
+
+type MembersData = { owner?: { userId?: { _id?: string; email?: string } }; members?: { _id?: string; userId?: { _id?: string; email?: string } | null; invitedEmail?: string; role?: string }[] };
+
+/** The Team screen's Remove. Only owners and admins; never the owner, never yourself. Found by email, so no id is needed. */
+export async function removeTeamMember(accessToken: string, qbConnectionId: string, args: { email: string }): Promise<unknown> {
+  const email = (args.email ?? "").trim().toLowerCase();
+  if (!email) return { success: false, needs: ["email"], message: "Ask which person to remove, by email." };
+  const door = await caller(accessToken, qbConnectionId);
+  if (!door) return { success: false, message: "You can't change this company's team." };
+  if (door.connection.role !== "owner" && door.connection.role !== "admin") return { success: false, message: "Only the owner or an admin can remove someone from the team." };
+  const data = (await backend("GET", `/qb-connections/${encodeURIComponent(qbConnectionId)}/members`, accessToken, qbConnectionId)) as MembersData;
+  if (data.owner?.userId?.email?.toLowerCase() === email) return { success: false, message: "The owner can't be removed." };
+  const member = (data.members ?? []).find((m) => (m.userId?.email ?? m.invitedEmail ?? "").toLowerCase() === email);
+  if (!member?._id) return { success: false, message: "Nobody with that email is on this team." };
+  if (member.userId?._id === door.caller.userId) return { success: false, message: "You can't remove yourself here. Leave the company from the Team page." };
+  if (member.role === "admin" && door.connection.role !== "owner") return { success: false, message: "Only the owner can remove an admin." };
+  await backend("DELETE", `/qb-connections/${encodeURIComponent(qbConnectionId)}/members/${encodeURIComponent(member._id)}`, accessToken, qbConnectionId);
+  return { success: true, message: "Removed. They no longer have access to this company." };
+}

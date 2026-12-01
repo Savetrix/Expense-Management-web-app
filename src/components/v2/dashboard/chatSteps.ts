@@ -22,6 +22,15 @@ export const STEP_LABEL: Record<string, string> = {
   invite_team_member: "Preparing the invite",
   get_my_profile: "Checking your profile",
   list_team_members: "Checking your team",
+  list_bank_lines: "Looking through your bank lines",
+  post_bank_line: "Getting the bank line ready to post",
+  exclude_bank_line: "Preparing the change",
+  list_reimbursements_to_approve: "Checking reimbursements waiting for you",
+  approve_reimbursement: "Preparing the approval",
+  reject_reimbursement: "Preparing the rejection",
+  list_prepayments: "Checking your prepayment schedules",
+  publish_prepayment: "Preparing the schedule",
+  remove_team_member: "Preparing the change",
 };
 
 /** Before any step: what the model is doing, in order. */

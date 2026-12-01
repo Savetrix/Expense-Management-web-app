@@ -20,6 +20,19 @@ import { ConsumedOperations, mintConsentTicket, verifyConsentTicket } from "./co
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { pendingForChat } from "@/lib/dashboard/pending";
 import {
+  approveReimbursement,
+  excludeBankLine,
+  listBankLines,
+  listPrepayments,
+  listReimbursementsToApprove,
+  postBankLine,
+  publishPrepayment,
+  rejectReimbursement,
+  removeTeamMember,
+  type PostBankLineArgs,
+  type ReimbursementArgs,
+} from "./workTools";
+import {
   toGLAccountChatContext,
   toInvoiceChatContext,
   toInvoiceDetailChatContext,
@@ -909,6 +922,16 @@ export const TOOL_NAMES = [
   "get_pending_summary",
   "get_my_profile",
   "list_team_members",
+  // ── the other screens' work (30 Nov, chat step 3) ────────────────────
+  "list_bank_lines",
+  "list_reimbursements_to_approve",
+  "list_prepayments",
+  "post_bank_line",
+  "exclude_bank_line",
+  "approve_reimbursement",
+  "reject_reimbursement",
+  "publish_prepayment",
+  "remove_team_member",
 ] as const;
 
 /** Tools that change something: each success writes an audit event (CallToolOptions.audit). */
@@ -924,6 +947,12 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "sync_accounts",
   "sync_tax_codes",
   "invite_team_member",
+  "post_bank_line",
+  "exclude_bank_line",
+  "approve_reimbursement",
+  "reject_reimbursement",
+  "publish_prepayment",
+  "remove_team_member",
 ]);
 
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -954,6 +983,13 @@ export const DESTRUCTIVE_TOOLS: ReadonlySet<string> = new Set([
   "deactivate_vendor",
   // Sends an email and grants access to the company's books (30 Nov).
   "invite_team_member",
+  // Chat step 3: every change on the other screens asks first.
+  "post_bank_line",
+  "exclude_bank_line",
+  "approve_reimbursement",
+  "reject_reimbursement",
+  "publish_prepayment",
+  "remove_team_member",
 ]);
 
 export interface CallToolOptions {
@@ -1123,6 +1159,24 @@ async function runTool(name: string, args: Record<string, unknown>, accessToken:
       return await getMyProfile(accessToken, qbConnectionId);
     case "list_team_members":
       return await listTeamMembers(accessToken, qbConnectionId);
+    case "list_bank_lines":
+      return await listBankLines(accessToken, qbConnectionId, args as { search?: string });
+    case "post_bank_line":
+      return await postBankLine(accessToken, qbConnectionId, args as unknown as PostBankLineArgs);
+    case "exclude_bank_line":
+      return await excludeBankLine(accessToken, qbConnectionId, args as { transactionId: string });
+    case "list_reimbursements_to_approve":
+      return await listReimbursementsToApprove(accessToken, qbConnectionId);
+    case "approve_reimbursement":
+      return await approveReimbursement(accessToken, qbConnectionId, args as unknown as ReimbursementArgs);
+    case "reject_reimbursement":
+      return await rejectReimbursement(accessToken, qbConnectionId, args as unknown as ReimbursementArgs);
+    case "list_prepayments":
+      return await listPrepayments(accessToken, qbConnectionId, args as { status?: string });
+    case "publish_prepayment":
+      return await publishPrepayment(accessToken, qbConnectionId, args as { prepaymentId: string });
+    case "remove_team_member":
+      return await removeTeamMember(accessToken, qbConnectionId, args as { email: string });
     default:
       return { error: `Unknown tool: ${name}` };
   }
