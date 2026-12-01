@@ -32,9 +32,14 @@ describe("assistant list tools report the full count", () => {
 
   it("GL accounts and tax codes", async () => {
     serve({ accounts: many(64, (i) => ({ _id: `a${i}`, name: `Account ${i}` })) });
+    // Up to 200 (1 Dec): the account a person names must be in the list to be picked.
     const accounts = await listGLAccounts("token", "qb");
-    assert.equal(accounts.accounts.length, 20);
+    assert.equal(accounts.accounts.length, 64);
     assert.equal(accounts.totalMatched, 64);
+    serve({ accounts: many(260, (i) => ({ _id: `a${i}`, name: `Account ${i}` })) });
+    const big = await listGLAccounts("token", "qb");
+    assert.equal(big.accounts.length, 200);
+    assert.equal(big.totalMatched, 260);
 
     serve({ items: many(4, (i) => ({ _id: `t${i}`, name: `Tax ${i}` })) });
     const taxCodes = await listTaxCodes("token", "qb");

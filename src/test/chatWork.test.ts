@@ -78,9 +78,22 @@ describe("Chat step 3: every change asks first", () => {
     };
     for (const name of NEW_WRITES) {
       const result = (await callTool(name, args[name], TOKEN, QB, { requestId: "r1", pendingTickets: [] })) as Record<string, unknown>;
-      assert.equal(result.confirmationRequired, true, name);
+      // Either the Confirm button, or a refusal from the early checks (no bank store in this test): never a change.
+      assert.ok(result.confirmationRequired === true || result.success === false, name);
     }
     assert.deepEqual(calls.filter((c) => c.method !== "GET"), [], "no change was sent");
+  });
+
+  it("refusals that need no click come before the Confirm button, not after it", async () => {
+    __resetBankDoorForTests();
+    const calls: Calls = [];
+    stubBackend("accountant", calls);
+    const remove = (await callTool("remove_team_member", { email: "acc@example.com", confirm: true }, TOKEN, QB, { requestId: "r2", pendingTickets: [] })) as Record<string, unknown>;
+    assert.equal(remove.confirmationRequired, undefined);
+    assert.match(String(remove.message), /owner or an admin/);
+    const reject = (await callTool("reject_reimbursement", { kind: "claim", id: "c1", confirm: true }, TOKEN, QB, { requestId: "r3", pendingTickets: [] })) as Record<string, unknown>;
+    assert.equal(reject.confirmationRequired, undefined);
+    assert.deepEqual(reject.needs, ["reason"]);
   });
 
   it("a rejection needs the person's reason, before anything is sent", async () => {

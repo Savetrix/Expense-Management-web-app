@@ -13,9 +13,16 @@ export const pendingSummary = async (client, webUrl) => {
     const invoices = async () => {
         const get = (page) => client.api.get("/invoices", { params: { page, limit: INVOICE_PAGE } });
         const first = await get(1);
-        const pages = Math.max(1, Number(getPagination(first)?.totalPages) || 1);
-        const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) => get(i + 2)));
-        return [first, ...rest].reduce((n, res) => n + unwrapList(res, ["invoices"]).filter((i) => i?.postedStatus === "pending").length, 0);
+        // A few pages at a time, at most 50, an invoice on two pages counted once (as the web app does).
+        const pages = Math.min(50, Math.max(1, Number(getPagination(first)?.totalPages) || 1));
+        const all = [...unwrapList(first, ["invoices"])];
+        for (let page = 2; page <= pages; page += 4) {
+            const batch = await Promise.all(Array.from({ length: Math.min(4, pages - page + 1) }, (_, i) => get(page + i)));
+            for (const res of batch)
+                all.push(...unwrapList(res, ["invoices"]));
+        }
+        const seen = new Set();
+        return all.filter((i) => i?.postedStatus === "pending" && (!i._id || (seen.has(i._id) ? false : (seen.add(i._id), true)))).length;
     };
     const reimbursements = async () => Number((await client.api.get("/expense-claims/summary")).data?.data?.assignedToMe) || 0;
     const monthEnd = async () => {

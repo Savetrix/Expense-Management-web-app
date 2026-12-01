@@ -7,11 +7,17 @@ import { readStoreConfig } from "@/lib/bankFeeds/config";
 import { readyDb } from "@/lib/bankFeeds/db";
 import { logEvent } from "@/lib/bankFeeds/store";
 
-/** The record ids and the invite's email/role: enough to say what changed, never the whole request. */
+/** The record ids, the reimbursement kind, and the invited or removed person's email (and invite role): enough to say what changed, never the whole request. */
 export function auditDetail(tool: string, args: Record<string, unknown>): Record<string, unknown> {
   const detail: Record<string, unknown> = { via: "chat", tool };
   for (const [key, value] of Object.entries(args)) {
-    if (typeof value === "string" && (/Id$/.test(key) || (tool === "invite_team_member" && (key === "email" || key === "role")))) detail[key] = value;
+    const kept =
+      /Id$/.test(key) ||
+      key === "id" || // a reimbursement's id (approve / reject)
+      key === "kind" || // claim or trip
+      ((tool === "invite_team_member" || tool === "remove_team_member") && key === "email") ||
+      (tool === "invite_team_member" && key === "role");
+    if (typeof value === "string" && kept) detail[key] = value;
   }
   // The role that was actually sent: the tool's default when none was given (tools.ts inviteTeamMember).
   if (tool === "invite_team_member" && !detail.role) detail.role = "accountant";

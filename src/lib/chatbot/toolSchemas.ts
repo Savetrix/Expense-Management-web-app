@@ -205,8 +205,8 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
     type: "function",
     function: {
       name: "list_gl_accounts",
-      description: "List the GL (general ledger) accounts configured for the active company. Returns at most 20, plus totalMatched: the full count. Use totalMatched to answer how many there are.",
-      parameters: { type: "object", properties: {} },
+      description: "List the GL (general ledger) accounts of the active company, optionally only those whose name contains `search`. Returns at most 200, plus totalMatched: the full count. When the person names an account, pass part of that name as search. Use totalMatched to answer how many there are.",
+      parameters: { type: "object", properties: { search: { type: "string", description: "Part of the account name, e.g. 'travel'." } } },
     },
   },
   {

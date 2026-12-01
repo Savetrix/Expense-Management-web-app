@@ -19,8 +19,12 @@ import { getInvoiceStatus } from "@/lib/invoiceDisplay";
 import { ConsumedOperations, mintConsentTicket, verifyConsentTicket } from "./consent";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { pendingForChat } from "@/lib/dashboard/pending";
+import { CONTRIBUTOR_DEFAULT_PAGES } from "@/lib/pageAccess";
 import {
   approveReimbursement,
+  checkPostBankLine,
+  checkRejectReimbursement,
+  checkRemoveTeamMember,
   excludeBankLine,
   listBankLines,
   listPrepayments,
@@ -200,18 +204,23 @@ async function fetchAllInvoices(
   const totalPages = first.data?.data?.pagination?.totalPages || 1;
   let invoices = first.data?.data?.invoices || [];
 
-  if (totalPages > 1) {
-    const pageRequests = [];
-    for (let page = 2; page <= totalPages; page++) {
-      pageRequests.push(
-        savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, { page, ...baseParams }),
-      );
-    }
-    const rest = await Promise.all(pageRequests);
-    for (const res of rest) invoices = invoices.concat(res.data?.data?.invoices || []);
+  // A few pages at a time and at most 50 (the backend refuses 30 at once with
+  // 429); an invoice returned on two pages counts once, as in invoiceApi.ts.
+  const pages = Math.min(totalPages, 50);
+  for (let page = 2; page <= pages; page += 4) {
+    const batch = await Promise.all(
+      Array.from({ length: Math.min(4, pages - page + 1) }, (_, i) =>
+        savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, { page: page + i, ...baseParams }),
+      ),
+    );
+    for (const res of batch) invoices = invoices.concat(res.data?.data?.invoices || []);
   }
 
-  return invoices;
+  const seen = new Set<string>();
+  // The backend ignores ?status=, so the status is checked here too.
+  return invoices.filter(
+    (invoice) => (!status || invoice.postedStatus === status) && (!invoice._id || (seen.has(invoice._id) ? false : (seen.add(invoice._id), true))),
+  );
 }
 
 // "2026-01-31" parses as UTC midnight, so comparing an invoice timestamped
@@ -394,17 +403,23 @@ export async function listVendors(
   return { vendors: vendors.slice(0, MAX_RESULTS_RETURNED).map(toVendorChatContext), totalMatched: vendors.length };
 }
 
+// A chart can have hundreds of accounts: the model searches by name, so the
+// account a person names is always in the answer.
+const GL_LIST_MAX = 200;
+
 export async function listGLAccounts(
   accessToken: string,
   qbConnectionId: string,
+  args: { search?: string } = {},
 ): Promise<{ accounts: GLAccountChatContext[]; totalMatched: number }> {
   const res = await savetrixGet<{ data?: { accounts?: GLAccount[] } }>(
     "/quickbooks/accounts",
     accessToken,
     qbConnectionId,
   );
-  const accounts = res.data?.data?.accounts || [];
-  return { accounts: accounts.slice(0, MAX_RESULTS_RETURNED).map(toGLAccountChatContext), totalMatched: accounts.length };
+  const search = typeof args.search === "string" ? args.search.trim().toLowerCase() : "";
+  const accounts = (res.data?.data?.accounts || []).filter((a) => !search || (a.name ?? "").toLowerCase().includes(search));
+  return { accounts: accounts.slice(0, GL_LIST_MAX).map(toGLAccountChatContext), totalMatched: accounts.length };
 }
 
 export async function listTaxCodes(
@@ -803,7 +818,7 @@ export async function getPendingSummary(accessToken: string, qbConnectionId: str
 // never changes payment or plan. No ids go back to the model.
 
 type MemberUser = { _id?: string; firstName?: string; lastName?: string; email?: string } | null | undefined;
-type MembersResponse = { data?: { owner?: { userId?: MemberUser }; members?: { userId?: MemberUser; invitedEmail?: string; role?: string; status?: string }[] } };
+type MembersResponse = { data?: { owner?: { userId?: MemberUser }; members?: { userId?: MemberUser; invitedEmail?: string; role?: string; inviteStatus?: string; isForwardingService?: boolean }[] } };
 
 const fullName = (u: MemberUser) => [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim();
 
@@ -813,7 +828,10 @@ async function readMembers(accessToken: string, qbConnectionId: string) {
   const members = res.data?.data?.members ?? [];
   return [
     ...(owner ? [{ user: owner, email: owner.email ?? null, role: "owner", status: "active" }] : []),
-    ...members.map((m) => ({ user: m.userId, email: m.userId?.email ?? m.invitedEmail ?? null, role: m.role ?? "member", status: m.userId ? m.status ?? "active" : "invited" })),
+    // The email-forwarding service account isn't a person (the Team screen hides it too).
+    ...members
+      .filter((m) => !m.isForwardingService)
+      .map((m) => ({ user: m.userId, email: m.userId?.email ?? m.invitedEmail ?? null, role: m.role ?? "member", status: m.inviteStatus === "accepted" ? "active" : "invited" })),
   ];
 }
 
@@ -887,7 +905,9 @@ export async function inviteTeamMember(accessToken: string, qbConnectionId: stri
   if (refused) return refused;
   const role = args.role ?? "accountant";
   const email = args.email.trim();
-  await savetrixPost(`/qb-connections/${pathSegment(qbConnectionId, "qbConnectionId")}/members`, { email, role }, accessToken, qbConnectionId);
+  // A contributor gets the Team screen's default pages; no list would mean every page (pageAccess.ts).
+  const body = role === "contributor" ? { email, role, pageAccess: [...CONTRIBUTOR_DEFAULT_PAGES] } : { email, role };
+  await savetrixPost(`/qb-connections/${pathSegment(qbConnectionId, "qbConnectionId")}/members`, body, accessToken, qbConnectionId);
   return {
     success: true,
     name: args.name.trim(),
@@ -1042,10 +1062,18 @@ export async function callTool(
     // on its own. So the human's actual click, reported by the client and
     // checked here, is the authorization; the model's flag is only a hint
     // about intent. Fails closed: no click, no write.
-    if (name === "invite_team_member") {
-      const refused = await checkInvite(accessToken, qbConnectionId, args as unknown as InviteTeamMemberArgs);
-      if (refused) return refused;
-    }
+    // Refusals that need no click come before the Confirm button, never after it.
+    const refused =
+      name === "invite_team_member"
+        ? await checkInvite(accessToken, qbConnectionId, args as unknown as InviteTeamMemberArgs)
+        : name === "remove_team_member"
+          ? await checkRemoveTeamMember(accessToken, qbConnectionId, args as { email: string })
+          : name === "post_bank_line"
+            ? await checkPostBankLine(accessToken, qbConnectionId, args as unknown as PostBankLineArgs)
+            : name === "reject_reimbursement"
+              ? checkRejectReimbursement(args as unknown as ReimbursementArgs)
+              : null;
+    if (refused) return refused;
 
     if (DESTRUCTIVE_TOOLS.has(name)) {
       const requestId = options.requestId ?? "";
@@ -1127,7 +1155,7 @@ async function runTool(name: string, args: Record<string, unknown>, accessToken:
     case "list_vendors":
       return await listVendors(accessToken, qbConnectionId, args as { status?: "active" | "inactive" });
     case "list_gl_accounts":
-      return await listGLAccounts(accessToken, qbConnectionId);
+      return await listGLAccounts(accessToken, qbConnectionId, args as { search?: string });
     case "list_tax_codes":
       return await listTaxCodes(accessToken, qbConnectionId);
     // ── write tools ────────────────────────────────────────────────────────

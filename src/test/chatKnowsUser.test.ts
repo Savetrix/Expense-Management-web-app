@@ -40,8 +40,10 @@ describe("Chat: knows the signed-in person and the team", () => {
             data: {
               owner: { userId: { _id: "user-owner", firstName: "Saurabh", lastName: "K", email: "owner@example.com" } },
               members: [
-                { userId: { _id: ME, firstName: "Priya", lastName: "Shah", email: "priya@example.com" }, role: "accountant" },
-                { userId: null, invitedEmail: "new@example.com", role: "contributor" },
+                { userId: { _id: ME, firstName: "Priya", lastName: "Shah", email: "priya@example.com" }, role: "accountant", inviteStatus: "accepted" },
+                { userId: null, invitedEmail: "new@example.com", role: "contributor", inviteStatus: "pending" },
+                { userId: { _id: "user-has-account", firstName: "Raj", email: "raj@example.com" }, role: "accountant", inviteStatus: "pending" },
+                { userId: { _id: "svc", email: "forwarding@invoice.scantrix.ai" }, role: "contributor", inviteStatus: "accepted", isForwardingService: true },
               ],
             },
           },
@@ -74,13 +76,14 @@ describe("Chat: knows the signed-in person and the team", () => {
     assert.equal(me.plan, null);
   });
 
-  it("the team list: owner first, invited people marked as invited, no ids", async () => {
+  it("the team list: owner first, pending invites marked invited (even with an account), no service account, no ids", async () => {
     const team = (await callTool("list_team_members", {}, TOKEN, QB)) as { count: number; members: Record<string, unknown>[] };
-    assert.equal(team.count, 3);
+    assert.equal(team.count, 4);
     assert.deepEqual(team.members.map((m) => [m.name, m.role, m.status]), [
       ["Saurabh K", "owner", "active"],
       ["Priya Shah", "accountant", "active"],
       [null, "contributor", "invited"],
+      ["Raj", "accountant", "invited"],
     ]);
     assert.ok(!JSON.stringify(team).includes("user-owner"));
   });
@@ -119,5 +122,74 @@ describe("Dashboard: different example questions on each visit", () => {
     assert.equal(pickSuggestions(order, [card("invoices", 6)])[0].text, "Which 6 invoices need my review?");
     assert.equal(pickSuggestions(order, [card("invoices", 0)])[0].text, "What's pending today?");
     assert.equal(pickSuggestions(order, null)[0].text, "What's pending today?");
+  });
+});
+
+// ── review fixes (1 Dec) ─────────────────────────────────────────────────
+
+import { auditDetail } from "../lib/chatbot/audit";
+import { toGLAccountChatContext } from "../lib/chatbot/context";
+import { translateInvoiceReason } from "../lib/invoiceDisplay";
+import type { GLAccount } from "../store/quickBooks/quickBooksSlice";
+
+describe("Chat: review fixes", () => {
+  const realGet = axios.get;
+  const realPost = axios.post;
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    (axios as unknown as Record<string, unknown>).get = realGet;
+    (axios as unknown as Record<string, unknown>).post = realPost;
+    globalThis.fetch = realFetch;
+  });
+
+  it("GL accounts go to the model with the accounting software's id (what invoices, vendors and bank lines store)", () => {
+    const ctx = toGLAccountChatContext({ _id: "mongo-1", qbAccountId: "84", name: "Travel", accountType: "Expense", accountSubType: "Travel" } as GLAccount);
+    assert.equal(ctx.id, "84");
+  });
+
+  it("list_gl_accounts finds the account the person names, in a long chart", async () => {
+    const accounts = Array.from({ length: 150 }, (_, i) => ({ _id: `m${i}`, qbAccountId: `${i}`, name: i === 140 ? "Travel - Local" : `Account ${i}`, accountType: "Expense", accountSubType: "" }));
+    (axios as unknown as Record<string, unknown>).get = async () => ({ data: { data: { accounts } } });
+    const found = (await callTool("list_gl_accounts", { search: "travel" }, TOKEN, QB)) as { accounts: { id: string; name: string }[]; totalMatched: number };
+    assert.deepEqual(found.accounts.map((a) => [a.id, a.name]), [["140", "Travel - Local"]]);
+  });
+
+  it("list_invoices filters by status itself (the backend ignores it) and counts an invoice on two pages once", async () => {
+    const page = (n: number) => ({
+      data: {
+        data: {
+          invoices: n === 1 ? [{ _id: "a", postedStatus: "failed" }, { _id: "b", postedStatus: "auto" }] : [{ _id: "a", postedStatus: "failed" }, { _id: "c", postedStatus: "failed" }],
+          pagination: { totalPages: 2 },
+        },
+      },
+    });
+    (axios as unknown as Record<string, unknown>).get = async (_path: string, opts: { params?: { page?: number } }) => page(opts.params?.page ?? 1);
+    const out = (await callTool("list_invoices", { status: "failed" }, TOKEN, QB)) as { invoices: unknown[]; totalMatched: number };
+    assert.equal(out.totalMatched, 2);
+  });
+
+  it("a contributor invited from the chat gets the Team screen's default pages, not every page", async () => {
+    __resetBankDoorForTests();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: true, data: { connections: [{ _id: QB, name: "Sandbox Co", status: "active", role: "owner" }] } }), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch;
+    const posts: { path: string; body: Record<string, unknown> }[] = [];
+    (axios as unknown as Record<string, unknown>).post = async (path: string, body: Record<string, unknown>) => {
+      posts.push({ path, body });
+      return { data: { data: {} } };
+    };
+    const { inviteTeamMember } = await import("../lib/chatbot/tools");
+    await inviteTeamMember(TOKEN, QB, { name: "Bob", email: "bob@example.com", role: "contributor" } as Parameters<typeof inviteTeamMember>[2]);
+    assert.deepEqual(posts[0].body.pageAccess, ["dashboard", "invoices", "expense-claims"]);
+  });
+
+  it("the change log says which reimbursement or person a change was about", () => {
+    assert.deepEqual(auditDetail("approve_reimbursement", { kind: "claim", id: "c77", expectedTotal: 240, confirm: true }), { via: "chat", tool: "approve_reimbursement", kind: "claim", id: "c77" });
+    assert.deepEqual(auditDetail("remove_team_member", { email: "acc@example.com", confirm: true }), { via: "chat", tool: "remove_team_member", email: "acc@example.com" });
+  });
+
+  it("a reason that only contains a number like 500 stays readable", () => {
+    assert.equal(translateInvoiceReason("Total 500.00 doesn't match the lines")?.message, "Total 500.00 doesn't match the lines");
+    assert.equal(translateInvoiceReason("Duplicate of #401")?.message, "Duplicate of #401");
+    assert.notEqual(translateInvoiceReason("Request failed with status code 503")?.message, "Request failed with status code 503");
   });
 });

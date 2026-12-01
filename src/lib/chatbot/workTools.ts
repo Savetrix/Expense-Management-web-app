@@ -97,6 +97,18 @@ export interface PostBankLineArgs {
   taxCodeId?: string;
 }
 
+/** Before the Confirm button: the line exists, waits for review, and will have a GL account. */
+export async function checkPostBankLine(accessToken: string, qbConnectionId: string, args: PostBankLineArgs): Promise<{ success: false; message: string } | null> {
+  if (!LINE_ID.test(args.transactionId ?? "")) return { success: false, message: "Unknown bank line. Call list_bank_lines first." };
+  const ctx = await bankContext(asRequest(accessToken, qbConnectionId), "post", { requireLiveConnection: true });
+  if (ctx instanceof Response) return refusal(ctx);
+  const line = await ctx.db.txns.findOne({ _id: args.transactionId, qbConnectionId, removedAt: null });
+  if (!line) return { success: false, message: "That bank line isn't on this company. Call list_bank_lines again." };
+  if (line.postingStatus === "posted" || line.postingStatus === "processing") return { success: false, message: "That line is already posted." };
+  if (!args.glAccountId && !line.glAccountId) return { success: false, message: "Pick a GL account before posting: call list_gl_accounts with part of the name the person gives." };
+  return null;
+}
+
 /** The bank screen's Post: save the coding as ready, then send the line to QuickBooks/Xero. */
 export async function postBankLine(accessToken: string, qbConnectionId: string, args: PostBankLineArgs): Promise<unknown> {
   if (!LINE_ID.test(args.transactionId ?? "")) return { success: false, message: "Unknown bank line. Call list_bank_lines first." };
@@ -171,10 +183,16 @@ export async function approveReimbursement(accessToken: string, qbConnectionId: 
   return { success: true, message: "Approved. It is now waiting to be paid." };
 }
 
+/** Before the Confirm button: the claimant sees the reason, so there must be one. */
+export function checkRejectReimbursement(args: ReimbursementArgs): { success: false; needs: string[]; message: string } | null {
+  return (args.reason ?? "").trim() ? null : { success: false, needs: ["reason"], message: "Ask the person why it is rejected: the claimant sees the reason." };
+}
+
 export async function rejectReimbursement(accessToken: string, qbConnectionId: string, args: ReimbursementArgs): Promise<unknown> {
   if (!BACKEND_ID.test(args.id ?? "") || (args.kind !== "claim" && args.kind !== "trip")) return { success: false, message: "Unknown reimbursement. Call list_reimbursements_to_approve first." };
+  const missing = checkRejectReimbursement(args);
+  if (missing) return missing;
   const reason = (args.reason ?? "").trim();
-  if (!reason) return { success: false, needs: ["reason"], message: "Ask the person why it is rejected: the claimant sees the reason." };
   await backend("POST", `${reimbursementPath(args)}/reject`, accessToken, qbConnectionId, { reason: reason.slice(0, 500) });
   return { success: true, message: "Rejected. The claimant sees your reason." };
 }
@@ -201,21 +219,34 @@ export async function publishPrepayment(accessToken: string, qbConnectionId: str
 
 // ── team ─────────────────────────────────────────────────────────────────
 
-type MembersData = { owner?: { userId?: { _id?: string; email?: string } }; members?: { _id?: string; userId?: { _id?: string; email?: string } | null; invitedEmail?: string; role?: string }[] };
+type MembersData = { owner?: { userId?: { _id?: string; email?: string } }; members?: { _id?: string; userId?: { _id?: string; email?: string } | null; invitedEmail?: string; role?: string; isForwardingService?: boolean }[] };
 
-/** The Team screen's Remove. Only owners and admins; never the owner, never yourself. Found by email, so no id is needed. */
-export async function removeTeamMember(accessToken: string, qbConnectionId: string, args: { email: string }): Promise<unknown> {
+/** The Team screen's Remove rules: only owners and admins; never the owner, never yourself; only the owner removes an admin. */
+async function findRemovable(accessToken: string, qbConnectionId: string, args: { email: string }): Promise<{ refused: Record<string, unknown> } | { memberId: string }> {
   const email = (args.email ?? "").trim().toLowerCase();
-  if (!email) return { success: false, needs: ["email"], message: "Ask which person to remove, by email." };
+  const no = (message: string, extra: Record<string, unknown> = {}) => ({ refused: { success: false, message, ...extra } });
+  if (!email) return no("Ask which person to remove, by email.", { needs: ["email"] });
   const door = await caller(accessToken, qbConnectionId);
-  if (!door) return { success: false, message: "You can't change this company's team." };
-  if (door.connection.role !== "owner" && door.connection.role !== "admin") return { success: false, message: "Only the owner or an admin can remove someone from the team." };
+  if (!door) return no("You can't change this company's team.");
+  if (door.connection.role !== "owner" && door.connection.role !== "admin") return no("Only the owner or an admin can remove someone from the team.");
   const data = (await backend("GET", `/qb-connections/${encodeURIComponent(qbConnectionId)}/members`, accessToken, qbConnectionId)) as MembersData;
-  if (data.owner?.userId?.email?.toLowerCase() === email) return { success: false, message: "The owner can't be removed." };
-  const member = (data.members ?? []).find((m) => (m.userId?.email ?? m.invitedEmail ?? "").toLowerCase() === email);
-  if (!member?._id) return { success: false, message: "Nobody with that email is on this team." };
-  if (member.userId?._id === door.caller.userId) return { success: false, message: "You can't remove yourself here. Leave the company from the Team page." };
-  if (member.role === "admin" && door.connection.role !== "owner") return { success: false, message: "Only the owner can remove an admin." };
-  await backend("DELETE", `/qb-connections/${encodeURIComponent(qbConnectionId)}/members/${encodeURIComponent(member._id)}`, accessToken, qbConnectionId);
+  if (data.owner?.userId?.email?.toLowerCase() === email) return no("The owner can't be removed.");
+  const member = (data.members ?? []).find((m) => !m.isForwardingService && (m.userId?.email ?? m.invitedEmail ?? "").toLowerCase() === email);
+  if (!member?._id) return no("Nobody with that email is on this team.");
+  if (member.userId?._id === door.caller.userId) return no("You can't remove yourself here. Leave the company from the Team page.");
+  if (member.role === "admin" && door.connection.role !== "owner") return no("Only the owner can remove an admin.");
+  return { memberId: member._id };
+}
+
+/** Before the Confirm button: the same rules, so a refusal never comes after a click. */
+export async function checkRemoveTeamMember(accessToken: string, qbConnectionId: string, args: { email: string }): Promise<Record<string, unknown> | null> {
+  const found = await findRemovable(accessToken, qbConnectionId, args);
+  return "refused" in found ? found.refused : null;
+}
+
+export async function removeTeamMember(accessToken: string, qbConnectionId: string, args: { email: string }): Promise<unknown> {
+  const found = await findRemovable(accessToken, qbConnectionId, args);
+  if ("refused" in found) return found.refused;
+  await backend("DELETE", `/qb-connections/${encodeURIComponent(qbConnectionId)}/members/${encodeURIComponent(found.memberId)}`, accessToken, qbConnectionId);
   return { success: true, message: "Removed. They no longer have access to this company." };
 }

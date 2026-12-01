@@ -10,7 +10,10 @@
 //   filledIn  — bank lines ScanTrix filled in by itself that a person then
 //               posted: how many kept ScanTrix's account. Shows whether the
 //               filled-in lines can be trusted.
+import type { Filter } from "mongodb";
+
 import type { Db } from "@/lib/bankFeeds/db";
+import type { TxnDoc } from "@/lib/bankFeeds/schema";
 import { accountNames } from "@/lib/bankFeeds/companyLists";
 import { can, type CallerConnection } from "@/lib/bankFeeds/door";
 import { canOpenPage } from "@/lib/pageAccess";
@@ -73,10 +76,13 @@ const POSTED_INVOICE = new Set(["auto", "manual"]);
 
 export async function spendByAccount(db: Db, qbConnectionId: string, invoices: ListedInvoice[], now = new Date()): Promise<NonNullable<DashboardCharts["spend"]>> {
   const thisMonth = ymd(now).slice(0, 7);
+  // The latest month with spend is looked for in the last 13 months only: the chart never reads a company's whole history.
+  const since = ymd(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 12, 1)));
   const bank = await db.txns
     .find({
       qbConnectionId,
       removedAt: null,
+      date: { $gte: since },
       amountCents: { $lt: 0 },
       glAccountId: { $ne: null },
       matchedInvoiceId: null,
@@ -88,7 +94,7 @@ export async function spendByAccount(db: Db, qbConnectionId: string, invoices: L
   const lines: SpendLine[] = [
     ...invoices.filter((inv) => POSTED_INVOICE.has(inv.postedStatus ?? "")).flatMap(invoiceSpend),
     ...bank.map((b) => ({ month: b.date.slice(0, 7), currency: b.currency, accountId: b.glAccountId, amount: -b.amountCents / 100 })),
-  ].filter((l) => l.month <= thisMonth);
+  ].filter((l) => l.month <= thisMonth && l.month >= since.slice(0, 7));
   const month = lines.reduce<string | null>((latest, l) => (latest === null || l.month > latest ? l.month : latest), null);
   if (!month) return { month: null, currency: null, accounts: [], total: 0, otherCurrencyLines: 0 };
   const inMonth = lines.filter((l) => l.month === month);
@@ -109,11 +115,13 @@ export async function spendByAccount(db: Db, qbConnectionId: string, invoices: L
 }
 
 export async function filledInLines(db: Db, qbConnectionId: string): Promise<{ posted: number; unchanged: number }> {
-  const lines = await db.txns
-    .find({ qbConnectionId, removedAt: null, "suggestion.autoCoded": true, $or: [{ postingStatus: "posted" }, { status: "ready" }] })
-    .project<{ glAccountId: string | null; suggestion: { glAccountId?: string } | null }>({ _id: 0, glAccountId: 1, "suggestion.glAccountId": 1 })
-    .toArray();
-  return { posted: lines.length, unchanged: lines.filter((l) => l.glAccountId !== null && l.glAccountId === l.suggestion?.glAccountId).length };
+  const filter: Filter<TxnDoc> = { qbConnectionId, removedAt: null, "suggestion.autoCoded": true, $or: [{ postingStatus: "posted" }, { status: "ready" }] };
+  // Counted by the database, not loaded: kept = the line's account is still the one ScanTrix filled in.
+  const [posted, unchanged] = await Promise.all([
+    db.txns.countDocuments(filter),
+    db.txns.countDocuments({ ...filter, glAccountId: { $ne: null }, $expr: { $eq: ["$glAccountId", "$suggestion.glAccountId"] } }),
+  ]);
+  return { posted, unchanged };
 }
 
 /** Each chart this person may see; one that fails shows as missing data, never as an error for the page. */

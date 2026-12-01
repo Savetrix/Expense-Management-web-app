@@ -15,7 +15,8 @@ import { runChatTurn } from "./chatTurn";
  * The one chat conversation (Redux state.chat), for any view of it: the
  * header panel (ChatPanel) and the Dashboard box (DashboardChatBox) share it.
  */
-export function useChatConversation(companyName?: string) {
+/** onChanged: called after a turn the person confirmed (a change may have been made), so a screen can reload its numbers. */
+export function useChatConversation(companyName?: string, onChanged?: () => void) {
   const dispatch = useAppDispatch();
   const provider = useActiveProvider();
   const accessToken: string | undefined = useAppSelector((state) => state.auth.user?.data?.accessToken);
@@ -73,6 +74,7 @@ export function useChatConversation(companyName?: string) {
     stopRef.current = null;
     setStep(null);
     if (confirm) void confirmPending(confirm.description, confirm.ticket);
+    else if (opts.userConfirmed) onChanged?.();
   };
 
   // The model always ends a pending destructive action's explanation with

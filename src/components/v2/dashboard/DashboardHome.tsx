@@ -59,7 +59,7 @@ export function DashboardHome() {
 
       <div className={`${COLUMNS} lg:items-start`}>
         <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-[var(--space-lg)]">
-          <DashboardChatBox companyName={company} waitingWork={state.status === "ready" ? state.cards : null} />
+          <DashboardChatBox companyName={company} waitingWork={state.status === "ready" ? state.cards : null} onChanged={reload} />
 
           {/* "Copy for your AI agent" (30 Nov): use ScanTrix from Claude, ChatGPT, Cursor and more through its MCP server. */}
           <div className="flex flex-wrap items-center gap-x-[var(--space-sm)] gap-y-[var(--space-xs)] rounded-lg border border-border bg-surface px-[var(--space-md)] py-[var(--space-xs)] shadow-sm">

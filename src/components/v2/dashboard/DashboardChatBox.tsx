@@ -63,8 +63,8 @@ function UserMessage({ text }: { text: string }) {
  * (globals.css .st-composer) circles slowly while the box has focus and
  * quickly while ScanTrix works.
  */
-export function DashboardChatBox({ companyName, waitingWork = null }: { companyName?: string; waitingWork?: PendingCard[] | null }) {
-  const chat = useChatConversation(companyName);
+export function DashboardChatBox({ companyName, waitingWork = null, onChanged }: { companyName?: string; waitingWork?: PendingCard[] | null; onChanged?: () => void }) {
+  const chat = useChatConversation(companyName, onChanged);
   // A new order on each visit (this page renders only in the browser, after sign-in).
   const [order] = useState(() => shuffled(SUGGESTIONS));
   const prompts = [...pickSuggestions(order, waitingWork), WHAT_CAN_YOU_DO];

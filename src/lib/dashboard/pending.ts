@@ -93,13 +93,26 @@ export interface ListedInvoice {
 
 type InvoicePage = { invoices?: ListedInvoice[]; pagination?: { totalPages?: number } };
 
-/** Every invoice of the company. The backend ignores a status filter, so every page is read, as the Invoices screen does. */
+const MAX_INVOICE_PAGES = 50;
+const PAGES_AT_ONCE = 4;
+
+/**
+ * Every invoice of the company. The backend ignores a status filter, so every
+ * page is read, as the Invoices screen does: a few pages at a time (not 30 at
+ * once, which the backend refuses with 429), at most 50 pages, and an invoice
+ * on two pages counted once (invoiceApi.ts does the same).
+ */
 export async function listInvoices(accessToken: string, qbConnectionId: string): Promise<ListedInvoice[]> {
   const get = (page: number) => backendGet(`/invoices?page=${page}&limit=${INVOICE_PAGE}`, accessToken, qbConnectionId) as Promise<InvoicePage>;
   const first = await get(1);
-  const pages = Math.max(1, Number(first.pagination?.totalPages) || 1);
-  const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) => get(i + 2)));
-  return [first, ...rest].flatMap((p) => p.invoices ?? []);
+  const pages = Math.min(MAX_INVOICE_PAGES, Math.max(1, Number(first.pagination?.totalPages) || 1));
+  const all = [...(first.invoices ?? [])];
+  for (let page = 2; page <= pages; page += PAGES_AT_ONCE) {
+    const batch = await Promise.all(Array.from({ length: Math.min(PAGES_AT_ONCE, pages - page + 1) }, (_, i) => get(page + i)));
+    for (const p of batch) all.push(...(p.invoices ?? []));
+  }
+  const seen = new Set<string>();
+  return all.filter((inv) => !inv._id || (seen.has(inv._id) ? false : (seen.add(inv._id), true)));
 }
 
 /** Read once per request, shared by the invoice row and the spend chart. */

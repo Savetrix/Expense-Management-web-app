@@ -98,7 +98,10 @@ export interface GLAccountChatContext {
 
 export function toGLAccountChatContext(account: GLAccount): GLAccountChatContext {
   return {
-    id: account._id,
+    // The id QuickBooks/Xero gives the account: what invoices, vendors and
+    // bank lines store (InvoiceReviewContentV2, TransactionsTab). Not _id,
+    // ScanTrix's own database key, which the accounting software doesn't know.
+    id: account.qbAccountId || account._id,
     name: account.name,
     accountType: account.accountType,
     accountSubType: account.accountSubType,

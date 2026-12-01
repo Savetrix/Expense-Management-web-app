@@ -41,7 +41,8 @@ export function useDashboardSummary(): { state: SummaryState; reload: () => void
     if (!qbConnectionId) return;
     setReloading(true);
     void fetchSummary(qbConnectionId).then((result) => {
-      setLoaded(result);
+      // A Try again for a company the person has since left never replaces the new company's numbers.
+      setLoaded((prev) => (prev && prev.forId !== result.forId ? prev : result));
       setReloading(false);
     });
   };

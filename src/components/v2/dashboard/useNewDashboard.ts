@@ -13,9 +13,15 @@ function switchFor(qbConnectionId: string): Promise<boolean> {
   let answer = answers.get(qbConnectionId);
   if (!answer) {
     answer = authFetch("/api/dashboard/summary?part=switch", { headers: { "X-QB-Id": qbConnectionId } })
-      .then(async (res) => (res.ok ? ((await res.json()) as { enabled?: unknown }).enabled === true : false))
-      // Unknown = the screens people have today.
-      .catch(() => false);
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`switch ${res.status}`);
+        return ((await res.json()) as { enabled?: unknown }).enabled === true;
+      })
+      // Unknown = the screens people have today; asked again on the next screen, not kept for the whole visit.
+      .catch(() => {
+        answers.delete(qbConnectionId);
+        return false;
+      });
     answers.set(qbConnectionId, answer);
   }
   return answer;

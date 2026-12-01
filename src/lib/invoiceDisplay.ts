@@ -193,7 +193,9 @@ const RAW_REASON_SIGNS: RegExp[] = [
   /\bsk-[\w*.…-]+/i,
   /\bbearer\s/i,
   /\b(?:openai|anthropic|gemini)\b/i,
-  /\b(?:401|403|429|500|502|503|504)\b/,
+  // An HTTP status only next to error words, so "Total 500.00 doesn't match" or "#401" stay readable.
+  /(?:status(?: code)?|error|failed|http)\D{0,15}\b(?:401|403|429|500|502|503|504)\b/i,
+  /\b(?:401|403|429|500|502|503|504)\s+(?:unauthori[sz]ed|forbidden|too many|internal|bad gateway|service unavailable|gateway time-?out|incorrect)/i,
   /\b(?:ECONN\w+|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)\b/,
   /unauthori[sz]ed|forbidden|socket hang up|status code/i,
 ];
