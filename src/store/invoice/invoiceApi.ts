@@ -330,11 +330,16 @@ export const postInvoiceToQuickBooks = createAsyncThunk(
 
         console.log("========== POST TO QB ==========");
 
-        const response = await api.patch(`/invoices/${data.invoiceId}`, {
-          vendorId: data.vendorId,
-          postedStatus: "manual",
-          extractedData: data.extractedData,
-        });
+        // 90s: a bill with a large attachment can outlast the default 30s.
+        const response = await api.patch(
+          `/invoices/${data.invoiceId}`,
+          {
+            vendorId: data.vendorId,
+            postedStatus: "manual",
+            extractedData: data.extractedData,
+          },
+          { timeout: 90_000 },
+        );
 
         console.log("========== POST QB SUCCESS ==========");
 
@@ -342,6 +347,17 @@ export const postInvoiceToQuickBooks = createAsyncThunk(
       } catch (error: any) {
         console.log("========== POST QB ERROR ==========");
         console.log(error);
+        // No answer (timeout, dropped connection, gateway 504): the server may
+        // still be creating the bill, so say so instead of inviting a re-post.
+        const outcomeUnknown =
+          error?.response?.status === 504 ||
+          (!error?.response &&
+            (error?.isAxiosError === true || error?.code === "ECONNABORTED" || error?.code === "ERR_NETWORK"));
+        if (outcomeUnknown) {
+          return thunkAPI.rejectWithValue(
+            `Posting to ${providerName} is taking longer than usual and may still finish. Refresh the invoice before trying again.`,
+          );
+        }
         return thunkAPI.rejectWithValue(getErrorMessage(error));
       }
     } finally {
