@@ -73,6 +73,8 @@ const REJECTION_COPY: Record<string, string> = {
   forwarding_access_lost:
     "ScanTrix no longer has access to this company, so the invoice couldn't be filed. Press Reconnect, then forward the email again.",
   ingestion_failed: "The invoice couldn't be processed.",
+  upload_outcome_unknown:
+    "The upload took too long to confirm, so it wasn't retried (to avoid a duplicate). Check Invoices — if it isn't there, forward the email again.",
   attachment_download_failed: "We couldn't retrieve the attachment from the mail provider.",
   invalid_payload: "The email couldn't be read.",
   usage_limit_exceeded: "Your plan's invoice limit was reached.",

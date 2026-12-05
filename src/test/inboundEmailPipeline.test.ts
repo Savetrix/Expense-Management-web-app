@@ -14,7 +14,7 @@ import { beforeEach, describe, it } from "node:test";
 
 import { deriveAuthResults, parseAuthenticationResults, parseReceivedSpf } from "../lib/inboundEmail/authResults";
 import { parseEncryptionKey, type InboundEmailConfig } from "../lib/inboundEmail/config";
-import { extractInvoiceId, type IngestAuthority } from "../lib/inboundEmail/ingest";
+import { extractInvoiceId, ServiceAccountAuthority, uploadNeverSent, type IngestAuthority } from "../lib/inboundEmail/ingest";
 import { processInboundEvent } from "../lib/inboundEmail/pipeline";
 import { checkDownloadUrl, type ResendAttachmentMeta } from "../lib/inboundEmail/providers/resendClient";
 import { openSecret, sealSecret, secretsEqual } from "../lib/inboundEmail/secretBox";
@@ -605,6 +605,7 @@ interface FakeOptions {
   uploadResults?: Array<{
     ok: boolean;
     transient?: boolean;
+    unknown?: boolean;
     invoiceId?: string;
     detail?: string;
     message?: string;
@@ -651,6 +652,9 @@ function fakes(options: FakeOptions = {}) {
       uploadIndex += 1;
       if (!planned || planned.ok) {
         return { ok: true, invoiceId: planned?.invoiceId ?? `inv_${uploadIndex}` };
+      }
+      if (planned.unknown) {
+        return { ok: false, transient: false, unknown: true, detail: "upload-outcome-unknown", message: null };
       }
       return {
         ok: false,
@@ -1033,7 +1037,56 @@ describe("inbound pipeline", () => {
     assert.equal(result.kind, "rejected");
     const record = await readMessage("msg_1");
     assert.equal(record?.attachments[0].status, "failed");
+    assert.equal(record?.attachments[0].rejectionCode, "upload_outcome_unknown");
     assert.match(record?.attachments[0].detail ?? "", /duplicate bill/);
+    if (result.kind === "rejected") assert.equal(result.code, "upload_outcome_unknown");
+  });
+
+  it("an upload whose outcome is unknown (timeout, 504) is failed, never re-posted", async () => {
+    const { authority, provider } = fakes({ uploadResults: [{ ok: false, unknown: true }] });
+    const result = await processInboundEvent(event(), { config: config(), authority, provider });
+
+    assert.equal(result.kind, "rejected");
+    if (result.kind === "rejected") assert.equal(result.code, "upload_outcome_unknown");
+    const record = await readMessage("msg_1");
+    assert.equal(record?.attachments[0].status, "failed");
+    assert.equal(record?.attachments[0].rejectionCode, "upload_outcome_unknown");
+
+    const { authority: again, provider: p2, uploads } = fakes();
+    await processInboundEvent(event(), { config: config(), authority: again, provider: p2 });
+    assert.equal(uploads.length, 0);
+  });
+
+  it("[unknown, transient]: the retry uploads only the transient file; the unknown one stays failed", async () => {
+    const metas: ResendAttachmentMeta[] = ["att_1", "att_2"].map((id) => ({
+      id,
+      filename: `${id}.pdf`,
+      contentType: "application/pdf",
+      contentDisposition: "attachment",
+      contentId: null,
+      sizeBytes: PDF.length,
+      downloadUrl: `https://inbound-cdn.resend.com/em_1/attachments/${id}?sig=a`,
+      expiresAt: null,
+    }));
+    // Different bytes, so the two aren't the same file.
+    const bytes = { att_1: PDF, att_2: Buffer.concat([PDF, Buffer.from("2")]) };
+    const { authority: failing, provider } = fakes({
+      metas,
+      bytes,
+      uploadResults: [{ ok: false, unknown: true }, { ok: false, transient: true }],
+    });
+    const first = await processInboundEvent(event(), { config: config(), authority: failing, provider });
+    assert.equal(first.kind, "retry");
+
+    const { authority: working, provider: p2, uploads } = fakes({ metas, bytes });
+    const second = await processInboundEvent(event(), { config: config(), authority: working, provider: p2 });
+    assert.deepEqual(uploads.map((u) => u.filename), ["att_2.pdf"]);
+    assert.equal(second.kind, "done");
+    if (second.kind === "done") assert.equal(second.status, "partially_completed");
+    const record = await readMessage("msg_1");
+    const att1 = record?.attachments.find((a) => a.providerAttachmentId === "att_1");
+    assert.equal(att1?.status, "failed");
+    assert.equal(att1?.rejectionCode, "upload_outcome_unknown");
   });
 
   it("does not re-upload a file that already completed on an earlier attempt", async () => {
@@ -1301,5 +1354,80 @@ describe("inbound pipeline", () => {
     const again = await processInboundEvent(event(), { config: config(), authority: a2, provider: p2 });
     assert.equal(again.kind, "duplicate");
     assert.equal(u2.length, 0);
+  });
+});
+
+// ==============================
+// UPLOAD OUTCOME: SENT, NEVER SENT, OR UNKNOWN (M-30)
+// ==============================
+
+describe("uploadNeverSent", () => {
+  const timeout = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+  const cases: Array<[string, unknown, boolean]> = [
+    ["ECONNREFUSED (on cause)", Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } }), true],
+    ["ENOTFOUND (direct)", Object.assign(new Error("x"), { code: "ENOTFOUND" }), true],
+    ["TimeoutError", timeout, false],
+    ["ECONNRESET", Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } }), false],
+    ["null", null, false],
+  ];
+  for (const [label, err, expected] of cases) {
+    it(`${label} → ${expected}`, () => assert.equal(uploadNeverSent(err), expected));
+  }
+});
+
+describe("ServiceAccountAuthority.uploadInvoice against a stubbed fetch", () => {
+  const realFetch = globalThis.fetch;
+  const file = { bytes: PDF, filename: "invoice.pdf", mimeType: "application/pdf" };
+  const authority = new ServiceAccountAuthority({ email: "svc@example.com", password: "pw" });
+  const respond = (impl: () => Promise<Response>) => {
+    globalThis.fetch = impl as typeof globalThis.fetch;
+  };
+
+  it("504 → unknown, not retryable", async () => {
+    try {
+      respond(async () => new Response("{}", { status: 504 }));
+      const out = await authority.uploadInvoice(file, "tok", "qb_acme");
+      assert.equal(out.ok, false);
+      if (!out.ok) {
+        assert.equal(out.unknown, true);
+        assert.equal(out.transient, false);
+        assert.equal(out.detail, "upload-outcome-unknown");
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("503 → transient", async () => {
+    try {
+      respond(async () => new Response("{}", { status: 503 }));
+      const out = await authority.uploadInvoice(file, "tok", "qb_acme");
+      assert.equal(out.ok, false);
+      if (!out.ok) {
+        assert.equal(out.transient, true);
+        assert.equal(out.unknown, undefined);
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("a timeout → unknown; a refused connection → transient upload-unreachable", async () => {
+    try {
+      respond(async () => {
+        throw Object.assign(new Error("aborted"), { name: "TimeoutError" });
+      });
+      const timedOut = await authority.uploadInvoice(file, "tok", "qb_acme");
+      assert.equal(!timedOut.ok && timedOut.unknown, true);
+
+      respond(async () => {
+        throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+      });
+      const refused = await authority.uploadInvoice(file, "tok", "qb_acme");
+      assert.equal(!refused.ok && refused.transient, true);
+      if (!refused.ok) assert.equal(refused.detail, "upload-unreachable");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });

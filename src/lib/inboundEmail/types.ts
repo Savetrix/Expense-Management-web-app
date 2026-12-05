@@ -73,6 +73,12 @@ export type RejectionCode =
   /** The invoice backend refused the upload for a reason that will not change. */
   | "ingestion_failed"
   /**
+   * The upload timed out (or got a 504) after it may have reached the backend,
+   * so the invoice may or may not exist. Never retried: a redelivery would post
+   * it a second time. The accountant is told to check Invoices instead.
+   */
+  | "upload_outcome_unknown"
+  /**
    * The upload was refused with 403: the ScanTrix service account is no longer a
    * member of this company, so it cannot file anything there.
    *

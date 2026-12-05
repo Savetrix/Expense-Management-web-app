@@ -14,11 +14,9 @@ export function usePreferencesSettings() {
   const dispatch = useAppDispatch();
   const accessToken = useAppSelector((state) => state.auth.user?.data?.accessToken);
   const autoPostEnabled = useAppSelector((state) => state.quickBooks.autoPostEnabled);
-  const lineItemWiseEnabled = useAppSelector((state) => state.quickBooks.lineItemWiseEnabled);
   const attachInvoiceCopyEnabled = useAppSelector((state) => state.quickBooks.attachInvoiceCopyEnabled);
 
   const [savingAutoPost, setSavingAutoPost] = useState(false);
-  const [savingLineItem, setSavingLineItem] = useState(false);
   const [savingAttachInvoiceCopy, setSavingAttachInvoiceCopy] = useState(false);
 
   const { activeConnections, activeConnectionId, checkingStatus } =
@@ -35,24 +33,24 @@ export function usePreferencesSettings() {
   const canManage = currentRole === "owner" || currentRole === "admin";
 
   const handleToggle = async (
-    field: "autoPostEnabled" | "lineItemWiseEnabled" | "attachInvoiceCopyEnabled",
+    field: "autoPostEnabled" | "attachInvoiceCopyEnabled",
     value: boolean,
     setSaving: (v: boolean) => void,
     successLabel: string,
   ) => {
-    if (!accessToken) return;
+    // The values aren't loaded yet; a stale default must not overwrite one
+    // set on mobile (the rows also show a spinner until then).
+    if (!accessToken || checkingStatus) return;
     setSaving(true);
     try {
-      // The backend validates this PATCH as a full settings object, not a
-      // partial one — sending only the changed field rejects with
-      // "autoPostEnabled must be a boolean" (or whichever field was left
-      // out) because that field arrives as undefined. Always send all
-      // three current values, with just the toggled one overridden.
+      // The API takes a partial body now, but older API builds validated the
+      // whole object and refused a missing field ("autoPostEnabled must be a
+      // boolean"). Keep sending both current values, with just the toggled
+      // one overridden.
       const result = await dispatch(
         updateQuickBooksSettings({
           accessToken,
           autoPostEnabled: field === "autoPostEnabled" ? value : autoPostEnabled,
-          lineItemWiseEnabled: field === "lineItemWiseEnabled" ? value : lineItemWiseEnabled,
           attachInvoiceCopyEnabled: field === "attachInvoiceCopyEnabled" ? value : attachInvoiceCopyEnabled,
         }),
       );
@@ -65,7 +63,6 @@ export function usePreferencesSettings() {
       setSaving(false);
     }
   };
-  
 
   return {
     activeConnections,
@@ -74,12 +71,9 @@ export function usePreferencesSettings() {
     currentRole,
     canManage,
     autoPostEnabled,
-    lineItemWiseEnabled,
     attachInvoiceCopyEnabled,
     savingAutoPost,
-    savingLineItem,
     savingAttachInvoiceCopy,
-    toggleLineItemWise: (value: boolean) => handleToggle("lineItemWiseEnabled", value, setSavingLineItem, "Line item wise entry"),
     toggleAutoPost: (value: boolean) => handleToggle("autoPostEnabled", value, setSavingAutoPost, "Auto-Post"),
     toggleAttachInvoiceCopy: (value: boolean) =>
       handleToggle("attachInvoiceCopyEnabled", value, setSavingAttachInvoiceCopy, "Attach invoice copy"),
