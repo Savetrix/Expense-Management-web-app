@@ -189,8 +189,8 @@ export interface PostingRecord {
   postedAt: Date | null;
   postedBy: string;
   /**
-   * Set when Scantrix didn't make this entry: someone entered the line straight
-   * into QuickBooks/Xero and Scantrix found it there (foundInLedger.ts).
+   * Set when ScanTrix didn't make this entry: someone entered the line straight
+   * into QuickBooks/Xero and ScanTrix found it there (foundInLedger.ts).
    */
   found?: (FoundEntry & { auto: boolean }) | null;
 }

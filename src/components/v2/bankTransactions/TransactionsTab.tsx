@@ -48,7 +48,7 @@ interface TransactionsTabProps {
   onPost: (items: { txn: BankTransaction; patch: Partial<BankTransaction> }[]) => void;
   /** Accepts suggested matches; the parent also sends them when it can. */
   onAcceptMatches: (picked: StrongSuggestion[]) => void;
-  /** "Not this" on a line Scantrix found already entered in QuickBooks/Xero. */
+  /** "Not this" on a line ScanTrix found already entered in QuickBooks/Xero. */
   onUnlinkFound?: (id: string) => void;
   lookups: Lookups;
   /** First load from the server still running. */
@@ -378,7 +378,7 @@ export function TransactionsTab({
           // In the books: locked here; a change is made in QuickBooks/Xero itself.
           const label = `In ${providerName}`;
           if (t.posting?.found) {
-            // Entered straight into QuickBooks/Xero; Scantrix only linked it, so it can be put back.
+            // Entered straight into QuickBooks/Xero; ScanTrix only linked it, so it can be put back.
             return (
               <span className="inline-flex items-center gap-[var(--space-xs)]">
                 {t.posting.url ? (

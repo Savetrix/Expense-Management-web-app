@@ -238,7 +238,7 @@ export function BankTransactionsContentV2() {
   };
   const unlinkFound = async (id: string) => {
     const result = await dispatch(unlinkFoundEntry(id));
-    if (unlinkFoundEntry.fulfilled.match(result)) showToast(`Back in To review. Scantrix won't link that ${provider.name} entry to this line again.`, "info");
+    if (unlinkFoundEntry.fulfilled.match(result)) showToast(`Back in To review. ScanTrix won't link that ${provider.name} entry to this line again.`, "info");
     else showToast(result.payload?.message ?? "Couldn't put that line back.", "error");
   };
   const [openFocus, setOpenFocus] = useState<"match" | "transfer" | undefined>(undefined);
