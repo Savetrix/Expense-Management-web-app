@@ -538,16 +538,6 @@ export const registerSavetrixTools = (server, client, host = {}) => {
         description: "Show the current subscription plan and billing cycle.",
         inputSchema: S.confirmSchema.omit({ confirm: true }),
     }, run((c) => subscriptionClient.getMySubscription(c)));
-    server.registerTool("savetrix_subscription_choose", {
-        ...meta("Change subscription plan", { ...DESTRUCTIVE, openWorld: true }),
-        description: "Change the subscription plan (standard/enterprise) and billing cycle (monthly/yearly). Destructive: requires confirm=true.",
-        inputSchema: S.choosePlanSchema,
-    }, run((c, a) => {
-        const gate = requireConfirm(a, "change subscription plan");
-        if (!gate.ok)
-            throw new Error(gate.message);
-        return subscriptionClient.choosePlan(c, a);
-    }));
 };
 export const buildServer = (config) => {
     const server = new McpServer({

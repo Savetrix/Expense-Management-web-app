@@ -92,10 +92,11 @@ test("buildServer registers the full savetrix tool set", async () => {
         "savetrix_team_remove",
         "savetrix_subscription_plans",
         "savetrix_subscription_my",
-        "savetrix_subscription_choose",
     ]) {
         assert.ok(names.includes(required), `missing tool ${required}`);
     }
+    // Retired: the API answers 410 — plans are bought on the web.
+    assert.ok(!names.includes("savetrix_subscription_choose"));
 });
 // Annotations are what a client uses to decide what it may auto-approve and
 // what a human has to confirm. This server's requireConfirm gate only reads an
@@ -104,7 +105,7 @@ test("buildServer registers the full savetrix tool set", async () => {
 // dangerous writes stop standing out.
 test("every registered tool declares annotations with a readOnlyHint", async () => {
     const tools = await listTools();
-    assert.ok(tools.length >= 33, `expected the full tool set, got ${tools.length}`);
+    assert.ok(tools.length >= 32, `expected the full tool set, got ${tools.length}`);
     for (const tool of tools) {
         const a = tool.annotations;
         assert.ok(a, `${tool.name} has no annotations`);
@@ -131,7 +132,6 @@ test("tools that overwrite, remove, post or re-bill are annotated destructive", 
         "savetrix_qb_disconnect",
         "savetrix_team_invite",
         "savetrix_team_remove",
-        "savetrix_subscription_choose",
         "savetrix_account_update_profile",
     ]) {
         const a = byName.get(name)?.annotations;
