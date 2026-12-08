@@ -28,6 +28,8 @@ import type { CSSProperties } from "react";
 import { PointerEvent as ReactPointerEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { BrandIcon } from "@/components/icons/BrandIcon";
+import { useInvoiceSuggestions } from "@/components/v2/invoices/useInvoiceSuggestions";
+import { ConfidenceLabel } from "@/components/v2/suggestions/ConfidenceLabel";
 import { Badge } from "@/components/ui/Badge";
 import { Spinner } from "@/components/ui/Spinner";
 import { InlineEditField, SelectDropdown, CreatableCombobox } from "@/components/v2/ui";
@@ -35,6 +37,7 @@ import type { InlineEditFieldHandle } from "@/components/v2/ui";
 import { AddGlAccountModalV2 } from "@/components/v2/glTaxCode/AddGlAccountModalV2";
 import { AddVendorModalV2 } from "@/components/v2/vendors/AddVendorModalV2";
 import { VendorResolutionDialogV2 } from "@/components/v2/invoices/VendorResolutionDialogV2";
+import { PrepaymentFields, prepaymentError } from "@/components/v2/invoices/PrepaymentFields";
 import { InvoiceHeroCard } from "@/components/v2/invoices/InvoiceHeroCard";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import {
@@ -659,6 +662,8 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   // so a refresh of the SAME invoice only resets an untouched form.
   const resetForInvoiceIdRef = useRef<string | null>(null);
   const userEditedRef = useRef(false);
+  // Service period + whether it posts as a prepayment (on: null = undecided).
+  const [prepayment, setPrepayment] = useState<{ start: string; end: string; on: boolean | null }>({ start: "", end: "", on: null });
 
   // Full reset only when the underlying invoice itself changes — see
   // InvoiceReviewContent.tsx (v1) for why this deliberately does NOT re-run
@@ -688,6 +693,11 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     );
     setExtraCharges(withGlDefaults(invoiceObject?.extractedData?.extraCharges || [], normalized.glAccountId));
     setDiscounts(withGlDefaults(invoiceObject?.extractedData?.discounts || [], normalized.glAccountId));
+    setPrepayment({
+      start: toDateInputValue(invoiceObject?.extractedData?.servicePeriodStart ?? ""),
+      end: toDateInputValue(invoiceObject?.extractedData?.servicePeriodEnd ?? ""),
+      on: invoiceObject?.extractedData?.isPrepayment ?? null,
+    });
     hadLineItemsRef.current = (invoiceObject?.extractedData?.lineItems?.length ?? 0) > 0;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [invoiceObject]);
@@ -729,6 +739,16 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const editDiscounts: typeof setDiscounts = (value) => {
     userEditedRef.current = true;
     setDiscounts(value);
+  };
+  const editPrepayment = (patch: Partial<{ start: string; end: string; on: boolean }>) => {
+    userEditedRef.current = true;
+    setPrepayment((prev) => ({ ...prev, ...patch }));
+    setFieldErrors((prev) => {
+      if (!prev.servicePeriod) return prev;
+      const updated = { ...prev };
+      delete updated.servicePeriod;
+      return updated;
+    });
   };
 
   const updateField = (key: keyof NormalizedInvoiceData, value: string) => {
@@ -1004,6 +1024,20 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     [glAccounts, invoice.glAccountId],
   );
 
+  // Smart Suggestions: the top 3 GL accounts for this vendor (or, for a new
+  // vendor, from similar past items, then the AI's picks when those are weak).
+  const suggestions = useInvoiceSuggestions({
+    invoiceId,
+    vendorId: selectedVendor?._id || invoiceObject?.vendor?.vendorDbId || "",
+    vendorName: invoice.vendor || "",
+    lines: lineItems.map((l) => l.description ?? ""),
+    amount: scannedTotal || null,
+    currency: invoiceObject?.extractedData?.currency ?? null,
+    glAccounts,
+  });
+  // A new vendor's one-click creation brings the suggested GL and tax as its defaults.
+  const vendorSuggestion = suggestions.picks.find((p) => p.pick.step === "similar")?.pick;
+
   const resolvedTaxCodeName = useMemo(() => {
     const match = taxCodes.find((code) => getTaxCodeId(code) === invoice.taxCodeId);
     return match ? getTaxCodeLabel(match) : "";
@@ -1093,6 +1127,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     if (account) applyGlAccount(account);
   };
 
+
   const validateQuickBooksFields = (): Record<string, string> => {
     const errors: Record<string, string> = {};
     if (!cleanValue(invoice.vendor)) errors.vendor = "Vendor name is required";
@@ -1108,6 +1143,9 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     // A claim receipt can be saved uncoded — whoever approves the claim picks
     // the GL account (approving refuses until every receipt has one).
     if (!cleanValue(invoice.glAccountId) && !everyRowHasGl && !isClaimReceipt) errors.glAccountId = "GL account is required";
+    // A prepayment's whole release schedule hangs on its service period.
+    const periodError = isClaimReceipt ? "" : prepaymentError(prepayment.on === true, prepayment.start, prepayment.end);
+    if (periodError) errors.servicePeriod = periodError;
     return errors;
   };
 
@@ -1140,6 +1178,10 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     bankingDetails: cleanValue(invoice.vendorBankDetails) || null,
     glAccountId: cleanValue(invoice.glAccountId) || null,
     taxCodeId: cleanValue(invoice.taxCodeId) || null,
+    servicePeriodStart: prepayment.start || null,
+    servicePeriodEnd: prepayment.end || null,
+    // Claim receipts are billed to the employee on the claim, never prepaid.
+    isPrepayment: isClaimReceipt ? null : prepayment.on,
   });
 
   const handleReject = async () => {
@@ -1634,6 +1676,18 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                           }}
                           className="max-w-[18rem]"
                         />
+                        {!linkedVendorExists && invoice.vendor?.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddVendorName(invoice.vendor.trim());
+                              setAddVendorOpen(true);
+                            }}
+                            className="mt-[var(--space-xs)] block text-right text-caption font-semibold text-accent hover:underline"
+                          >
+                            + Create “{invoice.vendor.trim()}”
+                          </button>
+                        )}
                       </div>
                       {vendorIsStale && (
                         <p className="mt-[var(--space-xs)] text-right text-caption font-medium text-status-warning-text">
@@ -1737,7 +1791,14 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                       : resolvedGlAccountName ||
                         (!glAccountsError && glAccounts.length === 0 ? "No GL accounts configured" : "Select GL Account")
                   }
-                  onSelect={handleGlAccountSelect}
+                  onSelect={(id) => {
+                    if (!id) return;
+                    handleGlAccountSelect(id);
+                    // Only the vendor's own default brings a tax code (its saved one); learned picks carry none (18 Nov).
+                    const tax = suggestions.picks.find((p) => p.pick.glAccountId === id)?.pick.taxCodeId;
+                    if (tax && !invoice.taxCodeId) handleTaxCodeSelect(tax);
+                  }}
+                  picks={suggestions.picks.map((p) => ({ id: p.pick.glAccountId, reason: p.reason, badge: <ConfidenceLabel level={p.pick.confidence} ai={p.pick.step === "ai"} /> }))}
                   onAddNew={(name) => {
                     setAddGlName(name);
                     setAddGlOpen(true);
@@ -1748,6 +1809,11 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
               {fieldErrors.glAccountId && (
                 <p className="mt-[var(--space-xs)] text-right text-caption font-semibold text-status-danger-text">
                   {fieldErrors.glAccountId}
+                </p>
+              )}
+              {glAccountsMixedAcrossLines && (
+                <p className="mt-[var(--space-xs)] text-right text-caption font-medium text-status-warning-text">
+                  Multiple GL codes selected across line items, extra charges and discounts — picking one here replaces all of them.
                 </p>
               )}
               {glAccountsErrorDisplay && (
@@ -1829,6 +1895,29 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
               {!lastModifiedByName && !realmId && "—"}
             </div>
           </SectionCard>
+
+          {/* Prepayment — service period and the prepaid-account switch */}
+          {!isClaimReceipt && (
+            <div id="field-servicePeriod">
+              <SectionCard
+                title="Service Period & Prepayment"
+                defaultOpen={prepayment.on === true || !!prepayment.start || !!invoiceObject?.prepaymentDetected}
+                // defaultOpen is read before the invoice has loaded — this opens
+                // it once it turns out to be (or is switched to) a prepayment.
+                forceOpen={!!fieldErrors.servicePeriod || prepayment.on === true}
+                badge={prepayment.on === true ? <Badge variant="warning">Prepayment</Badge> : undefined}
+              >
+                <PrepaymentFields
+                  start={prepayment.start}
+                  end={prepayment.end}
+                  on={prepayment.on}
+                  detected={!!invoiceObject?.prepaymentDetected}
+                  expenseAccountName={resolvedGlAccountName}
+                  onChange={editPrepayment}
+                />
+              </SectionCard>
+            </div>
+          )}
 
           {/* Financial Summary */}
           <SectionCard
@@ -2515,6 +2604,8 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
         open={addVendorOpen}
         onClose={() => setAddVendorOpen(false)}
         initialName={addVendorName}
+        initialGlAccountId={vendorSuggestion?.glAccountId ?? ""}
+        initialTaxCodeId={vendorSuggestion?.taxCodeId ?? ""}
         onCreated={(vendor) => {
           updateField("vendor", vendor.displayName);
           dispatch(setSelectedVendor({ forInvoiceId: invoiceId, ...vendor }));
