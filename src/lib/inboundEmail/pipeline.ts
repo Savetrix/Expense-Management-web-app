@@ -404,8 +404,12 @@ export async function processInboundEvent(
       (entry) => entry.providerAttachmentId === attachment.providerAttachmentId,
     );
 
-    // Already finished on an earlier attempt — never redo it.
-    if (previous && (previous.status === "completed" || previous.status === "rejected")) {
+    // Already finished on an earlier attempt, or its outcome is unknown
+    // (failed) — never redo it.
+    if (
+      previous &&
+      (previous.status === "completed" || previous.status === "rejected" || previous.status === "failed")
+    ) {
       results.push(previous);
       continue;
     }
@@ -421,6 +425,7 @@ export async function processInboundEvent(
       results.push({
         ...previous,
         status: "failed",
+        rejectionCode: "upload_outcome_unknown",
         detail: "upload outcome unknown; not retried to avoid a duplicate bill",
       });
       continue;
@@ -543,6 +548,15 @@ export async function processInboundEvent(
 
     if (upload.ok) {
       results.push({ ...ingesting, status: "completed", invoiceId: upload.invoiceId });
+    } else if (upload.unknown) {
+      // A timeout or 504: the invoice may exist. Same policy as the ambiguous
+      // "ingesting" case above — never re-post, tell the user.
+      results.push({
+        ...ingesting,
+        status: "failed",
+        rejectionCode: "upload_outcome_unknown",
+        detail: "upload outcome unknown; not retried to avoid a duplicate bill",
+      });
     } else if (upload.transient) {
       // Reset to pending so the retry re-uploads: a transient failure means the
       // request did not land, which is materially different from "unknown".

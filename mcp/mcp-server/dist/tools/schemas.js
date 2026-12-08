@@ -178,8 +178,3 @@ export const removeMemberSchema = z.object({
     confirm: z.boolean(),
     qbConnectionId: qbConnectionIdOverride,
 });
-export const choosePlanSchema = z.object({
-    plan: z.enum(["standard", "enterprise"]),
-    billingInterval: z.enum(["monthly", "yearly"]),
-    confirm: z.boolean(),
-});

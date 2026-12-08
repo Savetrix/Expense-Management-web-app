@@ -429,3 +429,51 @@ describe("postInvoiceToQuickBooks — concurrent in-flight lock", () => {
     assert.doesNotMatch(String((retry as { payload?: unknown }).payload ?? ""), /already being posted/i);
   });
 });
+
+describe("postInvoiceToQuickBooks — slow posts (H-02)", () => {
+  const postPayload = {
+    invoiceId: "inv-7",
+    vendorId: "v-1",
+    extractedData: { vendorName: "Acme Corp", currency: "USD", invoiceNumber: "INV-7", amountBeforeTax: 100, taxAmount: 0, totalAmount: 100, lineItems: [] },
+  };
+  const dispatchWith = async (patch: (...args: unknown[]) => Promise<unknown>) => {
+    api.get = (async () => ({ data: { data: { invoice: makeInvoice({ _id: "inv-7" }) } } })) as unknown as typeof api.get;
+    api.patch = patch as unknown as typeof api.patch;
+    const store = makeStore();
+    return (await store.dispatch(postInvoiceToQuickBooks(postPayload) as unknown as UnknownAction)) as { payload?: unknown };
+  };
+
+  it("gives the post PATCH a 90s timeout", async () => {
+    const calls: unknown[][] = [];
+    await dispatchWith(async (...args) => {
+      calls.push(args);
+      return { data: { data: {} } };
+    });
+    assert.equal(calls.length, 1);
+    assert.equal((calls[0][2] as { timeout?: number })?.timeout, 90_000);
+  });
+
+  for (const [label, error] of [
+    ["a timeout (ECONNABORTED)", { isAxiosError: true, code: "ECONNABORTED", message: "timeout of 90000ms exceeded" }],
+    ["a dropped connection (ERR_NETWORK)", { isAxiosError: true, code: "ERR_NETWORK", message: "Network Error" }],
+    ["a gateway timeout (504)", { isAxiosError: true, response: { status: 504, data: {} }, message: "Request failed" }],
+  ] as const) {
+    it(`${label} says the post may still finish`, async () => {
+      const result = await dispatchWith(async () => {
+        throw error;
+      });
+      assert.match(String(result.payload ?? ""), /may still finish/);
+    });
+  }
+
+  it("a 409 shows the server's message", async () => {
+    const result = await dispatchWith(async () => {
+      throw {
+        isAxiosError: true,
+        message: "Request failed with status code 409",
+        response: { status: 409, data: { message: "This invoice is being posted right now — wait a moment, then refresh." } },
+      };
+    });
+    assert.match(String(result.payload ?? ""), /being posted right now/);
+  });
+});

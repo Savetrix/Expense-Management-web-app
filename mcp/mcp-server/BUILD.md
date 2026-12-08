@@ -136,7 +136,7 @@ clear message if `confirm !== true`.
 | Tax codes | `taxcode_list`, `taxcode_sync` |
 | QuickBooks | `qb_status`, `qb_connections`, `qb_set_active`, `qb_connect`, `qb_disconnect`* |
 | Team | `team_list`, `team_invite`, `team_remove`* |
-| Subscription | `subscription_plans`, `subscription_my`, `subscription_choose`* |
+| Subscription | `subscription_plans`, `subscription_my` |
 
 `*` = destructive, requires `confirm: true`.
 

@@ -59,7 +59,31 @@ export type UploadOutcome =
        * panel did not, for the same invoice.
        */
       message: string | null;
+      /**
+       * The request may have reached the backend and created the invoice (a
+       * timeout, a dropped connection, a 504). Never retried: a redelivery
+       * would post it a second time.
+       */
+      unknown?: boolean;
     };
+
+/** Errors that mean the request never left this machine, so a retry can't duplicate. */
+const NEVER_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"]);
+
+export function uploadNeverSent(err: unknown): boolean {
+  const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = e?.cause?.code ?? e?.code;
+  return typeof code === "string" && NEVER_SENT_CODES.has(code);
+}
+
+const UNREACHABLE: UploadOutcome = { ok: false, transient: true, detail: "upload-unreachable", message: null };
+const OUTCOME_UNKNOWN: UploadOutcome = {
+  ok: false,
+  transient: false,
+  unknown: true,
+  detail: "upload-outcome-unknown",
+  message: null,
+};
 
 export interface IngestFile {
   bytes: Buffer;
@@ -184,7 +208,7 @@ export class ServiceAccountAuthority implements IngestAuthority {
     accessToken: string,
     qbConnectionId: string,
   ): Promise<UploadOutcome> {
-    const send = async (token: string): Promise<Response | null> => {
+    const send = async (token: string): Promise<{ response: Response } | { error: unknown }> => {
       const form = new FormData();
       // Field name "files" is what multer's upload.array("files", 10) collects.
       form.append(
@@ -193,7 +217,7 @@ export class ServiceAccountAuthority implements IngestAuthority {
         file.filename,
       );
       try {
-        return await fetch(`${SAVETRIX_API_BASE_URL}/invoices`, {
+        const response = await fetch(`${SAVETRIX_API_BASE_URL}/invoices`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${token}`,
@@ -204,13 +228,17 @@ export class ServiceAccountAuthority implements IngestAuthority {
           signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
           cache: "no-store",
         });
-      } catch {
-        return null;
+        return { response };
+      } catch (error) {
+        return { error };
       }
     };
+    // A request that may have landed (timeout, reset) is unknown, never retried.
+    const failed = (error: unknown) => (uploadNeverSent(error) ? UNREACHABLE : OUTCOME_UNKNOWN);
 
-    let response = await send(accessToken);
-    if (!response) return { ok: false, transient: true, detail: "upload-unreachable", message: null };
+    let sent = await send(accessToken);
+    if ("error" in sent) return failed(sent.error);
+    let response = sent.response;
 
     // A 401 means the cached token was refused. Sign in once more and retry —
     // this is the whole self-healing story, and it is safe because a refused
@@ -225,14 +253,19 @@ export class ServiceAccountAuthority implements IngestAuthority {
           message: null,
         };
       }
-      response = await send(refreshed.accessToken);
-      if (!response) return { ok: false, transient: true, detail: "upload-unreachable", message: null };
+      sent = await send(refreshed.accessToken);
+      if ("error" in sent) return failed(sent.error);
+      response = sent.response;
     }
 
     if (response.ok) {
       const payload = await response.json().catch(() => null);
       return { ok: true, invoiceId: extractInvoiceId(payload) };
     }
+
+    // A gateway timeout: the backend may still have created the invoice.
+    // 502 and 503 mean it never got the request, so they stay retryable.
+    if (response.status === 504) return OUTCOME_UNKNOWN;
 
     // 403 here almost always means the service account is not a member of this
     // company — surfaced rather than retried, because no amount of waiting adds

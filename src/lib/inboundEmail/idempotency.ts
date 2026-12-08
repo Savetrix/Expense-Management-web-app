@@ -60,6 +60,8 @@ const PERMANENT_CODES: ReadonlySet<RejectionCode> = new Set<RejectionCode>([
   // Retrying for 32 hours cannot re-add the service account to a company; only
   // a human pressing Reconnect can.
   "forwarding_access_lost",
+  // The invoice may already exist; a retry could post it twice.
+  "upload_outcome_unknown",
   // A refused host or a redirect will be refused identically next time.
   "attachment_download_failed",
   // Retrying cannot unwrap a nested message; the sender has to resend.

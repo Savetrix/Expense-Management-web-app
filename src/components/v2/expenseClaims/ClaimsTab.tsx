@@ -37,6 +37,7 @@ import {
   money,
   monthLabel,
   receiptEditHref,
+  selfPaymentBlocked,
   shortDate,
   type CompanyRole,
 } from "./shared";
@@ -365,6 +366,7 @@ export function ClaimsTab({ claims, loading, error, onRetry, role, selfId, allow
               providerName={provider.name}
               approver={approver}
               selfApprovalBlocked={selfApprovalBlocked(openClaim)}
+              payBlocked={selfPaymentBlocked(openClaim.claimant.userId, selfId, role, allowSelfApproval)}
               canAct={canAct(openClaim)}
               uncodedCount={uncoded(openClaim).length}
               canDelete={canDeleteClaim(openClaim)}
@@ -572,6 +574,11 @@ export function ClaimsTab({ claims, loading, error, onRetry, role, selfId, allow
                 Settings.
               </p>
             )}
+            {approver && openClaim.status === "awaiting_reimbursement" && selfPaymentBlocked(openClaim.claimant.userId, selfId, role, allowSelfApproval) && (
+              <p className="text-caption text-content-secondary">
+                This claim is yours, so someone else on the team records its payment. An owner or admin can allow self-approval in Settings.
+              </p>
+            )}
             {openClaim.status === "paid" && openClaim.publishedAt && (
               <p className="text-caption text-content-secondary">This claim was reimbursed on {shortDate(openClaim.paidAt)} and is read-only.</p>
             )}
@@ -597,6 +604,8 @@ interface ClaimFooterProps {
   providerName: string;
   approver: boolean;
   selfApprovalBlocked: boolean;
+  /** The claim is this user's own reimbursement: someone else records its payment. */
+  payBlocked: boolean;
   /** The claim was sent to this user, or they're an owner/admin. */
   canAct: boolean;
   uncodedCount: number;
@@ -620,6 +629,7 @@ function ClaimFooter({
   providerName,
   approver,
   selfApprovalBlocked,
+  payBlocked,
   canAct,
   uncodedCount,
   canDelete,
@@ -680,10 +690,10 @@ function ClaimFooter({
   if (claim.status === "awaiting_reimbursement" && approver) {
     return (
       <div className={row}>
-        <Button variant="outline" size="sm" onClick={onPay} disabled={disabled}>
+        <Button variant="outline" size="sm" onClick={onPay} disabled={disabled || payBlocked}>
           Pay employee
         </Button>
-        <Button size="sm" onClick={onMarkPaid} loading={busyAction === "markPaid"} disabled={disabled}>
+        <Button size="sm" onClick={onMarkPaid} loading={busyAction === "markPaid"} disabled={disabled || payBlocked}>
           Mark as paid
         </Button>
       </div>
