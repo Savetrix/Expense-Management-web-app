@@ -815,12 +815,17 @@ function extractErrorMessage(error: unknown): string {
 // Every branch is caught individually so one failed Savetrix call becomes a
 // plain-language tool result the model can relay ("couldn't find that"),
 // never a crash of the whole streaming response.
-// Tools whose effects a user cannot undo from the chat panel. `confirm: true`
-// alone does NOT authorize these — see the gate in callTool below.
+// Tools that change the customer's books or the accounting software's records,
+// or that a user cannot undo from the chat panel. `confirm: true` alone does
+// NOT authorize these — see the gate in callTool below.
 export const DESTRUCTIVE_TOOLS: ReadonlySet<string> = new Set([
   "post_invoice_to_qb",
   "reject_invoice",
   "deactivate_vendor",
+  "update_invoice",
+  "create_vendor",
+  "update_vendor",
+  "create_gl_account",
 ]);
 
 export interface CallToolOptions {
