@@ -266,7 +266,7 @@ export const listInvoices = async (
   args: { page?: number; limit?: number; status?: string },
 ): Promise<unknown> => {
   const res = await client.api.get("/invoices", {
-    params: { page: args.page ?? 1, limit: args.limit ?? 100, ...(args.status ? { status: args.status } : {}) },
+    params: { page: args.page ?? 1, limit: args.limit ?? 100, ...(args.status ? { postedStatus: args.status } : {}) },
   });
   return { invoices: unwrapList(res, ["invoices"]), pagination: getPagination(res) };
 };
