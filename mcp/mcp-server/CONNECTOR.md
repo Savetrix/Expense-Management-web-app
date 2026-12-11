@@ -266,6 +266,8 @@ token → `initialize` → `tools/list` (33 tools) → `tools/call` returns data
 
 ## Notes
 
+- Client registration only accepts redirect URIs on claude.ai / claude.com (https)
+  or localhost / 127.0.0.1 / [::1] (http). Other MCP clients can't register.
 - The old **stdio** mode (`node dist/index.js`, Claude Desktop config file) still
   works for a single local user. Remote/OAuth is the multi-user, click-to-add path.
 - Tokens are encrypted with `SAVETRIX_TOKEN_SECRET`. Rotating it invalidates all
