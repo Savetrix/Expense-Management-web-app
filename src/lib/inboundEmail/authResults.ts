@@ -24,17 +24,14 @@
 // This is handled honestly rather than papered over:
 //
 //   1. Each header carries an `authserv-id` naming the server that authenticated
-//      the message. Set INBOUND_EXPECTED_AUTHSERV_ID to the provider's id (read
-//      it off the diagnostics panel after one test forward) and only a header
-//      bearing that id is believed. That is the configuration that makes these
-//      verdicts genuinely trustworthy.
-//   2. Until it is pinned, verdicts are marked `advisory` and the raw header is
-//      surfaced in diagnostics. `advisory` is reported, never silently upgraded.
-//   3. The actual security gate is elsewhere and does not depend on any of this:
-//      a message only becomes an invoice if its sender resolves to a REGISTERED
-//      user with a VERIFIED email who is a member of the alias's QuickBooks
-//      company (authorization.ts). Email authentication raises the bar on
-//      spoofing; it is not the thing standing between a stranger and your books.
+//      the message. INBOUND_EXPECTED_AUTHSERV_ID is REQUIRED (readInboundConfig
+//      refuses to run without it) and only a header bearing that id is believed.
+//   2. A header without the pinned id is `advisory`: surfaced in diagnostics,
+//      never used to authenticate anyone.
+//   3. This header IS part of the security gate: the alias allow-list can only
+//      be satisfied by an address the pinned header authenticated (From via
+//      DMARC or aligned DKIM, Return-Path via SPF — `authenticatedSenders` in
+//      authorization.ts, checked in processInboundEvent).
 import type { AuthVerdict, EmailAuthResults, InboundAuthResultsDiagnostics } from "./types";
 
 /** Header values as the provider returns them: object, or array of pairs. */
@@ -43,11 +40,21 @@ export type FetchedHeaders = Readonly<Record<string, string | string[]>>;
 /** Defined in types.ts so the store can persist it without importing this module. */
 export type AuthResultsDiagnostics = InboundAuthResultsDiagnostics;
 
+/** One passing method and the identity it vouched for (C-06). */
+export interface AuthPass {
+  method: "spf" | "dkim" | "dmarc";
+  domain: string | null;
+  /** spf only: the full MAIL FROM when it has a local part. */
+  mailbox: string | null;
+}
+
 export interface DerivedAuthResults {
   results: EmailAuthResults;
   /** True when no verdict could be established — feeds `authResultsMissing`. */
   missing: boolean;
   diagnostics: AuthResultsDiagnostics;
+  /** Passes stated by the chosen header. Not persisted. */
+  passes: AuthPass[];
 }
 
 const MAX_DIAGNOSTIC_CHARS = 500;
@@ -95,6 +102,56 @@ interface ParsedHeader {
   results: EmailAuthResults;
   /** Did the header actually state any of the three methods? */
   stated: boolean;
+  passes: AuthPass[];
+}
+
+const METHOD_SEGMENT = /^\s*(spf|dkim|dmarc|arc|iprev|auth|compauth|bimi)\s*=/i;
+
+/** Value of `name=` in one `;`-segment, lowercased, quotes trimmed; "" → null. */
+function propValue(segment: string, name: string): string | null {
+  const escaped = name.replace(/\./g, "\\.");
+  const match = segment.match(new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*(\\S*)`, "i"));
+  const value = match?.[1].replace(/^"+|"+$/g, "").trim().toLowerCase();
+  return value ? value : null;
+}
+
+/** spf identity: domain after the last '@' (or the whole value); mailbox only with a local part. */
+function spfIdentity(value: string | null): { domain: string | null; mailbox: string | null } {
+  if (!value) return { domain: null, mailbox: null };
+  const at = value.lastIndexOf("@");
+  const domain = (at >= 0 ? value.slice(at + 1) : value) || null;
+  return { domain, mailbox: at > 0 && domain ? value : null };
+}
+
+function parsePasses(afterAuthservId: string): AuthPass[] {
+  const passes: AuthPass[] = [];
+  let pendingSpf: AuthPass | null = null;
+  for (const segment of afterAuthservId.split(";")) {
+    const envelopeFrom = /^\s*envelope-from\s*=/i.test(segment);
+    if (envelopeFrom) {
+      // SES/Resend: `spf=pass ... ; envelope-from=x@d.com; helo=h`.
+      if (pendingSpf) Object.assign(pendingSpf, spfIdentity(propValue(segment, "envelope-from")));
+      pendingSpf = null;
+      continue;
+    }
+    if (METHOD_SEGMENT.test(segment)) pendingSpf = null;
+    const match = segment.match(/^\s*(spf|dkim|dmarc)\s*=\s*pass\b/i);
+    if (!match) continue;
+    const method = match[1].toLowerCase() as AuthPass["method"];
+    if (method === "dkim") {
+      const d = propValue(segment, "header.d");
+      const i = propValue(segment, "header.i");
+      const fromI = i && i.includes("@") ? i.slice(i.lastIndexOf("@") + 1) || null : null;
+      passes.push({ method, domain: d ?? fromI, mailbox: null });
+    } else if (method === "dmarc") {
+      passes.push({ method, domain: propValue(segment, "header.from"), mailbox: null });
+    } else {
+      const pass: AuthPass = { method, ...spfIdentity(propValue(segment, "smtp.mailfrom")) };
+      passes.push(pass);
+      if (pass.domain === null) pendingSpf = pass;
+    }
+  }
+  return passes;
 }
 
 /**
@@ -135,7 +192,8 @@ export function parseAuthenticationResults(raw: string): ParsedHeader {
     results[method] = verdict;
   }
 
-  return { authservId: authservId === "" ? null : authservId, results, stated };
+  const passes = parsePasses(firstSemi >= 0 ? value.slice(firstSemi + 1) : "");
+  return { authservId: authservId === "" ? null : authservId, results, stated, passes };
 }
 
 /**
@@ -199,6 +257,7 @@ export function deriveAuthResults(
   return {
     results,
     missing,
+    passes: chosen?.parsed.passes ?? [],
     diagnostics: {
       authenticationResults: truncate(chosen?.raw ?? parsedAll[0]?.raw ?? null),
       receivedSpf: truncate(receivedSpfHeaders[0] ?? null),

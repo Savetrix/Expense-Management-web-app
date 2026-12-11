@@ -38,14 +38,17 @@ export interface InboundEmailConfig {
    * before anyone has confirmed that header actually arrives would reject every
    * message with `authentication_failed` and make a working feature look broken.
    *
-   * The real gate is the verified-registered-sender check in authorization.ts,
-   * not this flag. Flip it to `true` once the diagnostics panel confirms the
-   * header is present — see the deploy runbook.
+   * This flag no longer gates safety: whatever it says, mail is accepted only
+   * when the allow-listed address is one the pinned Authentication-Results
+   * header authenticated (C-06, `authenticatedSenders` in authorization.ts).
    */
   requireEmailAuth: boolean;
   /**
    * The provider's `authserv-id`, pinned so only ITS Authentication-Results
-   * header is believed. Null means verdicts stay "advisory".
+   * header is believed. REQUIRED: readInboundConfig refuses to run without it,
+   * and without it no sender can be authenticated. The type stays nullable so
+   * hand-built configs (tests) still compile; null means "advisory" verdicts,
+   * which bind no sender.
    *
    * Read here rather than from process.env at the point of use: every other
    * setting arrives through this object, and the one that did not made the
@@ -139,6 +142,9 @@ export function readInboundConfig(): ConfigOutcome {
   const servicePassword = process.env.INBOUND_SERVICE_PASSWORD;
   if (!servicePassword) missing.push("INBOUND_SERVICE_PASSWORD");
 
+  const expectedAuthservId = process.env.INBOUND_EXPECTED_AUTHSERV_ID?.trim();
+  if (!expectedAuthservId) missing.push("INBOUND_EXPECTED_AUTHSERV_ID");
+
   const provider = (process.env.INBOUND_EMAIL_PROVIDER?.trim().toLowerCase() || "resend") as string;
   if (provider !== "resend") {
     return {
@@ -160,7 +166,7 @@ export function readInboundConfig(): ConfigOutcome {
       webhookSigningSecret: webhookSigningSecret as string,
       toleranceSeconds: intFromEnv("INBOUND_WEBHOOK_TOLERANCE_SECONDS", 300),
       requireEmailAuth: boolFromEnv("INBOUND_REQUIRE_EMAIL_AUTH", false),
-      expectedAuthservId: process.env.INBOUND_EXPECTED_AUTHSERV_ID?.trim() || null,
+      expectedAuthservId: expectedAuthservId as string,
       limits: {
         maxAttachments: intFromEnv("INBOUND_MAX_ATTACHMENTS", DEFAULT_LIMITS.maxAttachments),
         maxFileBytes: intFromEnv("INBOUND_MAX_FILE_BYTES", DEFAULT_LIMITS.maxFileBytes),

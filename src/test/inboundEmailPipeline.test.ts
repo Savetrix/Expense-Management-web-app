@@ -198,6 +198,39 @@ describe("authentication verdicts reconstructed from headers", () => {
     assert.equal(parseAuthenticationResults("x; spf=permerror").results.spf, "fail");
   });
 
+  it("collects each pass with the identity it vouched for", () => {
+    const parsed = parseAuthenticationResults(
+      "mx; dkim=pass header.i=@a.com; dkim=fail header.d=b.com; dmarc=pass header.from=a.com; spf=pass smtp.mailfrom=x@a.com",
+    );
+    assert.deepEqual(parsed.passes, [
+      { method: "dkim", domain: "a.com", mailbox: null },
+      { method: "dmarc", domain: "a.com", mailbox: null },
+      { method: "spf", domain: "a.com", mailbox: "x@a.com" },
+    ]);
+    assert.deepEqual(parseAuthenticationResults('mx; dkim=pass header.i="x@a.com"').passes, [
+      { method: "dkim", domain: null, mailbox: null },
+    ]);
+    assert.deepEqual(parseAuthenticationResults("mx; spf=pass smtp.mailfrom=a.com").passes, [
+      { method: "spf", domain: "a.com", mailbox: null },
+    ]);
+  });
+
+  it("reads the SES form's envelope-from as the SPF identity", () => {
+    const parsed = parseAuthenticationResults(
+      "amazonses.com; spf=pass (spfCheck: x) client-ip=1.2.3.4; envelope-from=x@d.com; helo=h; dkim=pass header.i=@d.com; dmarc=pass header.from=d.com",
+    );
+    assert.deepEqual(parsed.passes, [
+      { method: "spf", domain: "d.com", mailbox: "x@d.com" },
+      { method: "dkim", domain: "d.com", mailbox: null },
+      { method: "dmarc", domain: "d.com", mailbox: null },
+    ]);
+  });
+
+  it("does not take an envelope-from that follows another method", () => {
+    const parsed = parseAuthenticationResults("mx; spf=pass; dkim=pass header.d=a.com; envelope-from=x@b.com");
+    assert.deepEqual(parsed.passes[0], { method: "spf", domain: null, mailbox: null });
+  });
+
   it("unfolds a folded header", () => {
     const parsed = parseAuthenticationResults("mx.resend.com;\r\n  spf=pass;\r\n\tdkim=pass");
     assert.deepEqual(
@@ -565,7 +598,8 @@ function config(overrides: Partial<InboundEmailConfig> = {}): InboundEmailConfig
     toleranceSeconds: 300,
     requireEmailAuth: false,
     // Explicit, so the suite does not inherit whatever .env.local happens to say.
-    expectedAuthservId: null,
+    // Pinned: since C-06 an unpinned header authenticates no sender.
+    expectedAuthservId: "mx.resend.com",
     limits: { maxAttachments: 10, maxFileBytes: 15 * 1024 * 1024, maxTotalBytes: 40 * 1024 * 1024 },
     retentionDays: 30,
     tokenEncryptionKey: KEY,
@@ -595,6 +629,10 @@ function event(overrides: Partial<NormalizedInboundEvent> = {}): NormalizedInbou
     ...overrides,
   };
 }
+
+/** A pinned header that authenticates the default owner by every method. */
+export const AUTH_OK =
+  "mx.resend.com; spf=pass smtp.mailfrom=savetrix.com; dkim=pass header.d=savetrix.com; dmarc=pass header.from=savetrix.com";
 
 interface FakeOptions {
   /** What the FETCHED message reports as From. Defaults to the authorized owner. */
@@ -677,7 +715,7 @@ function fakes(options: FakeOptions = {}) {
         subject: "FW: Invoice 123",
         messageId: "<x@y>",
         createdAt: null,
-        headers: options.headers ?? { "Return-Path": "<nikhil@savetrix.com>" },
+        headers: options.headers ?? { "Return-Path": "<nikhil@savetrix.com>", "Authentication-Results": AUTH_OK },
         attachments: [],
       };
     },
@@ -736,7 +774,7 @@ describe("inbound pipeline", () => {
     assert.equal(record?.attachments[0].status, "completed");
     assert.equal(record?.attachments[0].invoiceId, "inv_1");
     // The diagnostics are the whole reason the settings panel can explain itself.
-    assert.equal(record?.authDiagnostics?.trust, "advisory");
+    assert.equal(record?.authDiagnostics?.trust, "verified");
     assert.equal(record?.authDiagnostics?.authservId, "mx.resend.com");
   });
 
@@ -801,7 +839,7 @@ describe("inbound pipeline", () => {
     const { authority, provider, uploads } = fakes({
       headers: {
         "Return-Path": "<bounces+7f3a2@mail-gateway.example>",
-        "Authentication-Results": "amazonses.com; dmarc=pass; dkim=pass; spf=pass",
+        "Authentication-Results": "mx.resend.com; dmarc=pass; dkim=pass; spf=pass",
       },
       fetchedFrom: "nikhil@savetrix.com",
     });
@@ -829,7 +867,7 @@ describe("inbound pipeline", () => {
     __setInboundBlobIoForTests(memoryIo());
     await createAlias(aliasRecord({ additionalSenders: ["colleague@savetrix.com"] }));
     const { authority, provider, uploads } = fakes({
-      headers: { "Return-Path": "<colleague@savetrix.com>" },
+      headers: { "Return-Path": "<colleague@savetrix.com>", "Authentication-Results": AUTH_OK },
     });
     const result = await processInboundEvent(event({ from: "colleague@savetrix.com" }), {
       config: config(),
@@ -842,7 +880,7 @@ describe("inbound pipeline", () => {
 
   it("matches a sender whose mail client rewrote the local-part case", async () => {
     const { authority, provider } = fakes({
-      headers: { "Return-Path": "<Nikhil@Savetrix.com>" },
+      headers: { "Return-Path": "<Nikhil@Savetrix.com>", "Authentication-Results": AUTH_OK },
     });
     const result = await processInboundEvent(event({ from: "Nikhil@Savetrix.com" }), {
       config: config(),
@@ -882,15 +920,146 @@ describe("inbound pipeline", () => {
     if (result.kind === "rejected") assert.equal(result.code, "authentication_failed");
   });
 
-  it("accepts when auth results are absent and strict mode is off", async () => {
-    // The shipped default. The gate is the verified-sender check, not this.
-    const { authority, provider } = fakes();
+  it("rejects when auth results are absent, even with strict mode off", async () => {
+    // C-06: with no pinned header nothing is authenticated, whatever the flag says.
+    const { authority, provider, uploads } = fakes({ headers: { "Return-Path": "<nikhil@savetrix.com>" } });
     const result = await processInboundEvent(event(), {
       config: config({ requireEmailAuth: false }),
       authority,
       provider,
     });
+    assert.equal(result.kind, "rejected");
+    if (result.kind === "rejected") assert.equal(result.code, "authentication_failed");
+    assert.equal(uploads.length, 0);
+  });
+
+  // ── C-06: the allow-listed address must be the authenticated one ──────────
+
+  async function expectAuthFailed(
+    options: Parameters<typeof fakes>[0],
+    ev: Partial<NormalizedInboundEvent>,
+    cfg: Partial<InboundEmailConfig> = {},
+  ) {
+    const { authority, provider, uploads } = fakes(options);
+    const result = await processInboundEvent(event(ev), { config: config(cfg), authority, provider });
+    assert.equal(result.kind, "rejected");
+    if (result.kind === "rejected") assert.equal(result.code, "authentication_failed");
+    assert.equal(uploads.length, 0);
+  }
+
+  async function expectDone(
+    options: Parameters<typeof fakes>[0],
+    ev: Partial<NormalizedInboundEvent>,
+    cfg: Partial<InboundEmailConfig> = {},
+  ) {
+    const { authority, provider, uploads } = fakes(options);
+    const result = await processInboundEvent(event(ev), { config: config(cfg), authority, provider });
     assert.equal(result.kind, "done");
+    assert.equal(uploads.length, 1);
+  }
+
+  it("C-06 repro: an allow-listed Return-Path with the attacker's own DMARC is refused", async () => {
+    await expectAuthFailed(
+      {
+        fetchedFrom: "billing@attacker.com",
+        headers: {
+          "Return-Path": "<nikhil@savetrix.com>",
+          "Authentication-Results":
+            "mx.resend.com; spf=fail smtp.mailfrom=savetrix.com; dkim=pass header.d=attacker.com; dmarc=pass header.from=attacker.com",
+        },
+      },
+      { from: "billing@attacker.com" },
+      { requireEmailAuth: true },
+    );
+  });
+
+  it("refuses an allow-listed From whose only DKIM pass is unaligned", async () => {
+    await expectAuthFailed(
+      {
+        headers: {
+          "Return-Path": "<b@bounce.attacker.com>",
+          "Authentication-Results":
+            "mx.resend.com; dkim=pass header.d=attacker.com; spf=pass smtp.mailfrom=bounce.attacker.com",
+        },
+      },
+      {},
+    );
+  });
+
+  it("refuses everything when no authserv-id is pinned", async () => {
+    await expectAuthFailed({}, {}, { expectedAuthservId: null });
+  });
+
+  it("refuses the SES-format spoof (allow-listed Return-Path, attacker's SPF/DKIM/DMARC)", async () => {
+    await expectAuthFailed(
+      {
+        fetchedFrom: "billing@attacker.com",
+        headers: {
+          "Return-Path": "<nikhil@savetrix.com>",
+          "Authentication-Results":
+            "amazonses.com; spf=pass (x) client-ip=1.2.3.4; envelope-from=x@attacker.com; helo=h; dkim=pass header.i=@attacker.com; dmarc=pass header.from=attacker.com",
+        },
+      },
+      { from: "billing@attacker.com" },
+      { expectedAuthservId: "amazonses.com" },
+    );
+  });
+
+  it("refuses another mailbox on a shared domain posing as the allow-listed Return-Path", async () => {
+    __setInboundBlobIoForTests(memoryIo());
+    await createAlias(aliasRecord({ ownerEmail: "nikhil@gmail.com" }));
+    await expectAuthFailed(
+      {
+        fetchedFrom: "attacker@gmail.com",
+        headers: {
+          "Return-Path": "<nikhil@gmail.com>",
+          "Authentication-Results":
+            "amazonses.com; spf=pass (x) client-ip=1.2.3.4; envelope-from=attacker@gmail.com; helo=h; dkim=pass header.i=@gmail.com; dmarc=pass header.from=gmail.com",
+        },
+      },
+      { from: "attacker@gmail.com" },
+      { expectedAuthservId: "amazonses.com" },
+    );
+  });
+
+  it("accepts From authenticated by DKIM aligned through header.i", async () => {
+    await expectDone(
+      {
+        headers: {
+          "Return-Path": "<bounces@gw.example>",
+          "Authentication-Results": "mx.resend.com; dkim=pass header.i=@mail.savetrix.com; dmarc=none",
+        },
+      },
+      {},
+    );
+  });
+
+  it("accepts a Return-Path authenticated by SPF", async () => {
+    await expectDone(
+      {
+        fetchedFrom: '"Billing" <billing@savetrix.com>',
+        headers: {
+          "Return-Path": "<nikhil@savetrix.com>",
+          "Authentication-Results": "mx.resend.com; spf=pass smtp.mailfrom=savetrix.com; dmarc=none",
+        },
+      },
+      { from: "billing@savetrix.com" },
+    );
+  });
+
+  it("accepts a Return-Path authenticated by SES-format SPF (envelope-from)", async () => {
+    await expectDone(
+      {
+        fetchedFrom: '"Billing" <billing@savetrix.com>',
+        headers: {
+          "Return-Path": "<nikhil@savetrix.com>",
+          "Authentication-Results":
+            "amazonses.com; spf=pass (x) client-ip=1.2.3.4; envelope-from=nikhil@savetrix.com; helo=h; dmarc=none",
+        },
+      },
+      { from: "billing@savetrix.com" },
+      { expectedAuthservId: "amazonses.com" },
+    );
   });
 
   it("records but does not process while the feature is off, so nothing is lost", async () => {
@@ -1151,6 +1320,7 @@ describe("inbound pipeline", () => {
     const { authority, provider } = fakes({
       headers: {
         "Return-Path": "<nikhil@savetrix.com>",
+        "Authentication-Results": AUTH_OK,
         "X-SES-Virus-Verdict": "PASS",
         "X-SES-Spam-Verdict": "PASS",
       },

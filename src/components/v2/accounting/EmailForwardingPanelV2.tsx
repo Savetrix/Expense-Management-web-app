@@ -164,20 +164,25 @@ function ActivityRow({ entry }: { entry: InboundActivityEntry }) {
           "Duplicate invoice — '012345' already exists". Without it this panel
           shows generic copy for a failure the invoice dashboard explains. */}
       {entry.upstreamMessage && <p className="text-tiny text-content-secondary">{entry.upstreamMessage}</p>}
-      {/* The auth-header evidence. This is what turns "authentication_failed"
-          from a mystery into a five-minute fix — see authResults.ts. */}
-      {entry.authDiagnostics && entry.authDiagnostics.trust !== "verified" && (
+      {/* The auth-header evidence, shown for unverified mail and for any
+          "authentication_failed" refusal (pinned header present, but it did not
+          authenticate an allowed sender). Turns that refusal from a mystery into
+          a five-minute fix — see authResults.ts. */}
+      {entry.authDiagnostics &&
+        (entry.authDiagnostics.trust !== "verified" || entry.rejectionCode === "authentication_failed") && (
         <details className="text-tiny text-content-secondary">
           <summary className="cursor-pointer">Sender authentication details</summary>
           <dl className="mt-[var(--space-xs)] flex flex-col gap-[var(--space-xs)]">
             <div>
               <dt className="inline font-semibold">Trust: </dt>
               <dd className="inline">
-                {entry.authDiagnostics.trust === "absent"
-                  ? "no authentication header arrived"
-                  : entry.authDiagnostics.trust === "rejected"
-                    ? "header did not match the pinned server id"
-                    : "header present but unverified (no INBOUND_EXPECTED_AUTHSERV_ID set)"}
+                {entry.authDiagnostics.trust === "verified"
+                  ? "verified (from the pinned server), but it did not authenticate an allowed sender"
+                  : entry.authDiagnostics.trust === "absent"
+                    ? "no authentication header arrived"
+                    : entry.authDiagnostics.trust === "rejected"
+                      ? "header did not match the pinned server id"
+                      : "header present but unverified (no INBOUND_EXPECTED_AUTHSERV_ID set)"}
               </dd>
             </div>
             {entry.authDiagnostics.authservId && (

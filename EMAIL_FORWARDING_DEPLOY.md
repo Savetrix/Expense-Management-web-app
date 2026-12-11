@@ -91,7 +91,8 @@ INBOUND_EMAIL_DOMAIN=<your-id>.resend.app
 INBOUND_PROVIDER_API_KEY=re_...
 INBOUND_WEBHOOK_SIGNING_SECRET=whsec_...
 INBOUND_TOKEN_ENCRYPTION_KEY=<openssl output>
-INBOUND_REQUIRE_EMAIL_AUTH=false     # tighten in step 7
+INBOUND_REQUIRE_EMAIL_AUTH=false
+INBOUND_EXPECTED_AUTHSERV_ID=<Reported by value, see step 7>   # required
 ```
 
 `BLOB_READ_WRITE_TOKEN` must already be set — the same Vercel Blob store chat
@@ -148,25 +149,31 @@ This step exists because of a real gap between the design and the provider:
 **Resend's inbound webhook carries no SPF/DKIM/DMARC results.** Verdicts are
 parsed out of the `Authentication-Results` header on the fetched message instead.
 
-1. After your test forward, open **Recent email imports** → **Sender
-   authentication details**.
-2. Read what actually arrived:
-   - **Trust: no authentication header arrived** → leave
-     `INBOUND_REQUIRE_EMAIL_AUTH=false`. Turning it on would reject everything.
-     Your gate remains the verified-sender check, which is the stronger control
-     anyway.
-   - **Trust: header present but unverified** → copy the **Reported by** value
-     (e.g. `mx.resend.com`) into `INBOUND_EXPECTED_AUTHSERV_ID`, then set
-     `INBOUND_REQUIRE_EMAIL_AUTH=true`.
-3. Redeploy and forward one more invoice. The block should now read
-   **Trust: verified**.
+Forwarding **requires** `INBOUND_EXPECTED_AUTHSERV_ID`. Until it is set, the
+webhook answers 503 and mail waits at Resend (it retries for ~32 hours). Mail is
+filed only when the allow-listed address is one that header authenticated: From
+via DMARC or DKIM aligned to its domain, or Return-Path via SPF.
+
+1. Find the value:
+   - On an existing setup, open any earlier forward in **Recent email imports** →
+     **Sender authentication details** and copy **Reported by** (e.g.
+     `mx.resend.com`). It is shown while the pin is unset.
+   - On a fresh setup, open a test email in the Resend dashboard and copy the
+     first token of its `Authentication-Results` header.
+   - If no `Authentication-Results` header arrives at all, forwarding can't be
+     made safe; contact support.
+2. Set it in Vercel (production **and** preview). `INBOUND_REQUIRE_EMAIL_AUTH` no
+   longer gates safety; leave it as it is.
+3. Redeploy and forward one more invoice. It should be filed. The details block
+   now appears only on a message refused with `authentication_failed`, or if the
+   pin stops matching.
 
 Why the pin matters: a forwarded invoice carries the *original* sender's headers
 too, and anyone can type `Authentication-Results: x; dmarc=pass` into a message.
 Resend returns headers as a JSON object, so duplicates are collapsed before we
 see them and we cannot tell which survived. Pinning the authserv-id is what makes
-these verdicts mean anything. Until it is set the panel says "advisory" rather
-than pretending otherwise.
+these verdicts mean anything. A header without the pinned id is shown as
+"advisory" and never authenticates anyone.
 
 ---
 
