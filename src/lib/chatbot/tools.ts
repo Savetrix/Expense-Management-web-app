@@ -196,7 +196,8 @@ async function fetchAllInvoices(
     data?: { invoices?: InvoiceRecord[]; pagination?: { totalPages?: number } };
   };
 
-  const baseParams = { limit: PAGE_LIMIT, ...(status ? { status } : {}) };
+  // The backend filters on `postedStatus` and ignores `status`.
+  const baseParams = { limit: PAGE_LIMIT, ...(status ? { postedStatus: status } : {}) };
   const first = await savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, {
     page: 1,
     ...baseParams,

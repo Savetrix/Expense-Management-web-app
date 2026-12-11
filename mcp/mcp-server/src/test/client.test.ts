@@ -546,3 +546,26 @@ test("invoices: raw reader errors and key fragments are replaced with a plain me
   assert.equal(out.extractedData.totalAmount, 89.4);
   assert.ok(!JSON.stringify(out).includes("sk-"));
 });
+
+// The backend filters on `postedStatus` and ignores `status` (H-11).
+test("listInvoices sends the status filter as postedStatus", async () => {
+  const instance = axios.create();
+  const mock = new MockAdapter(instance as never);
+  const client = new SavetrixClient({
+    baseURL: "https://api.test",
+    session: await makeSession(),
+    axiosInstance: instance as never,
+    qbOverride: "qb1",
+  });
+  client.setTokens("at", "rt");
+  let params: Record<string, unknown> = {};
+  mock.onGet("/invoices").reply((config) => {
+    params = config.params ?? {};
+    return [200, { data: { invoices: [] } }];
+  });
+
+  await listInvoices(client, { status: "pending" });
+  assert.equal(params.postedStatus, "pending");
+  assert.ok(!("status" in params));
+  mock.restore();
+});
