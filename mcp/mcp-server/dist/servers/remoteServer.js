@@ -112,8 +112,16 @@ export const createRemoteApp = (config) => {
         resourceName: "ScanTrix",
     }));
     // ── Login page (the /authorize step redirects here) ──
-    const sendLoginPage = async (res, status, reqToken, clientId, error) => {
-        const client = await provider.clientsStore.getClient(clientId);
+    const redirectHostOf = (uri) => {
+        try {
+            return new URL(uri).host;
+        }
+        catch {
+            return undefined;
+        }
+    };
+    const sendLoginPage = async (res, status, reqToken, loginReq, error) => {
+        const client = await provider.clientsStore.getClient(loginReq.client_id);
         res
             .status(status)
             .type("html")
@@ -122,6 +130,7 @@ export const createRemoteApp = (config) => {
             webUrl: config.webUrl,
             clientName: client?.client_name,
             googleClientId: config.googleClientId,
+            redirectHost: redirectHostOf(loginReq.redirect_uri),
             error,
         }));
     };
@@ -147,7 +156,7 @@ export const createRemoteApp = (config) => {
             res.status(400).send("This sign-in link has expired. Please start again.");
             return;
         }
-        await sendLoginPage(res, 200, token, loginReq.client_id);
+        await sendLoginPage(res, 200, token, loginReq);
     });
     // "Continue with Google": the page posts the ID token Google Identity
     // Services gave it. Accounts created with Google often have no password,
@@ -189,7 +198,7 @@ export const createRemoteApp = (config) => {
             else {
                 userError = "Sign-in failed. Please try again in a moment.";
             }
-            await sendLoginPage(res, 401, token, loginReq.client_id, userError);
+            await sendLoginPage(res, 401, token, loginReq, userError);
         }
     });
     app.post("/login", express.urlencoded({ extended: false }), async (req, res) => {
@@ -227,7 +236,7 @@ export const createRemoteApp = (config) => {
             else {
                 userError = "Sign-in failed. Please try again. If this persists, reset your password at scantrix.ai.";
             }
-            await sendLoginPage(res, 401, token, loginReq.client_id, userError);
+            await sendLoginPage(res, 401, token, loginReq, userError);
         }
     });
     // ── MCP endpoint (bearer-protected, one server per request = stateless) ──

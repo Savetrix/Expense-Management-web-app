@@ -11,7 +11,7 @@ import type {
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { Config } from "../config.js";
 import { createClientForLogin, createClientForTokens } from "../client/savetrixClient.js";
-import { InvalidGrantError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidClientMetadataError, InvalidGrantError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { decodeJwt } from "jose";
 import { encryptToken, decryptToken } from "./tokens.js";
 
@@ -63,6 +63,22 @@ export interface LoginRequest {
   resource?: string;
 }
 
+// Where an authorization code may be sent: Claude's own callbacks, or a
+// loopback address (Claude Code). Anything else would hand a victim's
+// code to whoever registered the client.
+const CLAUDE_REDIRECT_HOSTS = new Set(["claude.ai", "claude.com"]);
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+export const isAllowedRedirectUri = (raw: string): boolean => {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return CLAUDE_REDIRECT_HOSTS.has(url.hostname);
+  return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+};
+
 /**
  * OAuth 2.1 authorization server for the Savetrix connector. Savetrix itself is
  * not an OAuth provider (email/password + JWT), so this provider hosts a login
@@ -90,6 +106,14 @@ export class SavetrixOAuthProvider implements OAuthServerProvider {
   get clientsStore(): OAuthRegisteredClientsStore {
     return {
       registerClient: async (client) => {
+        if (
+          !client.redirect_uris.length ||
+          !client.redirect_uris.every((u) => isAllowedRedirectUri(String(u)))
+        ) {
+          throw new InvalidClientMetadataError(
+            "redirect_uris must be Claude's callback (claude.ai / claude.com) or a localhost address.",
+          );
+        }
         const clientId = await encryptToken(
           this.secret,
           "client",
@@ -107,6 +131,10 @@ export class SavetrixOAuthProvider implements OAuthServerProvider {
           const { client } = await decryptToken<{
             client: Omit<OAuthClientInformationFull, "client_id">;
           }>(this.secret, "client", clientId);
+          // Client ids minted before redirect URIs were pinned may carry any host.
+          if (!client.redirect_uris?.every((u) => isAllowedRedirectUri(String(u)))) {
+            return undefined;
+          }
           return { ...client, client_id: clientId };
         } catch {
           return undefined;
