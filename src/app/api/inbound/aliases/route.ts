@@ -2,9 +2,9 @@
 //
 // Every path keys storage off the userId resolved by lib/inboundEmail/identity.ts
 // on the server. Nothing in the body can widen that — a `userId` or `ownerEmail`
-// in the payload is ignored, and the owner email is read from the backend's own
-// view of the account (see identity.ts for why that matters so much: the owner
-// email IS the sender allow-list).
+// in the payload is ignored, and the owner email is read only from the backend's
+// own view of the account (the owner email IS the sender allow-list). Only a
+// current owner or admin of the company may create an address (connections.ts).
 export const runtime = "nodejs";
 // Creation does a handful of upstream round trips (vouch, connection lookup,
 // service login, invite + accept) plus two blob writes.
@@ -108,6 +108,12 @@ export async function POST(request: Request) {
     if (lookup.reason === "unauthenticated") {
       return Response.json({ error: "Session expired. Please sign in again." }, { status: 401 });
     }
+    if (lookup.reason === "not_manager") {
+      return Response.json(
+        { error: "Only an owner or admin of this company can turn on email forwarding." },
+        { status: 403 },
+      );
+    }
     if (lookup.reason === "not_found") {
       return Response.json(
         { error: "That company is not available on your account." },
@@ -177,17 +183,10 @@ export async function POST(request: Request) {
   }
 
   // ── Whose mail may create invoices here ─────────────────────────────────
-  // Server-side sources first (identity.ts tries /users/me, the token claims,
-  // then /users/{id}). This backend exposes none of them, so in practice the
-  // client-supplied address is what we get — accepted deliberately, and only
-  // as a fallback. See identity.ts's ABOUT THE EMAIL note for why that is not
-  // a privilege escalation: the owner can already add arbitrary additional
-  // senders, and every boundary that matters is still verified above.
-  const serverEmail = normalizeEmailAddress(auth.identity.email);
-  const claimedEmail = normalizeEmailAddress(
-    typeof payload.ownerEmail === "string" ? payload.ownerEmail : null,
-  );
-  const ownerEmail = serverEmail ?? claimedEmail;
+  // Only server-side sources (identity.ts tries /users/me, the token claims,
+  // then /users/{id}). A client-supplied `ownerEmail` is ignored: the owner
+  // email IS the sender allow-list, so the browser must not name it (H-05).
+  const ownerEmail = normalizeEmailAddress(auth.identity.email);
 
   if (!ownerEmail) {
     return Response.json(
@@ -229,8 +228,7 @@ export async function POST(request: Request) {
         receivingAddress: formatAliasAddress(minta.localPart, config.domain),
         userId: auth.identity.userId,
         ownerEmail,
-        /** False when the address came from the client, not the backend. */
-        ownerEmailVerified: serverEmail !== null,
+        ownerEmailVerified: true,
         additionalSenders: [],
         qbConnectionId,
         companyName: lookup.connection.name,

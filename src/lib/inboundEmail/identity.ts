@@ -18,22 +18,11 @@
 // three server-side sources in order: /users/me, the token's own claims, and
 // /users/{id}.
 //
-// But a null result is NOT fatal, and an earlier version of this file was wrong
-// to make it so. This backend has no /users/me (the ported client only ever
-// calls PATCH /users/:id) and its tokens carry no email claim, so EVERY alias
-// creation failed with "we couldn't read your account email".
-//
-// The strictness was also inconsistent with the rest of the feature: the owner
-// can already add arbitrary `additionalSenders` through the settings panel, so
-// letting them state their own address is the same power they already have. It
-// is not a privilege escalation — an owner who nominates an address they do not
-// control has only widened access to their OWN books. The boundaries that
-// actually matter are all still enforced server-side and unchanged:
-//   * who the caller is (vouched by the backend, never from the request body),
-//   * that they own the QuickBooks company (connections.ts),
-//   * that the delegated refresh token is genuinely theirs (the create route).
-// So the route accepts a client-supplied address only as a LAST resort, and
-// records whether it was server-verified.
+// A null result is NOT fatal here: this backend may have no /users/me and its
+// tokens may carry no email claim, so identity.ts returns `email: null` rather
+// than failing the whole request. The create route then refuses with 400; it
+// never uses a client-supplied address instead (H-05: the browser must not name
+// the allow-listed address).
 import { createHash } from "node:crypto";
 
 import { SAVETRIX_API_BASE_URL } from "./config";
