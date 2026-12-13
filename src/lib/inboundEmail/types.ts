@@ -108,7 +108,13 @@ export type RejectionCode =
    * type" told an accountant their perfectly good PDF was the wrong format,
    * while the real cause was our own allow-list refusing the provider's CDN.
    */
-  | "attachment_download_failed";
+  | "attachment_download_failed"
+  /**
+   * The person who set up this address is no longer the company's owner or an
+   * admin (removed, demoted or deleted), so mail to it is refused. Permanent:
+   * only re-promoting them, or an owner/admin making a new address, changes it.
+   */
+  | "alias_creator_not_manager";
 
 /** Provider-reported authentication verdicts. Only ever provider-validated (§9). */
 export type AuthVerdict = "pass" | "fail" | "neutral" | "none";

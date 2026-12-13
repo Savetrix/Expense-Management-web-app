@@ -78,6 +78,8 @@ const REJECTION_COPY: Record<string, string> = {
   attachment_download_failed: "We couldn't retrieve the attachment from the mail provider.",
   invalid_payload: "The email couldn't be read.",
   usage_limit_exceeded: "Your plan's invoice limit was reached.",
+  alias_creator_not_manager:
+    "The person who set up this address is no longer an owner or admin of this company, so it no longer accepts invoices. An owner or admin can set up a new address.",
 };
 
 const GHOST_BUTTON_CLASS =

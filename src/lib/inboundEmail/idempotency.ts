@@ -66,6 +66,8 @@ const PERMANENT_CODES: ReadonlySet<RejectionCode> = new Set<RejectionCode>([
   "attachment_download_failed",
   // Retrying cannot unwrap a nested message; the sender has to resend.
   "forwarded_as_attachment",
+  // Waiting cannot re-promote the alias's creator; a human has to.
+  "alias_creator_not_manager",
 ]);
 
 /**

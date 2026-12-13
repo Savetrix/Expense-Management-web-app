@@ -407,6 +407,26 @@ export async function processInboundEvent(
   }
   const accessToken = acquired.accessToken;
 
+  // H-06: the address speaks for whoever set it up, so they must still run this company.
+  const creator = await authority.creatorManages(alias.qbConnectionId, alias.userId, accessToken);
+  if (!creator.ok) {
+    if (creator.reason === "transient") {
+      record = { ...record, detail: creator.detail };
+      return retry(creator.detail);
+    }
+    if (creator.reason === "unauthorized") {
+      await finish("rejected", "credential_expired", creator.detail, alias);
+      return { kind: "rejected", code: "credential_expired", correlationId };
+    }
+    await setAliasAccessLost(alias.tokenHash, true);
+    await finish("rejected", "forwarding_access_lost", creator.detail, alias);
+    return { kind: "rejected", code: "forwarding_access_lost", correlationId };
+  }
+  if (!creator.manages) {
+    await finish("rejected", "alias_creator_not_manager", null, alias);
+    return { kind: "rejected", code: "alias_creator_not_manager", correlationId };
+  }
+
   // ── 10. Per attachment: download, validate, ingest ────────────────────────
   const downloadUrlById = new Map(metas.map((meta) => [meta.id, meta.downloadUrl]));
   const results: MessageAttachmentRecord[] = [];

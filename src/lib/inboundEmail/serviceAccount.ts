@@ -288,3 +288,29 @@ export async function ensureServiceMembership(
 
   return { ok: true, alreadyMember: false };
 }
+
+/** Whether `userId` is this company's owner or an accepted admin, read with the service account's token. */
+export async function readCreatorManages(
+  serviceAccessToken: string,
+  qbConnectionId: string,
+  userId: string,
+): Promise<{ status: number; manages: boolean } | null> {
+  const roster = await call(
+    `/qb-connections/${encodeURIComponent(qbConnectionId)}/members`,
+    serviceAccessToken,
+    { qbId: qbConnectionId },
+  );
+  if (!roster) return null;
+  if (roster.status >= 400) return { status: roster.status, manages: false };
+
+  // The roster populates userId ({ _id, email, ... }); accept a bare id too.
+  const idOf = (v: unknown): string | null =>
+    typeof v === "string" ? v : typeof (v as { _id?: unknown } | null)?._id === "string" ? (v as { _id: string })._id : null;
+  const data = (roster.payload as { data?: Record<string, unknown> } | null)?.data;
+  const owner = data?.owner as { userId?: unknown } | undefined;
+  const members = Array.isArray(data?.members) ? (data.members as Array<Record<string, unknown> | null>) : [];
+  const manages =
+    idOf(owner?.userId) === userId ||
+    members.some((m) => !!m && idOf(m.userId) === userId && m.inviteStatus === "accepted" && m.role === "admin");
+  return { status: roster.status, manages };
+}

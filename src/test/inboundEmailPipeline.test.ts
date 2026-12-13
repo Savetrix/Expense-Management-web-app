@@ -14,7 +14,7 @@ import { beforeEach, describe, it } from "node:test";
 
 import { deriveAuthResults, parseAuthenticationResults, parseReceivedSpf } from "../lib/inboundEmail/authResults";
 import { parseEncryptionKey, type InboundEmailConfig } from "../lib/inboundEmail/config";
-import { extractInvoiceId, ServiceAccountAuthority, uploadNeverSent, type IngestAuthority } from "../lib/inboundEmail/ingest";
+import { extractInvoiceId, ServiceAccountAuthority, uploadNeverSent, type CreatorCheck, type IngestAuthority } from "../lib/inboundEmail/ingest";
 import { processInboundEvent } from "../lib/inboundEmail/pipeline";
 import { checkDownloadUrl, type ResendAttachmentMeta } from "../lib/inboundEmail/providers/resendClient";
 import { openSecret, sealSecret, secretsEqual } from "../lib/inboundEmail/secretBox";
@@ -651,10 +651,13 @@ interface FakeOptions {
   acquireFails?: "unauthorized" | "transient";
   fetchThrows?: boolean;
   downloadTransient?: boolean;
+  /** What the roster re-check of the alias's creator reports (H-06). */
+  creator?: CreatorCheck;
 }
 
 function fakes(options: FakeOptions = {}) {
   const uploads: Array<{ filename: string; qbId: string; bytes: number }> = [];
+  const creatorCalls: Array<[string, string, string]> = [];
   let uploadIndex = 0;
 
   const metas: ResendAttachmentMeta[] =
@@ -683,6 +686,10 @@ function fakes(options: FakeOptions = {}) {
         return { ok: false, reason: "transient", detail: "login-503" };
       }
       return { ok: true, accessToken: "service-access-xyz" };
+    },
+    async creatorManages(qbConnectionId, userId, accessToken) {
+      creatorCalls.push([qbConnectionId, userId, accessToken]);
+      return options.creator ?? { ok: true, manages: true };
     },
     async uploadInvoice(file, _token, qbConnectionId) {
       uploads.push({ filename: file.filename, qbId: qbConnectionId, bytes: file.bytes.length });
@@ -734,7 +741,7 @@ function fakes(options: FakeOptions = {}) {
     },
   };
 
-  return { authority, provider: provider as never, uploads };
+  return { authority, provider: provider as never, uploads, creatorCalls };
 }
 
 describe("inbound pipeline", () => {
@@ -1426,6 +1433,60 @@ describe("inbound pipeline", () => {
 
     // Permanent: 32 hours of redelivery cannot restore a membership.
     assert.equal(classifyRejection("forwarding_access_lost"), "permanent");
+    assert.equal(classifyRejection("alias_creator_not_manager"), "permanent");
+  });
+
+  // ── THE ALIAS'S CREATOR NO LONGER RUNS THE COMPANY (H-06) ──────────────────
+
+  it("re-checks the alias's creator with the service token before uploading", async () => {
+    const { authority, provider, creatorCalls } = fakes();
+    const result = await processInboundEvent(event(), { config: config(), authority, provider });
+    assert.equal(result.kind, "done");
+    assert.deepEqual(creatorCalls, [["qb_acme", "user_1", "service-access-xyz"]]);
+  });
+
+  it("refuses mail once the creator is removed, demoted or deleted", async () => {
+    const { authority, provider, uploads } = fakes({ creator: { ok: true, manages: false } });
+    const result = await processInboundEvent(event(), { config: config(), authority, provider });
+    assert.equal(result.kind, "rejected");
+    if (result.kind === "rejected") assert.equal(result.code, "alias_creator_not_manager");
+    assert.equal(uploads.length, 0);
+    assert.equal((await readMessage("msg_1"))?.status, "rejected");
+  });
+
+  it("asks for redelivery when the roster can't be read right now", async () => {
+    const { authority, provider, uploads } = fakes({
+      creator: { ok: false, reason: "transient", detail: "members-503" },
+    });
+    const result = await processInboundEvent(event(), { config: config(), authority, provider });
+    assert.equal(result.kind, "retry");
+    assert.equal(uploads.length, 0);
+  });
+
+  it("reports a roster 403 as lost access and marks the address", async () => {
+    __setInboundBlobIoForTests(memoryIo());
+    await createAlias(aliasRecord());
+    const { authority, provider, uploads } = fakes({
+      creator: { ok: false, reason: "access_lost", detail: "members-403" },
+    });
+    const result = await processInboundEvent(event(), { config: config(), authority, provider });
+    assert.equal(result.kind, "rejected");
+    if (result.kind === "rejected") assert.equal(result.code, "forwarding_access_lost");
+    assert.equal(uploads.length, 0);
+    assert.ok((await readAlias(ALIAS_HASH))?.accessLostAt);
+  });
+
+  it("reports a refused service login during the re-check as credential_expired", async () => {
+    __setInboundBlobIoForTests(memoryIo());
+    await createAlias(aliasRecord());
+    const { authority, provider, uploads } = fakes({
+      creator: { ok: false, reason: "unauthorized", detail: "reauth-login-401" },
+    });
+    const result = await processInboundEvent(event(), { config: config(), authority, provider });
+    assert.equal(result.kind, "rejected");
+    if (result.kind === "rejected") assert.equal(result.code, "credential_expired");
+    assert.equal(uploads.length, 0);
+    assert.ok(!(await readAlias(ALIAS_HASH))?.accessLostAt);
   });
 
   it("stops reporting the address as healthy once an upload is refused with 403", async () => {
@@ -1596,6 +1657,80 @@ describe("ServiceAccountAuthority.uploadInvoice against a stubbed fetch", () => 
       const refused = await authority.uploadInvoice(file, "tok", "qb_acme");
       assert.equal(!refused.ok && refused.transient, true);
       if (!refused.ok) assert.equal(refused.detail, "upload-unreachable");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("ServiceAccountAuthority.creatorManages against a stubbed fetch", () => {
+  const realFetch = globalThis.fetch;
+  const authority = new ServiceAccountAuthority({ email: "svc@example.com", password: "pw" });
+  const respond = (impl: (url: string, init?: RequestInit) => Promise<Response>) => {
+    globalThis.fetch = impl as typeof globalThis.fetch;
+  };
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const roster = (members: unknown[]) => ({
+    success: true,
+    data: { owner: { userId: { _id: "u1", email: "o@x.com" }, role: "owner", inviteStatus: "accepted" }, members },
+  });
+
+  it("owner and accepted admins manage; other roles and absent users don't", async () => {
+    try {
+      respond(async () => json(roster([{ userId: { _id: "u2" }, role: "admin", inviteStatus: "accepted" }])));
+      assert.deepEqual(await authority.creatorManages("qb_acme", "u2", "tok"), { ok: true, manages: true });
+      assert.deepEqual(await authority.creatorManages("qb_acme", "u1", "tok"), { ok: true, manages: true });
+      assert.deepEqual(await authority.creatorManages("qb_acme", "u3", "tok"), { ok: true, manages: false });
+
+      respond(async () => json(roster([{ userId: { _id: "u2" }, role: "accountant", inviteStatus: "accepted" }])));
+      assert.deepEqual(await authority.creatorManages("qb_acme", "u2", "tok"), { ok: true, manages: false });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("403 → access_lost; 503 → transient", async () => {
+    try {
+      respond(async () => json({}, 403));
+      assert.deepEqual(await authority.creatorManages("qb_acme", "u1", "tok"), {
+        ok: false,
+        reason: "access_lost",
+        detail: "members-403",
+      });
+      respond(async () => json({}, 503));
+      const out = await authority.creatorManages("qb_acme", "u1", "tok");
+      assert.equal(!out.ok && out.reason, "transient");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("401 and a refused fresh login → unauthorized", async () => {
+    try {
+      // Both the roster and the fresh login refuse.
+      respond(async () => json({}, 401));
+      assert.deepEqual(await authority.creatorManages("qb_acme", "u1", "tok"), {
+        ok: false,
+        reason: "unauthorized",
+        detail: "reauth-login-401",
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("401, then a fresh login, then the roster → ok", async () => {
+    __setInboundBlobIoForTests(memoryIo());
+    const tokens: string[] = [];
+    try {
+      respond(async (url, init) => {
+        if (url.endsWith("/auth/login")) return json({ data: { accessToken: "fresh" } });
+        const auth = String((init?.headers as Record<string, string>)?.Authorization ?? "");
+        tokens.push(auth);
+        return auth === "Bearer fresh" ? json(roster([])) : json({}, 401);
+      });
+      assert.deepEqual(await authority.creatorManages("qb_acme", "u1", "stale"), { ok: true, manages: true });
+      assert.deepEqual(tokens, ["Bearer stale", "Bearer fresh"]);
     } finally {
       globalThis.fetch = realFetch;
     }
