@@ -141,6 +141,13 @@ export const createRemoteApp = (config: Config): express.Express => {
   );
 
   // ── Login page (the /authorize step redirects here) ──
+  const redirectHostOf = (uri: string): string | undefined => {
+    try {
+      return new URL(uri).host;
+    } catch {
+      return undefined;
+    }
+  };
   app.get("/login", async (req: Request, res: Response) => {
     const token = String(req.query.req ?? "");
     if (!token) {
@@ -158,6 +165,7 @@ export const createRemoteApp = (config: Config): express.Express => {
             reqToken: token,
             webUrl: config.webUrl,
             clientName: client?.client_name,
+            redirectHost: redirectHostOf(loginReq.redirect_uri),
           }),
         );
     } catch {
@@ -212,6 +220,7 @@ export const createRemoteApp = (config: Config): express.Express => {
               reqToken: token,
               webUrl: config.webUrl,
               clientName: client?.client_name,
+              redirectHost: redirectHostOf(loginReq.redirect_uri),
               error: userError,
             }),
           );

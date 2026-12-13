@@ -31,7 +31,12 @@ import {
 } from "./attachment";
 import { deriveAuthResults } from "./authResults";
 import { evaluateScan, readScanVerdicts } from "./scanVerdict";
-import { authorizeInboundSender, isAutomatedMessage, type SenderFacts } from "./authorization";
+import {
+  authenticatedSenders,
+  authorizeInboundSender,
+  isAutomatedMessage,
+  type SenderFacts,
+} from "./authorization";
 import type { InboundEmailConfig } from "./config";
 import type { IngestAuthority } from "./ingest";
 import { extractHeaders, readDisposition } from "./providers/resend";
@@ -329,6 +334,17 @@ export async function processInboundEvent(
     return { kind: "rejected", code: decision.code, correlationId, detail: decision.detail };
   }
 
+  // C-06: the allow-listed address must be the one the pinned header authenticated.
+  const allowed = allowedSenderSet(alias);
+  const bound = authenticatedSenders(derived.passes, derived.diagnostics.trust === "verified", envelopeSender, fromAddress)
+    .some((address) => allowed.has(address.toLowerCase()));
+  if (!bound) {
+    record = { ...record, senderEmail: envelopeSender ?? fromAddress ?? null };
+    const detail = "sender not authenticated (From needs DMARC or aligned DKIM, Return-Path needs SPF, from the pinned authserv-id)";
+    await finish("rejected", "authentication_failed", detail, alias);
+    return { kind: "rejected", code: "authentication_failed", correlationId, detail };
+  }
+
   record = { ...record, senderEmail: decision.senderEmail, status: "processing" };
   await saveMessage(record);
   await touchAliasUsed(alias.tokenHash);
@@ -390,6 +406,26 @@ export async function processInboundEvent(
     return retry(acquired.detail);
   }
   const accessToken = acquired.accessToken;
+
+  // H-06: the address speaks for whoever set it up, so they must still run this company.
+  const creator = await authority.creatorManages(alias.qbConnectionId, alias.userId, accessToken);
+  if (!creator.ok) {
+    if (creator.reason === "transient") {
+      record = { ...record, detail: creator.detail };
+      return retry(creator.detail);
+    }
+    if (creator.reason === "unauthorized") {
+      await finish("rejected", "credential_expired", creator.detail, alias);
+      return { kind: "rejected", code: "credential_expired", correlationId };
+    }
+    await setAliasAccessLost(alias.tokenHash, true);
+    await finish("rejected", "forwarding_access_lost", creator.detail, alias);
+    return { kind: "rejected", code: "forwarding_access_lost", correlationId };
+  }
+  if (!creator.manages) {
+    await finish("rejected", "alias_creator_not_manager", null, alias);
+    return { kind: "rejected", code: "alias_creator_not_manager", correlationId };
+  }
 
   // ── 10. Per attachment: download, validate, ingest ────────────────────────
   const downloadUrlById = new Map(metas.map((meta) => [meta.id, meta.downloadUrl]));
@@ -649,20 +685,11 @@ async function resolveSenderFacts(
   envelopeSender: string | null,
   fromAddress: string | null,
 ): Promise<SenderFacts | null> {
-  // EITHER address may satisfy the allow-list.
-  //
-  // This used to take Return-Path and fall back to From only when Return-Path
-  // was unparseable. That quietly rejected legitimate senders: corporate mail
-  // gateways, relays and mailing lists routinely rewrite Return-Path to a
-  // bounce-handling address, so we were comparing something like
-  // `bounces+123@gateway.example` against the allow-list and refusing an
-  // accountant whose From was perfectly correct.
-  //
-  // Accepting a From match is sound here because it is not the only gate: the
-  // message must ALSO pass the email-authentication policy below, and with
-  // INBOUND_REQUIRE_EMAIL_AUTH on (production) that means DMARC verified the
-  // From domain. Sender identity and sender authenticity stay separate checks;
-  // both still have to pass.
+  // This is ONLY the allow-list match: either address may satisfy it, because
+  // corporate gateways, relays and mailing lists routinely rewrite Return-Path
+  // to a bounce address while From stays correct. Whether the matched address
+  // is one the pinned Authentication-Results header actually authenticated is
+  // checked separately in processInboundEvent (`authenticatedSenders`, C-06).
   const envelopeCandidate = normalizeEmailAddress(envelopeSender);
   const fromCandidate = normalizeEmailAddress(fromAddress);
   const candidates = [envelopeCandidate, fromCandidate].filter(
@@ -673,16 +700,7 @@ async function resolveSenderFacts(
   const authorized = aliasAuthorizedSenders(alias);
   if (authorized.length === 0) return null;
 
-  // Lowercased on both sides. RFC 5321 makes the local-part case-sensitive and
-  // normalizeEmailAddress rightly preserves it, but these are our own users'
-  // real mailboxes at providers that all treat local-parts case-insensitively,
-  // and mail clients rewrite case freely — so `Nikhil@corp.com` must match a
-  // stored `nikhil@corp.com` rather than being refused.
-  const allowed = new Set(
-    authorized
-      .map((candidate) => normalizeEmailAddress(candidate)?.toLowerCase())
-      .filter((value): value is string => Boolean(value)),
-  );
+  const allowed = allowedSenderSet(alias);
   const matches = candidates.some((candidate) => allowed.has(candidate.toLowerCase()));
   if (!matches) {
     // Deliberately the same answer an unknown address gets: never reveal whether
@@ -702,6 +720,19 @@ async function resolveSenderFacts(
     active: true,
     uploadableWorkspaceIds: [alias.qbConnectionId],
   };
+}
+
+function allowedSenderSet(alias: AliasRecord): Set<string> {
+  // Lowercased on both sides. RFC 5321 makes the local-part case-sensitive and
+  // normalizeEmailAddress rightly preserves it, but these are our own users'
+  // real mailboxes at providers that all treat local-parts case-insensitively,
+  // and mail clients rewrite case freely — so `Nikhil@corp.com` must match a
+  // stored `nikhil@corp.com` rather than being refused.
+  return new Set(
+    aliasAuthorizedSenders(alias)
+      .map((candidate) => normalizeEmailAddress(candidate)?.toLowerCase())
+      .filter((value): value is string => Boolean(value)),
+  );
 }
 
 /** Owner plus any explicitly added senders. */

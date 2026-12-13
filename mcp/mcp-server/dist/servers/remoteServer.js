@@ -111,6 +111,14 @@ export const createRemoteApp = (config) => {
         resourceName: "Savetrix",
     }));
     // ── Login page (the /authorize step redirects here) ──
+    const redirectHostOf = (uri) => {
+        try {
+            return new URL(uri).host;
+        }
+        catch {
+            return undefined;
+        }
+    };
     app.get("/login", async (req, res) => {
         const token = String(req.query.req ?? "");
         if (!token) {
@@ -127,6 +135,7 @@ export const createRemoteApp = (config) => {
                 reqToken: token,
                 webUrl: config.webUrl,
                 clientName: client?.client_name,
+                redirectHost: redirectHostOf(loginReq.redirect_uri),
             }));
         }
         catch {
@@ -180,6 +189,7 @@ export const createRemoteApp = (config) => {
                 reqToken: token,
                 webUrl: config.webUrl,
                 clientName: client?.client_name,
+                redirectHost: redirectHostOf(loginReq.redirect_uri),
                 error: userError,
             }));
         }

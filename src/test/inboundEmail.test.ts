@@ -8,6 +8,7 @@
 // Run with: npm test
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { readInboundConfig } from "../lib/inboundEmail/config";
 
 import {
   domainOf,
@@ -29,6 +30,7 @@ import {
   slugifyCompanyName,
 } from "../lib/inboundEmail/alias";
 import {
+  authenticatedSenders,
   authorizeInboundSender,
   evaluateEmailAuthentication,
   isAutomatedMessage,
@@ -1086,5 +1088,97 @@ describe("idempotency and retry classification", () => {
     assert.equal(nextRetryDelaySeconds(3), 1500);
     assert.equal(nextRetryDelaySeconds(5), null);
     assert.ok((nextRetryDelaySeconds(4) ?? 0) <= 6 * 60 * 60);
+  });
+});
+
+// ==============================
+// C-06: WHICH ADDRESSES THE PINNED HEADER AUTHENTICATED
+// ==============================
+
+describe("authenticatedSenders", () => {
+  const RP = "nikhil@savetrix.com";
+  const FROM = "billing@savetrix.com";
+
+  it("binds nothing when the header is not trusted", () => {
+    assert.deepEqual(authenticatedSenders([{ method: "dmarc", domain: "savetrix.com", mailbox: null }], false, RP, FROM), []);
+  });
+
+  it("excludes From when DMARC passed for another domain", () => {
+    const out = authenticatedSenders([{ method: "dmarc", domain: "attacker.com", mailbox: null }], true, RP, FROM);
+    assert.ok(!out.includes(FROM));
+  });
+
+  it("excludes the Return-Path when SPF passed for another domain", () => {
+    const out = authenticatedSenders([{ method: "spf", domain: "attacker.com", mailbox: null }], true, RP, FROM);
+    assert.ok(!out.includes(RP));
+  });
+
+  it("excludes the Return-Path when the SPF pass names no domain", () => {
+    assert.deepEqual(authenticatedSenders([{ method: "spf", domain: null, mailbox: null }], true, RP, FROM), []);
+  });
+
+  it("excludes the Return-Path when SPF vouched for another mailbox on its domain", () => {
+    const out = authenticatedSenders(
+      [{ method: "spf", domain: "gmail.com", mailbox: "attacker@gmail.com" }],
+      true,
+      "nikhil@gmail.com",
+      null,
+    );
+    assert.deepEqual(out, []);
+  });
+
+  it("includes the Return-Path when SPF vouched for that mailbox, case-insensitively", () => {
+    const out = authenticatedSenders(
+      [{ method: "spf", domain: "savetrix.com", mailbox: "nikhil@savetrix.com" }],
+      true,
+      "Nikhil@savetrix.com",
+      null,
+    );
+    assert.deepEqual(out, ["Nikhil@savetrix.com"]);
+  });
+
+  it("includes the Return-Path on a domain-only SPF identity", () => {
+    const out = authenticatedSenders([{ method: "spf", domain: "savetrix.com", mailbox: null }], true, RP, null);
+    assert.deepEqual(out, [RP]);
+  });
+
+  it("includes From on DKIM aligned by subdomain or parent, either way", () => {
+    for (const domain of ["mail.savetrix.com", "savetrix.com"]) {
+      const out = authenticatedSenders([{ method: "dkim", domain, mailbox: null }], true, null, "nikhil@savetrix.com");
+      assert.deepEqual(out, ["nikhil@savetrix.com"], domain);
+    }
+    const parent = authenticatedSenders([{ method: "dkim", domain: "savetrix.com", mailbox: null }], true, null, "a@mail.savetrix.com");
+    assert.deepEqual(parent, ["a@mail.savetrix.com"]);
+    const unaligned = authenticatedSenders([{ method: "dkim", domain: "attacker.com", mailbox: null }], true, null, FROM);
+    assert.deepEqual(unaligned, []);
+  });
+});
+
+describe("readInboundConfig", () => {
+  it("refuses to run without INBOUND_EXPECTED_AUTHSERV_ID", () => {
+    const saved = { ...process.env };
+    try {
+      Object.assign(process.env, {
+        INBOUND_EMAIL_DOMAIN: "invoice.example.com",
+        INBOUND_PROVIDER_API_KEY: "re_test",
+        INBOUND_WEBHOOK_SIGNING_SECRET: "whsec_test",
+        INBOUND_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("hex"),
+        INBOUND_SERVICE_EMAIL: "svc@example.com",
+        INBOUND_SERVICE_PASSWORD: "pw",
+      });
+      delete process.env.INBOUND_EMAIL_PROVIDER;
+      delete process.env.INBOUND_EXPECTED_AUTHSERV_ID;
+      const outcome = readInboundConfig();
+      assert.equal(outcome.ok, false);
+      if (!outcome.ok) assert.deepEqual(outcome.missing, ["INBOUND_EXPECTED_AUTHSERV_ID"]);
+
+      process.env.INBOUND_EXPECTED_AUTHSERV_ID = "mx.resend.com";
+      const pinned = readInboundConfig();
+      assert.equal(pinned.ok, true);
+      if (pinned.ok) assert.equal(pinned.config.expectedAuthservId, "mx.resend.com");
+    } finally {
+      for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+      Object.assign(process.env, saved);
+    }
   });
 });

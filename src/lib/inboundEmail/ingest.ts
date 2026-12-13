@@ -23,11 +23,11 @@
 // ── THE SEAM ─────────────────────────────────────────────────────────────────
 // `IngestAuthority` exists so the credential story can change without touching
 // the pipeline — and it has now earned that twice over. Swapping to a backend
-// service credential later means writing one more implementation of these two
+// service credential later means writing one more implementation of these
 // methods; pipeline.ts never learns of it.
 import { SAVETRIX_API_BASE_URL } from "./config";
 import { classifyHttpFailure } from "./idempotency";
-import { getServiceAccessToken, type ServiceCredentials } from "./serviceAccount";
+import { getServiceAccessToken, readCreatorManages, type ServiceCredentials } from "./serviceAccount";
 
 const UPLOAD_TIMEOUT_MS = 60_000;
 
@@ -41,6 +41,16 @@ export type AcquireOutcome =
   | { ok: false; reason: "unauthorized"; detail: string }
   /** Upstream problem. Worth another delivery attempt. */
   | { ok: false; reason: "transient"; detail: string };
+
+/**
+ * Whether the alias's creator still runs the company (H-06). `unauthorized` is
+ * the service account's own login being refused (reported as
+ * `credential_expired`); `access_lost` is the company refusing the service
+ * account (403/404, reported as `forwarding_access_lost`).
+ */
+export type CreatorCheck =
+  | { ok: true; manages: boolean }
+  | { ok: false; reason: "transient" | "unauthorized" | "access_lost"; detail: string };
 
 export type UploadOutcome =
   | { ok: true; invoiceId: string | null }
@@ -96,11 +106,13 @@ export interface IngestFile {
  *
  * Deliberately narrow, and deliberately says nothing about HOW the token is
  * obtained: any future mechanism (service credential, signed assertion, a
- * backend-internal call) satisfies the same two operations.
+ * backend-internal call) satisfies the same three operations.
  */
 export interface IngestAuthority {
   /** A token able to upload into this company. */
   acquire(qbConnectionId: string): Promise<AcquireOutcome>;
+  /** Whether `userId` is still this company's owner or an accepted admin. */
+  creatorManages(qbConnectionId: string, userId: string, accessToken: string): Promise<CreatorCheck>;
   uploadInvoice(
     file: IngestFile,
     accessToken: string,
@@ -178,9 +190,9 @@ export class ServiceAccountAuthority implements IngestAuthority {
    * Membership in the company is established when the user turns forwarding on
    * (serviceAccount.ensureServiceMembership), not here — inviting needs the
    * OWNER's token, and the owner is only present at that moment. If membership
-   * were later removed, the upload below returns 403 and reports itself; there
-   * is no point paying for a membership probe on every message to discover
-   * something the upload tells us anyway.
+   * were later removed, the upload below returns 403 and reports itself. A
+   * roster read does now happen on every message, but in creatorManages, to
+   * re-check the alias's creator (H-06), not here.
    */
   async acquire(_qbConnectionId: string): Promise<AcquireOutcome> {
     const outcome = await getServiceAccessToken(this.credentials);
@@ -188,6 +200,33 @@ export class ServiceAccountAuthority implements IngestAuthority {
     return outcome.reason === "unauthorized"
       ? { ok: false, reason: "unauthorized", detail: outcome.detail }
       : { ok: false, reason: "transient", detail: outcome.detail };
+  }
+
+  /**
+   * Whether the alias's creator is still the owner or an accepted admin, read
+   * from the company roster with the service account. A refused cached token
+   * gets one fresh login, as in uploadInvoice.
+   */
+  async creatorManages(qbConnectionId: string, userId: string, accessToken: string): Promise<CreatorCheck> {
+    let read = await readCreatorManages(accessToken, qbConnectionId, userId);
+    if (read?.status === 401) {
+      const refreshed = await getServiceAccessToken(this.credentials, { forceRefresh: true });
+      if (!refreshed.ok) {
+        return {
+          ok: false,
+          reason: refreshed.reason === "unauthorized" ? "unauthorized" : "transient",
+          detail: `reauth-${refreshed.detail}`,
+        };
+      }
+      read = await readCreatorManages(refreshed.accessToken, qbConnectionId, userId);
+    }
+    if (!read) return { ok: false, reason: "transient", detail: "members-unreachable" };
+    if (read.status < 400) return { ok: true, manages: read.manages };
+    if (read.status === 401) return { ok: false, reason: "unauthorized", detail: "members-401" };
+    if (classifyHttpFailure(read.status) === "retryable") {
+      return { ok: false, reason: "transient", detail: `members-${read.status}` };
+    }
+    return { ok: false, reason: "access_lost", detail: `members-${read.status}` };
   }
 
   /**

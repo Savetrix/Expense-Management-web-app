@@ -43,9 +43,9 @@ export async function authorizeAliasRequest(request: Request): Promise<AliasAuth
   }
 
   if (outcome.kind === "unavailable") {
-    // Fail closed on a genuinely unknown caller. A missing EMAIL no longer
-    // lands here — identity.ts returns it as null and the create route falls
-    // back to a client-supplied address (see that file's ABOUT THE EMAIL note).
+    // Fail closed on a genuinely unknown caller. A missing EMAIL does not
+    // land here — identity.ts returns it as null and the create route refuses
+    // it with 400 (see that file's ABOUT THE EMAIL note).
     console.log("[inbound] identity unavailable:", outcome.reason);
     return {
       ok: false,

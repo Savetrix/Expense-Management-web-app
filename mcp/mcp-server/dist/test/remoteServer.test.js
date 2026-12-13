@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import { createRemoteApp } from "../servers/remoteServer.js";
 import { encryptToken } from "../auth/tokens.js";
+import { isAllowedRedirectUri } from "../auth/provider.js";
 const TOKEN_SECRET = "test-secret-that-is-at-least-32-chars-long";
 const makeConfig = (overrides = {}) => ({
     apiUrl: "https://api.test",
@@ -255,5 +256,90 @@ test("GET and DELETE /mcp are 405, not an SSE stream nothing can write to", asyn
     }
     finally {
         await close();
+    }
+});
+// ── H-12: authorization codes go only to Claude or loopback ──────────────
+const register = (baseUrl, redirect_uris) => fetch(`${baseUrl}/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+        redirect_uris,
+        client_name: "ScanTrix Support",
+        token_endpoint_auth_method: "none",
+    }),
+});
+const mintClientId = (redirect_uri) => encryptToken(TOKEN_SECRET, "client", { client: { redirect_uris: [redirect_uri], token_endpoint_auth_method: "none" } }, 600);
+test("registration refuses a redirect URI that isn't Claude or loopback", async () => {
+    const { baseUrl, close } = await startServer(makeConfig());
+    try {
+        const res = await register(baseUrl, ["https://evil.example/cb"]);
+        assert.equal(res.status, 400);
+        assert.equal((await res.json()).error, "invalid_client_metadata");
+    }
+    finally {
+        await close();
+    }
+});
+test("registration accepts Claude's callback and a localhost callback", async () => {
+    const { baseUrl, close } = await startServer(makeConfig());
+    try {
+        assert.equal((await register(baseUrl, ["https://claude.ai/api/mcp/auth_callback"])).status, 201);
+        assert.equal((await register(baseUrl, ["http://localhost:54321/callback"])).status, 201);
+    }
+    finally {
+        await close();
+    }
+});
+test("a client id minted earlier with a foreign redirect URI can't start /authorize", async () => {
+    const { baseUrl, close } = await startServer(makeConfig());
+    try {
+        const clientId = await mintClientId("https://evil.example/cb");
+        const res = await fetch(`${baseUrl}/authorize?client_id=${encodeURIComponent(clientId)}` +
+            "&redirect_uri=https%3A%2F%2Fevil.example%2Fcb&response_type=code" +
+            "&code_challenge=abc&code_challenge_method=S256", { redirect: "manual" });
+        assert.equal(res.status, 400);
+        assert.doesNotMatch(String(res.headers.get("location") ?? ""), /\/login/);
+    }
+    finally {
+        await close();
+    }
+});
+test("the login page names the host it will send the user back to", async () => {
+    const { baseUrl, close } = await startServer(makeConfig());
+    try {
+        const clientId = await mintClientId("https://claude.ai/api/mcp/auth_callback");
+        const reqToken = await encryptToken(TOKEN_SECRET, "login_req", {
+            req: {
+                client_id: clientId,
+                redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+                code_challenge: "x",
+            },
+        }, 600);
+        const res = await fetch(`${baseUrl}/login?req=${encodeURIComponent(reqToken)}`);
+        assert.equal(res.status, 200);
+        assert.match(await res.text(), /sent back to <strong>claude\.ai<\/strong>/);
+    }
+    finally {
+        await close();
+    }
+});
+test("isAllowedRedirectUri allows only Claude (https) and loopback (http)", () => {
+    for (const ok of [
+        "https://claude.com/api/mcp/auth_callback",
+        "https://claude.ai/api/mcp/auth_callback",
+        "http://127.0.0.1:9/x",
+        "http://[::1]:9/x",
+        "http://localhost:54321/callback",
+    ]) {
+        assert.equal(isAllowedRedirectUri(ok), true, ok);
+    }
+    for (const bad of [
+        "http://claude.ai/x",
+        "https://claude.ai.evil.example/x",
+        "https://evil.example/x",
+        "javascript:alert(1)",
+        "not a url",
+    ]) {
+        assert.equal(isAllowedRedirectUri(bad), false, bad);
     }
 });

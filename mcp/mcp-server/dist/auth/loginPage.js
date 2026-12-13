@@ -99,6 +99,7 @@ export const loginPage = (opts) => {
     <div class="card-header">
       <h1 class="card-title">Welcome back</h1>
       <p class="card-sub">Sign in to connect <strong>${app}</strong> to your ScanTrix account.</p>
+      ${opts.redirectHost ? `<p class="card-sub">After you sign in you'll be sent back to <strong>${esc(opts.redirectHost)}</strong>.</p>` : ""}
     </div>
 
     ${opts.error ? `<div class="err">${esc(opts.error)}</div>` : ""}
