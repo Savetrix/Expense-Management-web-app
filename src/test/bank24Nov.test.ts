@@ -389,12 +389,13 @@ describe("24 Nov, on the database", { skip: URL ? false : "BANK_TEST_MONGODB_URI
     assert.equal(asked, 0);
   });
 
-  it("feature switches: off by default, on per company, other companies untouched", async () => {
-    assert.deepEqual(await readFeatures(db, QB), { aiPrefill: false, receiptWarning: false, autoMatch: false, transferSuggestions: false, newDashboard: false });
-    await setFeatures(db, { qbConnectionId: QB, userId: "u1", features: { transferSuggestions: true, aiPrefill: true, bogus: true } });
-    assert.equal((await readFeatures(db, QB)).transferSuggestions, true);
-    assert.equal((await readFeatures(db, QB)).receiptWarning, false);
-    assert.equal((await readFeatures(db, OTHER)).transferSuggestions, false);
+  it("feature switches (14 Dec): the four bank features on unless switched off, the new Dashboard off unless switched on; per company", async () => {
+    assert.deepEqual(await readFeatures(db, QB), { aiPrefill: true, receiptWarning: true, autoMatch: true, transferSuggestions: true, newDashboard: false });
+    await setFeatures(db, { qbConnectionId: QB, userId: "u1", features: { transferSuggestions: false, newDashboard: true, bogus: true } });
+    assert.equal((await readFeatures(db, QB)).transferSuggestions, false);
+    assert.equal((await readFeatures(db, QB)).newDashboard, true);
+    assert.equal((await readFeatures(db, QB)).receiptWarning, true, "the others keep their value");
+    assert.deepEqual(await readFeatures(db, OTHER), { aiPrefill: true, receiptWarning: true, autoMatch: true, transferSuggestions: true, newDashboard: false }, "another company is untouched");
     await setFeatures(db, { qbConnectionId: QB, userId: "u1", features: { aiPrefill: false } });
     assert.equal((await readFeatures(db, QB)).aiPrefill, false);
   });

@@ -255,7 +255,7 @@ export interface PayeeLinkDoc {
   linkedAt: Date;
 }
 
-/** newDashboard (30 Nov): the chat-first Dashboard and the Invoices top row; not on the Autopilot panel. */
+/** newDashboard (30 Nov): the chat-first Dashboard and the Invoices top row; switch on Autopilot > Settings (14 Dec). */
 export type FeatureKey = "aiPrefill" | "receiptWarning" | "autoMatch" | "transferSuggestions" | "newDashboard";
 
 export interface SuggestionSettingsDoc {
@@ -270,7 +270,7 @@ export interface SuggestionSettingsDoc {
   lastLiveAt?: Date;
   /** The last read of the company's books (history.ts). */
   historyImport?: HistoryImportStatus | null;
-  /** Per-company feature switches, each off until switched on for this company (settings.ts FEATURE_KEYS). */
+  /** Per-company feature switches (settings.ts FEATURE_KEYS): bank features on unless switched off, newDashboard off unless switched on. */
   features?: Partial<Record<FeatureKey, boolean>>;
   updatedBy: string;
   updatedAt: Date;
