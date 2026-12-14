@@ -24,9 +24,9 @@ export async function setAutoClassification(db: Db, args: { qbConnectionId: stri
 
 /**
  * The 24 Nov features, each switchable per company without a code change (in
- * case one causes trouble in beta). 14 Dec, going live: the four bank features
- * are ON unless switched off for a company (as on scantrix.ai since 8 Dec, so
- * nobody loses them on the release); the new Dashboard is OFF unless switched on.
+ * case one causes trouble). Since 14 Dec all are ON unless an owner or admin
+ * switches one off for a company on Autopilot > Settings: the bank features as
+ * on scantrix.ai since 8 Dec, and the new Dashboard for every company (Saurabh).
  *   aiPrefill           — the best suggestion shown in the boxes with an AI sign
  *   receiptWarning      — "Post it anyway?" when nothing is attached
  *   autoMatch           — suggested bill matches, open bills read from QuickBooks/Xero, "Post bill and pay"
@@ -35,12 +35,10 @@ export async function setAutoClassification(db: Db, args: { qbConnectionId: stri
  */
 export const FEATURE_KEYS: FeatureKey[] = ["aiPrefill", "receiptWarning", "autoMatch", "transferSuggestions", "newDashboard"];
 export type Features = Record<FeatureKey, boolean>;
-/** Switches a company gets only once they are switched on for it. */
-const OFF_UNLESS_ON: Partial<Record<FeatureKey, true>> = { newDashboard: true };
 
 export async function readFeatures(db: Db, qbConnectionId: string): Promise<Features> {
   const doc = await db.suggestionSettings.findOne({ _id: qbConnectionId }, { projection: { features: 1 } });
-  return Object.fromEntries(FEATURE_KEYS.map((k) => [k, k in OFF_UNLESS_ON ? doc?.features?.[k] === true : doc?.features?.[k] !== false])) as Features;
+  return Object.fromEntries(FEATURE_KEYS.map((k) => [k, doc?.features?.[k] !== false])) as Features;
 }
 
 /** Saves the switches given (unknown keys ignored); the others keep their value. */

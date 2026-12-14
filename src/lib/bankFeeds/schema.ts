@@ -270,7 +270,7 @@ export interface SuggestionSettingsDoc {
   lastLiveAt?: Date;
   /** The last read of the company's books (history.ts). */
   historyImport?: HistoryImportStatus | null;
-  /** Per-company feature switches (settings.ts FEATURE_KEYS): bank features on unless switched off, newDashboard off unless switched on. */
+  /** Per-company feature switches (settings.ts FEATURE_KEYS): each on unless switched off for the company. */
   features?: Partial<Record<FeatureKey, boolean>>;
   updatedBy: string;
   updatedAt: Date;

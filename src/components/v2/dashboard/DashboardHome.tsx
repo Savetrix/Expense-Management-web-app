@@ -8,6 +8,7 @@ import { capitalizeWords } from "@/lib/textFormat";
 import { useAppSelector } from "@/store/hooks";
 
 import { AttentionList, waitingTotal } from "./AttentionList";
+import { ConnectionBanner } from "./ConnectionBanner";
 import { DashboardChatBox } from "./DashboardChatBox";
 import { DashboardCharts } from "./DashboardCharts";
 import { RecentChats } from "./RecentChats";
@@ -56,6 +57,9 @@ export function DashboardHome() {
           {TODAY.format(new Date())}
         </p>
       </header>
+
+      {/* A broken or missing accounting connection, with one click to fix it (as on the old Dashboard). */}
+      <ConnectionBanner />
 
       <div className={`${COLUMNS} lg:items-start`}>
         <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-[var(--space-lg)]">
