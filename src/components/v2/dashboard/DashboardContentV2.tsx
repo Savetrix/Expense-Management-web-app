@@ -35,7 +35,6 @@ import {
   scanInvoice,
 } from "@/store/invoice/invoiceApi";
 import {
-  connectQuickBooks,
   fetchQuickBooksAccounts,
   fetchQuickBooksTaxCodes,
   fetchQuickBooksVendors,
@@ -56,6 +55,7 @@ import { requestExpandTransition } from "@/lib/pageTransition";
 import { setSelectedInvoice } from "@/store/invoice/invoiceSlice";
 import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
+import { ConnectionBanner } from "./ConnectionBanner";
 import { BrandIcon } from "@/components/icons/BrandIcon";
 import { isRejectedInvoice } from "@/lib/outcomeMix";
 import { WEEKLY_SCAN_WEEKS, computeWeeklyScans } from "@/lib/weeklyScans";
@@ -214,15 +214,7 @@ export function DashboardContentV2() {
   const rejectedCount = useMemo(() => failedInvoices.filter(isRejectedInvoice).length, [failedInvoices]);
   const { connected, statusLoading, qbConnectionId, disconnectReason } =
     useAppSelector((state) => state.quickBooks);
-  const needsReconnect = disconnectReason === "reconnect_required";
 
-  // Holds the last settled decision while a status/connections check is in
-  // flight — every such check (Sync now, the shell's connections refresh)
-  // flips statusLoading, which made the Connect banner blink out and back in.
-  const [showConnectBanner, setShowConnectBanner] = useState(!statusLoading && !connected);
-  if (!statusLoading && showConnectBanner !== !connected) {
-    setShowConnectBanner(!connected);
-  }
 
   const needsEntitySelection = connected && !qbConnectionId;
 
@@ -232,40 +224,6 @@ export function DashboardContentV2() {
     await dispatch(getInvoices());
     setLastSyncedAt(Date.now());
   }, [dispatch]);
-
-  const handleConnectQuickBooks = async () => {
-    if (!accessToken || connectingQB) return;
-    // Nothing connected yet: the user picks QuickBooks or Xero on Integrations.
-    // Reconnect re-authorises the active connection with its own software.
-    if (!(needsReconnect && qbConnectionId)) {
-      router.push("/accounting-software");
-      return;
-    }
-    setConnectingQB(true);
-    try {
-      const result = await dispatch(connectQuickBooks({ accessToken, qbConnectionId }));
-      if (connectQuickBooks.fulfilled.match(result)) {
-        const authUrl = result.payload?.data?.authUrl;
-        if (authUrl) {
-          window.location.href = authUrl;
-          return;
-        }
-        showToast(
-          `Could not start ${provider.name} connection. Please try again.`,
-          "error",
-        );
-      } else {
-        showToast(
-          typeof result.payload === "string"
-            ? result.payload
-            : `Could not start ${provider.name} connection.`,
-          "error",
-        );
-      }
-    } finally {
-      setConnectingQB(false);
-    }
-  };
 
   useEffect(() => {
     if (!qbConnectionId) return;
@@ -401,34 +359,7 @@ export function DashboardContentV2() {
   return (
     <div className="mx-auto grid w-full grid-cols-1 gap-[var(--space-lg)] p-[var(--space-lg)] sm:grid-cols-2 lg:grid-cols-6 lg:items-start">
       <div className="flex min-w-0 flex-col gap-[var(--space-md)] sm:col-span-2 lg:col-span-4">
-        {showConnectBanner && (
-          <button
-            type="button"
-            onClick={handleConnectQuickBooks}
-            disabled={connectingQB}
-            className="flex items-center justify-between rounded-lg border border-status-warning-border bg-status-warning-bg p-[var(--space-md)] text-left disabled:opacity-60"
-          >
-            <div>
-              <p className="font-bold text-status-warning-text">
-                {needsReconnect
-                  ? `${provider.name} Needs Reconnecting`
-                  : "Accounting Software Not Connected"}
-              </p>
-              <p className="mt-[var(--space-xs)] text-caption text-text-secondary">
-                {connectingQB
-                  ? "Connecting…"
-                  : needsReconnect
-                    ? `${provider.name} revoked access to this connection. Reconnect to resume syncing and posting.`
-                    : "Connect QuickBooks or Xero to sync vendors and post invoices."}
-              </p>
-            </div>
-            <ArrowRight
-              size={20}
-              strokeWidth={2}
-              className="shrink-0 text-status-warning-text"
-            />
-          </button>
-        )}
+        <ConnectionBanner />
 
         {/* Upload + stats row — reference design puts these side by side as
             two same-height white cards, instead of the original's dropzone

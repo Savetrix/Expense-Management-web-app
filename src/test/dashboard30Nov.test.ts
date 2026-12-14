@@ -293,11 +293,11 @@ describe("Needs your attention, on the database", { skip: DB_URL ? false : "BANK
     assert.deepEqual(chat.items.map((i) => i.what), ["Invoices to review", "Reimbursements waiting for your approval"]);
   });
 
-  it("the Dashboard switch is off by default and on only for the company it's switched on for", async () => {
-    assert.equal((await readFeatures(db, QB)).newDashboard, false);
-    await setFeatures(db, { qbConnectionId: QB, userId: "u1", features: { newDashboard: true } });
+  it("the Dashboard switch is on for every company (14 Dec) and off only for the company it's switched off for", async () => {
     assert.equal((await readFeatures(db, QB)).newDashboard, true);
-    assert.equal((await readFeatures(db, OTHER)).newDashboard, false);
+    await setFeatures(db, { qbConnectionId: QB, userId: "u1", features: { newDashboard: false } });
+    assert.equal((await readFeatures(db, QB)).newDashboard, false);
+    assert.equal((await readFeatures(db, OTHER)).newDashboard, true);
   });
 
   it("speed: 2,000 bank lines and 1,000 invoices count in under a second (backend answering in 50 ms)", async () => {
