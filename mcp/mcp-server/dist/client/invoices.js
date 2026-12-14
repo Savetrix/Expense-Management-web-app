@@ -202,15 +202,31 @@ export const uploadInvoiceBytes = async (client, file) => {
     return res.data;
 };
 export const uploadInvoice = async (client, input, options = {}) => uploadInvoiceBytes(client, await resolveUploadSource(input, options));
+// The backend keeps a failed scan's raw error on the invoice (e.g. "Pipeline
+// failed: 401 Incorrect API key provided: sk-…"). An AI app would repeat it to
+// the person, key fragment included, so any such text is replaced with a
+// plain message before it leaves this server (30 Nov, round 2).
+const RAW_ERROR = /pipeline failed|api[\s_-]?key|\bsk-[\w*.…-]{2,}|\bbearer\s/i;
+export const PLAIN_READ_ERROR = "Couldn't read this invoice. Try again, or contact support.";
+export function scrubRawErrors(value) {
+    if (typeof value === "string")
+        return (RAW_ERROR.test(value) ? PLAIN_READ_ERROR : value);
+    if (Array.isArray(value))
+        return value.map(scrubRawErrors);
+    if (value && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubRawErrors(v)]));
+    }
+    return value;
+}
 export const listInvoices = async (client, args) => {
     const res = await client.api.get("/invoices", {
         params: { page: args.page ?? 1, limit: args.limit ?? 100, ...(args.status ? { status: args.status } : {}) },
     });
-    return { invoices: unwrapList(res, ["invoices"]), pagination: getPagination(res) };
+    return { invoices: scrubRawErrors(unwrapList(res, ["invoices"])), pagination: getPagination(res) };
 };
 export const getInvoice = async (client, invoiceId) => {
     const res = await client.api.get(`/invoices/${encodeURIComponent(invoiceId)}`);
-    return unwrapOne(res, ["invoice"]);
+    return scrubRawErrors(unwrapOne(res, ["invoice"]));
 };
 export const updateInvoiceExtractedData = async (client, args) => {
     const res = await client.api.patch(`/invoices/${encodeURIComponent(args.invoiceId)}`, {

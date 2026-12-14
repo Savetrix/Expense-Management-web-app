@@ -261,6 +261,22 @@ export const uploadInvoice = async (
 ): Promise<unknown> =>
   uploadInvoiceBytes(client, await resolveUploadSource(input, options));
 
+// The backend keeps a failed scan's raw error on the invoice (e.g. "Pipeline
+// failed: 401 Incorrect API key provided: sk-…"). An AI app would repeat it to
+// the person, key fragment included, so any such text is replaced with a
+// plain message before it leaves this server (30 Nov, round 2).
+const RAW_ERROR = /pipeline failed|api[\s_-]?key|\bsk-[\w*.…-]{2,}|\bbearer\s/i;
+export const PLAIN_READ_ERROR = "Couldn't read this invoice. Try again, or contact support.";
+
+export function scrubRawErrors<T>(value: T): T {
+  if (typeof value === "string") return (RAW_ERROR.test(value) ? PLAIN_READ_ERROR : value) as T;
+  if (Array.isArray(value)) return value.map(scrubRawErrors) as T;
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, scrubRawErrors(v)])) as T;
+  }
+  return value;
+}
+
 export const listInvoices = async (
   client: SavetrixClient,
   args: { page?: number; limit?: number; status?: string },
@@ -268,7 +284,7 @@ export const listInvoices = async (
   const res = await client.api.get("/invoices", {
     params: { page: args.page ?? 1, limit: args.limit ?? 100, ...(args.status ? { status: args.status } : {}) },
   });
-  return { invoices: unwrapList(res, ["invoices"]), pagination: getPagination(res) };
+  return { invoices: scrubRawErrors(unwrapList(res, ["invoices"])), pagination: getPagination(res) };
 };
 
 export const getInvoice = async (
@@ -276,7 +292,7 @@ export const getInvoice = async (
   invoiceId: string,
 ): Promise<unknown> => {
   const res = await client.api.get(`/invoices/${encodeURIComponent(invoiceId)}`);
-  return unwrapOne(res, ["invoice"]);
+  return scrubRawErrors(unwrapOne(res, ["invoice"]));
 };
 
 export const updateInvoiceExtractedData = async (

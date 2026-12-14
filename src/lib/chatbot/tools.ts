@@ -17,6 +17,25 @@ import type { ExtractedData, InvoiceRecord } from "@/store/invoice/invoiceSlice"
 import type { GLAccount, TaxCode, Vendor } from "@/store/quickBooks/quickBooksSlice";
 import { getInvoiceStatus } from "@/lib/invoiceDisplay";
 import { ConsumedOperations, mintConsentTicket, verifyConsentTicket } from "./consent";
+import { authorizeBank } from "@/lib/bankFeeds/door";
+import { pendingForChat } from "@/lib/dashboard/pending";
+import { CONTRIBUTOR_DEFAULT_PAGES } from "@/lib/pageAccess";
+import {
+  approveReimbursement,
+  checkPostBankLine,
+  checkRejectReimbursement,
+  checkRemoveTeamMember,
+  excludeBankLine,
+  listBankLines,
+  listPrepayments,
+  listReimbursementsToApprove,
+  postBankLine,
+  publishPrepayment,
+  rejectReimbursement,
+  removeTeamMember,
+  type PostBankLineArgs,
+  type ReimbursementArgs,
+} from "./workTools";
 import {
   toGLAccountChatContext,
   toInvoiceChatContext,
@@ -185,18 +204,23 @@ async function fetchAllInvoices(
   const totalPages = first.data?.data?.pagination?.totalPages || 1;
   let invoices = first.data?.data?.invoices || [];
 
-  if (totalPages > 1) {
-    const pageRequests = [];
-    for (let page = 2; page <= totalPages; page++) {
-      pageRequests.push(
-        savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, { page, ...baseParams }),
-      );
-    }
-    const rest = await Promise.all(pageRequests);
-    for (const res of rest) invoices = invoices.concat(res.data?.data?.invoices || []);
+  // A few pages at a time and at most 50 (the backend refuses 30 at once with
+  // 429); an invoice returned on two pages counts once, as in invoiceApi.ts.
+  const pages = Math.min(totalPages, 50);
+  for (let page = 2; page <= pages; page += 4) {
+    const batch = await Promise.all(
+      Array.from({ length: Math.min(4, pages - page + 1) }, (_, i) =>
+        savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, { page: page + i, ...baseParams }),
+      ),
+    );
+    for (const res of batch) invoices = invoices.concat(res.data?.data?.invoices || []);
   }
 
-  return invoices;
+  const seen = new Set<string>();
+  // The backend ignores ?status=, so the status is checked here too.
+  return invoices.filter(
+    (invoice) => (!status || invoice.postedStatus === status) && (!invoice._id || (seen.has(invoice._id) ? false : (seen.add(invoice._id), true))),
+  );
 }
 
 // "2026-01-31" parses as UTC midnight, so comparing an invoice timestamped
@@ -379,17 +403,23 @@ export async function listVendors(
   return { vendors: vendors.slice(0, MAX_RESULTS_RETURNED).map(toVendorChatContext), totalMatched: vendors.length };
 }
 
+// A chart can have hundreds of accounts: the model searches by name, so the
+// account a person names is always in the answer.
+const GL_LIST_MAX = 200;
+
 export async function listGLAccounts(
   accessToken: string,
   qbConnectionId: string,
+  args: { search?: string } = {},
 ): Promise<{ accounts: GLAccountChatContext[]; totalMatched: number }> {
   const res = await savetrixGet<{ data?: { accounts?: GLAccount[] } }>(
     "/quickbooks/accounts",
     accessToken,
     qbConnectionId,
   );
-  const accounts = res.data?.data?.accounts || [];
-  return { accounts: accounts.slice(0, MAX_RESULTS_RETURNED).map(toGLAccountChatContext), totalMatched: accounts.length };
+  const search = typeof args.search === "string" ? args.search.trim().toLowerCase() : "";
+  const accounts = (res.data?.data?.accounts || []).filter((a) => !search || (a.name ?? "").toLowerCase().includes(search));
+  return { accounts: accounts.slice(0, GL_LIST_MAX).map(toGLAccountChatContext), totalMatched: accounts.length };
 }
 
 export async function listTaxCodes(
@@ -773,6 +803,120 @@ function isGLAccount(value: unknown): value is GLAccount {
   return Boolean(value) && typeof value === "object" && typeof (value as GLAccount)._id === "string";
 }
 
+// ── get_pending_summary ─────────────────────────────────────────────────
+// "What's pending?" (30 Nov): the same counts as the Dashboard's "Needs your
+// attention" cards (src/lib/dashboard/pending.ts), for this person's role.
+
+export async function getPendingSummary(accessToken: string, qbConnectionId: string): Promise<unknown> {
+  return pendingForChat(accessToken, qbConnectionId);
+}
+
+// ── get_my_profile / list_team_members (30 Nov, chat brief) ─────────────
+// "What is my name?" — the chat now knows who it is talking to. Both read the
+// Team screen's own list (GET /qb-connections/:id/members) with the person's
+// own token; the plan is their own (GET /subscription). Read only: the chat
+// never changes payment or plan. No ids go back to the model.
+
+type MemberUser = { _id?: string; firstName?: string; lastName?: string; email?: string } | null | undefined;
+type MembersResponse = { data?: { owner?: { userId?: MemberUser }; members?: { userId?: MemberUser; invitedEmail?: string; role?: string; inviteStatus?: string; isForwardingService?: boolean }[] } };
+
+const fullName = (u: MemberUser) => [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim();
+
+async function readMembers(accessToken: string, qbConnectionId: string) {
+  const res = await savetrixGet<MembersResponse>(`/qb-connections/${pathSegment(qbConnectionId, "qbConnectionId")}/members`, accessToken, qbConnectionId);
+  const owner = res.data?.data?.owner?.userId;
+  const members = res.data?.data?.members ?? [];
+  return [
+    ...(owner ? [{ user: owner, email: owner.email ?? null, role: "owner", status: "active" }] : []),
+    // The email-forwarding service account isn't a person (the Team screen hides it too).
+    ...members
+      .filter((m) => !m.isForwardingService)
+      .map((m) => ({ user: m.userId, email: m.userId?.email ?? m.invitedEmail ?? null, role: m.role ?? "member", status: m.inviteStatus === "accepted" ? "active" : "invited" })),
+  ];
+}
+
+export async function getMyProfile(accessToken: string, qbConnectionId: string): Promise<unknown> {
+  const door = await authorizeBank(new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } }), "paperwork");
+  if (!door.ok) return { error: door.error };
+  const [members, plan] = await Promise.all([
+    readMembers(accessToken, qbConnectionId).catch(() => null),
+    savetrixGet<{ data?: { planName?: string; status?: string; trialEndsAt?: string | null } }>("/subscription", accessToken, qbConnectionId)
+      .then((r) => r.data?.data ?? null)
+      .catch(() => null),
+  ]);
+  const me = members?.find((m) => m.user?._id === door.caller.userId);
+  return {
+    name: fullName(me?.user) || null,
+    email: me?.email ?? null,
+    company: door.connection.name,
+    roleOnThisCompany: door.connection.role,
+    accountingSoftware: door.connection.providerName,
+    plan: plan ? { name: plan.planName ?? null, status: plan.status ?? null, trialEndsAt: plan.trialEndsAt ?? null } : null,
+    note: "To change your name, email or password, open your Profile page. Plans are changed on the Plans page, not in the chat.",
+  };
+}
+
+export async function listTeamMembers(accessToken: string, qbConnectionId: string): Promise<unknown> {
+  const members = await readMembers(accessToken, qbConnectionId);
+  return {
+    count: members.length,
+    members: members.map((m) => ({ name: fullName(m.user) || null, email: m.email, role: m.role, status: m.status })),
+  };
+}
+
+// ── invite_team_member ──────────────────────────────────────────────────
+// Same request and rules as the Team screen's invite (inviteQBMember,
+// TeamMembersContentV2): owners and admins invite; only the owner invites an
+// admin. The backend takes the email and role only; the name is used in the
+// chat's confirmation and reply.
+
+export const INVITE_ROLES = ["admin", "accountant", "contributor"] as const;
+export interface InviteTeamMemberArgs {
+  name: string;
+  email: string;
+  role?: (typeof INVITE_ROLES)[number];
+  confirm?: boolean;
+}
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Checked BEFORE the confirmation gate in callTool: a missing name or email,
+ * or a role this person can't grant, is asked for or refused first, so nobody
+ * is asked to confirm an invite that can't go out. null = fine to ask.
+ */
+export async function checkInvite(accessToken: string, qbConnectionId: string, args: InviteTeamMemberArgs): Promise<{ success: false; message: string; needs?: string[] } | null> {
+  const missing = missingFields(args, ["name", "email"]);
+  if (missing.length) {
+    return { success: false, needs: missing, message: `Ask the person for the team member's ${missing.join(" and ")}, then call this tool again. Never guess it.` };
+  }
+  if (!EMAIL_SHAPE.test(args.email.trim())) return { success: false, message: "That email address doesn't look complete. Ask the person to check it." };
+  const role = args.role ?? "accountant";
+  if (!(INVITE_ROLES as readonly string[]).includes(role)) return { success: false, message: "The role must be admin, accountant or contributor." };
+  const door = await authorizeBank(new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } }), "paperwork");
+  if (!door.ok) return { success: false, message: door.error };
+  const mine = door.connection.role;
+  if (mine !== "owner" && mine !== "admin") return { success: false, message: `Only an owner or admin of ${door.connection.name} can invite team members.` };
+  if (role === "admin" && mine !== "owner") return { success: false, message: "Only the owner can invite another admin." };
+  return null;
+}
+
+export async function inviteTeamMember(accessToken: string, qbConnectionId: string, args: InviteTeamMemberArgs): Promise<unknown> {
+  const refused = await checkInvite(accessToken, qbConnectionId, args);
+  if (refused) return refused;
+  const role = args.role ?? "accountant";
+  const email = args.email.trim();
+  // A contributor gets the Team screen's default pages; no list would mean every page (pageAccess.ts).
+  const body = role === "contributor" ? { email, role, pageAccess: [...CONTRIBUTOR_DEFAULT_PAGES] } : { email, role };
+  await savetrixPost(`/qb-connections/${pathSegment(qbConnectionId, "qbConnectionId")}/members`, body, accessToken, qbConnectionId);
+  return {
+    success: true,
+    name: args.name.trim(),
+    email,
+    role,
+    note: "The invite went to this email. ScanTrix doesn't keep the name yet: the person adds it when they accept.",
+  };
+}
+
 // ── dispatcher ───────────────────────────────────────────────────────────
 
 export const TOOL_NAMES = [
@@ -793,7 +937,43 @@ export const TOOL_NAMES = [
   "create_gl_account",
   "sync_accounts",
   "sync_tax_codes",
+  "invite_team_member",
+  // ── read (30 Nov) ───────────────────────────────────────────────────────
+  "get_pending_summary",
+  "get_my_profile",
+  "list_team_members",
+  // ── the other screens' work (30 Nov, chat step 3) ────────────────────
+  "list_bank_lines",
+  "list_reimbursements_to_approve",
+  "list_prepayments",
+  "post_bank_line",
+  "exclude_bank_line",
+  "approve_reimbursement",
+  "reject_reimbursement",
+  "publish_prepayment",
+  "remove_team_member",
 ] as const;
+
+/** Tools that change something: each success writes an audit event (CallToolOptions.audit). */
+export const WRITE_TOOLS: ReadonlySet<string> = new Set([
+  "update_invoice",
+  "post_invoice_to_qb",
+  "reject_invoice",
+  "create_vendor",
+  "update_vendor",
+  "deactivate_vendor",
+  "reactivate_vendor",
+  "create_gl_account",
+  "sync_accounts",
+  "sync_tax_codes",
+  "invite_team_member",
+  "post_bank_line",
+  "exclude_bank_line",
+  "approve_reimbursement",
+  "reject_reimbursement",
+  "publish_prepayment",
+  "remove_team_member",
+]);
 
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -821,6 +1001,15 @@ export const DESTRUCTIVE_TOOLS: ReadonlySet<string> = new Set([
   "post_invoice_to_qb",
   "reject_invoice",
   "deactivate_vendor",
+  // Sends an email and grants access to the company's books (30 Nov).
+  "invite_team_member",
+  // Chat step 3: every change on the other screens asks first.
+  "post_bank_line",
+  "exclude_bank_line",
+  "approve_reimbursement",
+  "reject_reimbursement",
+  "publish_prepayment",
+  "remove_team_member",
 ]);
 
 export interface CallToolOptions {
@@ -849,6 +1038,11 @@ export interface CallToolOptions {
    * client. Only the first is used — one pending confirmation at a time.
    */
   pendingTickets?: string[];
+  /**
+   * Records a successful write (src/lib/chatbot/audit.ts). The chat route
+   * passes it with the signed-in person; absent = nothing recorded.
+   */
+  audit?: (tool: string, args: Record<string, unknown>) => Promise<void>;
 }
 
 export async function callTool(
@@ -868,6 +1062,19 @@ export async function callTool(
     // on its own. So the human's actual click, reported by the client and
     // checked here, is the authorization; the model's flag is only a hint
     // about intent. Fails closed: no click, no write.
+    // Refusals that need no click come before the Confirm button, never after it.
+    const refused =
+      name === "invite_team_member"
+        ? await checkInvite(accessToken, qbConnectionId, args as unknown as InviteTeamMemberArgs)
+        : name === "remove_team_member"
+          ? await checkRemoveTeamMember(accessToken, qbConnectionId, args as { email: string })
+          : name === "post_bank_line"
+            ? await checkPostBankLine(accessToken, qbConnectionId, args as unknown as PostBankLineArgs)
+            : name === "reject_reimbursement"
+              ? checkRejectReimbursement(args as unknown as ReimbursementArgs)
+              : null;
+    if (refused) return refused;
+
     if (DESTRUCTIVE_TOOLS.has(name)) {
       const requestId = options.requestId ?? "";
       // Factor 1 — the human actually clicked. Not expressible by the model.
@@ -920,44 +1127,85 @@ export async function callTool(
       }
     }
 
-    switch (name as ToolName) {
-      case "list_invoices":
-        return await listInvoices(accessToken, qbConnectionId, args as ListInvoicesArgs);
-      case "get_invoice_detail":
-        return await getInvoiceDetail(accessToken, qbConnectionId, args as { invoiceId: string });
-      case "summarize_spend":
-        return await summarizeSpend(accessToken, qbConnectionId, args as unknown as SummarizeSpendArgs);
-      case "list_vendors":
-        return await listVendors(accessToken, qbConnectionId, args as { status?: "active" | "inactive" });
-      case "list_gl_accounts":
-        return await listGLAccounts(accessToken, qbConnectionId);
-      case "list_tax_codes":
-        return await listTaxCodes(accessToken, qbConnectionId);
-      // ── write tools ────────────────────────────────────────────────────────
-      case "update_invoice":
-        return await updateInvoice(accessToken, qbConnectionId, args as unknown as UpdateInvoiceArgs);
-      case "post_invoice_to_qb":
-        return await postInvoiceToQuickBooks(accessToken, qbConnectionId, args as unknown as PostInvoiceToQbArgs);
-      case "reject_invoice":
-        return await rejectInvoice(accessToken, qbConnectionId, args as unknown as RejectInvoiceArgs);
-      case "create_vendor":
-        return await createVendor(accessToken, qbConnectionId, args as unknown as CreateVendorArgs);
-      case "update_vendor":
-        return await updateVendor(accessToken, qbConnectionId, args as unknown as UpdateVendorArgs);
-      case "deactivate_vendor":
-        return await deactivateVendor(accessToken, qbConnectionId, args as unknown as DeactivateVendorArgs);
-      case "reactivate_vendor":
-        return await reactivateVendor(accessToken, qbConnectionId, args as unknown as ReactivateVendorArgs);
-      case "create_gl_account":
-        return await createGLAccount(accessToken, qbConnectionId, args as unknown as CreateGLAccountArgs);
-      case "sync_accounts":
-        return await syncGLAccounts(accessToken, qbConnectionId);
-      case "sync_tax_codes":
-        return await syncTaxCodes(accessToken, qbConnectionId);
-      default:
-        return { error: `Unknown tool: ${name}` };
+    const result = await runTool(name, args, accessToken, qbConnectionId);
+    if (WRITE_TOOLS.has(name) && options.audit && succeeded(result)) {
+      // Never let the record fail the action the person asked for.
+      await options.audit(name, args).catch((e) => console.error("[chat] audit:", (e as Error)?.message));
     }
+    return result;
   } catch (error) {
     return { success: false, message: extractErrorMessage(error) };
+  }
+}
+
+function succeeded(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  const r = result as { success?: unknown; error?: unknown; confirmationRequired?: unknown };
+  return r.success !== false && !r.error && !r.confirmationRequired;
+}
+
+async function runTool(name: string, args: Record<string, unknown>, accessToken: string, qbConnectionId: string): Promise<unknown> {
+  switch (name as ToolName) {
+    case "list_invoices":
+      return await listInvoices(accessToken, qbConnectionId, args as ListInvoicesArgs);
+    case "get_invoice_detail":
+      return await getInvoiceDetail(accessToken, qbConnectionId, args as { invoiceId: string });
+    case "summarize_spend":
+      return await summarizeSpend(accessToken, qbConnectionId, args as unknown as SummarizeSpendArgs);
+    case "list_vendors":
+      return await listVendors(accessToken, qbConnectionId, args as { status?: "active" | "inactive" });
+    case "list_gl_accounts":
+      return await listGLAccounts(accessToken, qbConnectionId, args as { search?: string });
+    case "list_tax_codes":
+      return await listTaxCodes(accessToken, qbConnectionId);
+    // ── write tools ────────────────────────────────────────────────────────
+    case "update_invoice":
+      return await updateInvoice(accessToken, qbConnectionId, args as unknown as UpdateInvoiceArgs);
+    case "post_invoice_to_qb":
+      return await postInvoiceToQuickBooks(accessToken, qbConnectionId, args as unknown as PostInvoiceToQbArgs);
+    case "reject_invoice":
+      return await rejectInvoice(accessToken, qbConnectionId, args as unknown as RejectInvoiceArgs);
+    case "create_vendor":
+      return await createVendor(accessToken, qbConnectionId, args as unknown as CreateVendorArgs);
+    case "update_vendor":
+      return await updateVendor(accessToken, qbConnectionId, args as unknown as UpdateVendorArgs);
+    case "deactivate_vendor":
+      return await deactivateVendor(accessToken, qbConnectionId, args as unknown as DeactivateVendorArgs);
+    case "reactivate_vendor":
+      return await reactivateVendor(accessToken, qbConnectionId, args as unknown as ReactivateVendorArgs);
+    case "create_gl_account":
+      return await createGLAccount(accessToken, qbConnectionId, args as unknown as CreateGLAccountArgs);
+    case "sync_accounts":
+      return await syncGLAccounts(accessToken, qbConnectionId);
+    case "sync_tax_codes":
+      return await syncTaxCodes(accessToken, qbConnectionId);
+    case "invite_team_member":
+      return await inviteTeamMember(accessToken, qbConnectionId, args as unknown as InviteTeamMemberArgs);
+    case "get_pending_summary":
+      return await getPendingSummary(accessToken, qbConnectionId);
+    case "get_my_profile":
+      return await getMyProfile(accessToken, qbConnectionId);
+    case "list_team_members":
+      return await listTeamMembers(accessToken, qbConnectionId);
+    case "list_bank_lines":
+      return await listBankLines(accessToken, qbConnectionId, args as { search?: string });
+    case "post_bank_line":
+      return await postBankLine(accessToken, qbConnectionId, args as unknown as PostBankLineArgs);
+    case "exclude_bank_line":
+      return await excludeBankLine(accessToken, qbConnectionId, args as { transactionId: string });
+    case "list_reimbursements_to_approve":
+      return await listReimbursementsToApprove(accessToken, qbConnectionId);
+    case "approve_reimbursement":
+      return await approveReimbursement(accessToken, qbConnectionId, args as unknown as ReimbursementArgs);
+    case "reject_reimbursement":
+      return await rejectReimbursement(accessToken, qbConnectionId, args as unknown as ReimbursementArgs);
+    case "list_prepayments":
+      return await listPrepayments(accessToken, qbConnectionId, args as { status?: string });
+    case "publish_prepayment":
+      return await publishPrepayment(accessToken, qbConnectionId, args as { prepaymentId: string });
+    case "remove_team_member":
+      return await removeTeamMember(accessToken, qbConnectionId, args as { email: string });
+    default:
+      return { error: `Unknown tool: ${name}` };
   }
 }

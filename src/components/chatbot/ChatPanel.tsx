@@ -11,23 +11,13 @@ import { BetaBadge } from "@/components/ui/BetaBadge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { ErrorState } from "@/components/ui/ErrorState";
-import { CONFIRM_MARKER, extractConsentTicket, stripConsentFrame } from "@/lib/chatbot/confirmMarker";
 import { confirmDialog } from "@/lib/dialogManager";
-import { authFetch } from "@/lib/authFetch";
-import { deleteConversation, fetchConversations, openConversation, saveCurrentConversation } from "@/store/chat/chatApi";
-import {
-  appendAssistantChunk,
-  sendMessage,
-  startAssistantMessage,
-  startNewConversation,
-  streamCompleted,
-  streamFailed,
-} from "@/store/chat/chatSlice";
+import { deleteConversation, fetchConversations, openConversation } from "@/store/chat/chatApi";
+import { startNewConversation } from "@/store/chat/chatSlice";
+import { useChatConversation } from "@/components/chatbot/useChatConversation";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
 
-let nextMessageId = 0;
-const newMessageId = () => `chat-${Date.now()}-${++nextMessageId}`;
 
 type View = "chat" | "history";
 
@@ -53,18 +43,7 @@ export function ChatPanel({ companyName, onClose }: { companyName?: string; onCl
   const listRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  // sendText() can be re-invoked from handlePendingConfirmation() well after
-  // the render that created its closure (it awaits a real user click on the
-  // confirm dialog) — reading `messages` straight from that stale closure
-  // would build history missing the very turn that's still in flight. This
-  // ref always holds the latest committed messages for that re-entrant call.
-  const messagesRef = useRef(messages);
-
-  const streaming = status === "streaming";
-
-  useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
+  const { send, streaming } = useChatConversation(companyName);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
@@ -86,113 +65,12 @@ export function ChatPanel({ companyName, onClose }: { companyName?: string; onCl
     if (view === "history") loadHistory();
   }, [view, loadHistory]);
 
-  // `opts.userConfirmed` is set ONLY by handlePendingConfirmation, i.e. only
-  // when the human actually accepted the dialog. The server treats it as the
-  // authorization for a destructive tool — the model's own `confirm: true`
-  // argument is not sufficient on its own (see src/lib/chatbot/tools.ts).
-  const sendText = async (text: string, opts: { userConfirmed?: boolean; confirmationToken?: string } = {}) => {
-    if (!text || streaming || !accessToken || !qbConnectionId) return;
-
-    const history = messagesRef.current.map((m) => ({ role: m.role, content: m.content }));
+  const handleSend = () => {
+    const text = input.trim();
+    if (!text || streaming) return;
     setInput("");
-    dispatch(sendMessage({ id: newMessageId(), role: "user", content: text }));
-    const assistantId = newMessageId();
-    dispatch(startAssistantMessage({ id: assistantId }));
-
-    let assistantText = "";
-    try {
-      // authFetch refreshes an expired token and re-sends once (safe: the
-      // route refuses a token before starting any work).
-      const res = await authFetch("/api/chat", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-QB-Id": qbConnectionId,
-        },
-        body: JSON.stringify({
-          message: text,
-          history,
-          companyName,
-          providerName: provider.name,
-          ...(opts.userConfirmed ? { userConfirmed: true } : {}),
-          ...(opts.confirmationToken ? { confirmationToken: opts.confirmationToken } : {}),
-        }),
-      });
-
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.error || "Something went wrong. Please try again.");
-      }
-
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("Streaming isn't supported in this browser.");
-      const decoder = new TextDecoder();
-      let shownText = "";
-
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const delta = decoder.decode(value, { stream: true });
-        if (delta) {
-          assistantText += delta;
-          // The consent frame is a control message, not content. Work out the
-          // visible text from the WHOLE reply so far and append only what's
-          // new: stripping each chunk separately leaked a frame split across
-          // two chunks (its second half carries no marker), showing the
-          // ticket and saving it into history.
-          const visible = stripConsentFrame(assistantText);
-          if (visible.length > shownText.length) {
-            dispatch(appendAssistantChunk({ id: assistantId, delta: visible.slice(shownText.length) }));
-            shownText = visible;
-          }
-        }
-      }
-
-      dispatch(streamCompleted());
-      const ticket = extractConsentTicket(assistantText);
-      if (assistantText.includes(CONFIRM_MARKER)) {
-        void handlePendingConfirmation(stripConsentFrame(assistantText), ticket);
-      }
-    } catch (err) {
-      dispatch(streamFailed(err instanceof Error ? err.message : "Something went wrong. Please try again."));
-    } finally {
-      // Persist once per completed turn — NOT per streamed token. The obvious
-      // "save whenever messages change" effect fires on every
-      // appendAssistantChunk, which would mean one POST per token.
-      //
-      // Runs on the failure path too, so a question whose answer errored out is
-      // still in the user's history. Dispatched without awaiting and reading
-      // state at call time (see saveCurrentConversation): saving is a
-      // background effect and must never block or replace the answer on screen.
-      dispatch(saveCurrentConversation());
-    }
+    void send(text);
   };
-
-  // The model paraphrases its own explanation of a pending destructive action,
-  // but is instructed (systemPrompt.ts) to always end that explanation with
-  // CONFIRM_MARKER verbatim — that's the deterministic signal sendText() above
-  // watches for. Surfacing it as a real confirmDialog(), instead of leaving
-  // the user to notice the sentence and type "yes" themselves, is the whole
-  // point: a tap they can trust beats a chat reply they have to get right.
-  const handlePendingConfirmation = async (assistantText: string, confirmationToken?: string) => {
-    // Split/join (not a single .replace()) because the underlying multi-round
-    // tool-calling stream sometimes emits this exact sentence more than once
-    // in the same turn — seen live in production — and a plain .replace()
-    // only strips the first occurrence, leaving a stray copy in the dialog.
-    const description = assistantText.split(CONFIRM_MARKER).join("").replace(/\n{3,}/g, "\n\n").trim();
-    const confirmed = await confirmDialog({
-      title: "Confirm this action",
-      message: description || "This action can't be undone.",
-      confirmLabel: "Yes, proceed",
-      cancelLabel: "Cancel",
-      tone: "destructive",
-    });
-    // Strict === true: this is the human click the server treats as the
-    // authorization for a destructive tool. Never widen it to a truthy check.
-    if (confirmed === true) sendText("Yes, proceed.", { userConfirmed: true, confirmationToken });
-  };
-
-  const handleSend = () => sendText(input.trim());
 
   const handleQuickAction = (text: string) => {
     setInput(text);
