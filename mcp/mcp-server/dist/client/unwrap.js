@@ -83,8 +83,8 @@ export const assertUpstreamOk = (res, what) => {
         return;
     const message = upstreamMessageOf(body, payload);
     throw new UpstreamPayloadError("upstream_failure", message
-        ? `Savetrix reported a failure for ${what}: ${message}`
-        : `Savetrix reported a failure for ${what} (no message supplied). This is NOT an empty result.`, { upstreamMessage: message, httpStatus: res.status });
+        ? `ScanTrix reported a failure for ${what}: ${message}`
+        : `ScanTrix reported a failure for ${what} (no message supplied). This is NOT an empty result.`, { upstreamMessage: message, httpStatus: res.status });
 };
 /**
  * Returns the first array found under data.data.<key> (or a bare array body).
@@ -123,9 +123,9 @@ export const unwrapList = (res, keys, what = keys[0] ?? "list") => {
         return [];
     const message = upstreamMessageOf(body, rec);
     if (message) {
-        throw new UpstreamPayloadError("upstream_failure", `Savetrix returned a message instead of ${what}: ${message}`, { upstreamMessage: message, httpStatus: res.status });
+        throw new UpstreamPayloadError("upstream_failure", `ScanTrix returned a message instead of ${what}: ${message}`, { upstreamMessage: message, httpStatus: res.status });
     }
-    throw new UpstreamPayloadError("unrecognized_response", `Could not interpret the Savetrix response for ${what}: expected ${keys
+    throw new UpstreamPayloadError("unrecognized_response", `Could not interpret the ScanTrix response for ${what}: expected ${keys
         .map((k) => `data.${k}`)
         .join(" or ")} to be an array, got ${describe(payload)}. ` +
         "Refusing to report this as an empty list.", { httpStatus: res.status });
@@ -149,13 +149,13 @@ export const unwrapOne = (res, keys, what = keys[0] ?? "record") => {
     }
     const message = upstreamMessageOf(body, rec);
     if (message) {
-        throw new UpstreamPayloadError("upstream_failure", `Savetrix returned a message instead of the requested ${what}: ${message}`, { upstreamMessage: message, httpStatus: res.status });
+        throw new UpstreamPayloadError("upstream_failure", `ScanTrix returned a message instead of the requested ${what}: ${message}`, { upstreamMessage: message, httpStatus: res.status });
     }
     // No named key, but a non-empty object: the endpoint returned the record
     // itself rather than wrapping it. That is a shape we understand.
     if (rec && Object.keys(rec).length > 0)
         return rec;
-    throw new UpstreamPayloadError("unrecognized_response", `Could not interpret the Savetrix response for ${what}: expected ${keys
+    throw new UpstreamPayloadError("unrecognized_response", `Could not interpret the ScanTrix response for ${what}: expected ${keys
         .map((k) => `data.${k}`)
         .join(" or ")}, got ${describe(payload)}.`, { httpStatus: res.status });
 };

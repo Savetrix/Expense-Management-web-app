@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import { SkeletonListRows } from "@/components/ui/Skeleton";
 import { showToast } from "@/lib/dialogManager";
-import { ALL_FEATURES_ON, fetchSuggestionSettings, saveSuggestionSettings, type AutoClassification, type FeatureKey, type SuggestionSettingsDto } from "@/store/bankFeeds/bankFeedsApi";
+import { ALL_FEATURES_OFF, fetchSuggestionSettings, saveSuggestionSettings, type AutoClassification, type FeatureKey, type SuggestionSettingsDto } from "@/store/bankFeeds/bankFeedsApi";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 
 // The company's Smart Suggestions settings (Autopilot > Settings):
@@ -77,7 +77,7 @@ export function SettingsPanel() {
     }
     setSettings(result.payload);
   };
-  const features = settings?.features ?? ALL_FEATURES_ON;
+  const features = settings?.features ?? ALL_FEATURES_OFF;
 
   return (
     <div className="flex flex-col gap-[var(--space-md)] p-[var(--space-md)]">
@@ -127,6 +127,20 @@ export function SettingsPanel() {
               </label>
             ))}
           </div>
+        </section>
+      )}
+
+      {/* 14 Dec: on for every company unless switched off here. */}
+      {settings && (
+        <section className="rounded-md border border-border bg-surface px-[var(--space-md)] py-[var(--space-sm)]">
+          <p className="text-body-sm font-bold text-content-primary">Dashboard</p>
+          <label className={`mt-[var(--space-sm)] flex items-start gap-[var(--space-xs)] ${!settings.canChange || saving ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
+            <input type="checkbox" className="mt-1" checked={features.newDashboard} disabled={!settings.canChange || saving} onChange={(e) => void changeFeature("newDashboard", e.target.checked)} />
+            <span>
+              <span className="block text-body-sm font-semibold text-content-primary">New Dashboard and Invoices top row</span>
+              <span className="block text-caption text-content-secondary">The chat-first Dashboard with what needs your attention and charts. Untick to go back to the old Dashboard for this company; shows after you reload the page.</span>
+            </span>
+          </label>
         </section>
       )}
 

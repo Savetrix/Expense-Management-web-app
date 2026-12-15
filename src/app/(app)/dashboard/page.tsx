@@ -1,13 +1,11 @@
 import type { Metadata } from "next";
 
-import { DashboardContentV2 } from "@/components/v2/dashboard/DashboardContentV2";
+import { DashboardEntry } from "@/components/v2/dashboard/DashboardEntry";
 
 export const metadata: Metadata = {
   title: "Dashboard — ScanTrix",
 };
 
 export default function DashboardV2Page() {
-  return (
-      <DashboardContentV2 />
-  );
+  return <DashboardEntry />;
 }
