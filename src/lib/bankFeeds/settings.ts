@@ -24,13 +24,16 @@ export async function setAutoClassification(db: Db, args: { qbConnectionId: stri
 
 /**
  * The 24 Nov features, each switchable per company without a code change (in
- * case one causes trouble in beta). Unset = on.
+ * case one causes trouble). Since 14 Dec all are ON unless an owner or admin
+ * switches one off for a company on Autopilot > Settings: the bank features as
+ * on scantrix.ai since 8 Dec, and the new Dashboard for every company (Saurabh).
  *   aiPrefill           — the best suggestion shown in the boxes with an AI sign
  *   receiptWarning      — "Post it anyway?" when nothing is attached
  *   autoMatch           — suggested bill matches, open bills read from QuickBooks/Xero, "Post bill and pay"
  *   transferSuggestions — suggested transfer pairs
+ *   newDashboard        — the chat-first Dashboard and the Invoices top row (30 Nov; switch on Autopilot > Settings since 14 Dec)
  */
-export const FEATURE_KEYS: FeatureKey[] = ["aiPrefill", "receiptWarning", "autoMatch", "transferSuggestions"];
+export const FEATURE_KEYS: FeatureKey[] = ["aiPrefill", "receiptWarning", "autoMatch", "transferSuggestions", "newDashboard"];
 export type Features = Record<FeatureKey, boolean>;
 
 export async function readFeatures(db: Db, qbConnectionId: string): Promise<Features> {

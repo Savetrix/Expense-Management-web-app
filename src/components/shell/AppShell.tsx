@@ -48,6 +48,7 @@ import { fetchClaimSummary } from "@/store/expenseClaims/expenseClaimsApi";
 import { canOpenPage, pageKeyOf } from "@/lib/pageAccess";
 import { Spinner } from "@/components/ui/Spinner";
 import type { QBConnection } from "@/store/quickBooks/useQuickBooksConnections";
+import { useNewDashboard } from "@/components/v2/dashboard/useNewDashboard";
 
 // QuickBooks connection management now lives entirely under Integrations
 // (see AccountingSoftwaresContent's connected-accounts drill-down) — a
@@ -150,6 +151,8 @@ function timeOfDayGreeting(): string {
 export function AppShell({ children }: { children: ReactNode }) {
   const dispatch = useAppDispatch();
   const pathname = usePathname();
+  const newDashboard = useNewDashboard();
+  const greetsOnPage = pathname === "/dashboard" && newDashboard === true;
   const router = useRouter();
   const logout = useLogout();
 
@@ -530,7 +533,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="grid h-16 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-[var(--space-sm)]  bg-surface px-[var(--space-md)] lg:gap-[var(--space-md)] lg:px-[var(--space-lg)]">
+        <header className="grid h-16 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[1fr_auto_1fr] gap-[var(--space-sm)]  bg-surface px-[var(--space-md)] lg:gap-[var(--space-md)] lg:px-[var(--space-lg)]">
           <div className="flex min-w-0 items-center gap-[var(--space-sm)]">
             <button
               type="button"
@@ -549,7 +552,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   type="button"
                   onClick={() => setSwitcherOpen((v) => !v)}
                   aria-expanded={switcherOpen}
-                  className={`flex min-w-0 items-center gap-[var(--space-sm)] rounded-lg border px-[var(--space-sm)] py-[var(--space-xs)] text-left text-body-sm ${
+                  className={`flex min-w-0 max-w-full items-center gap-[var(--space-sm)] rounded-lg border px-[var(--space-sm)] py-[var(--space-xs)] text-left text-body-sm ${
                     needsEntitySelection
                       ? "animate-pulse border-accent bg-accent-bg ring-2 ring-accent-soft"
                       : "border-border bg-page"
@@ -624,15 +627,20 @@ export function AppShell({ children }: { children: ReactNode }) {
             )}
           </div>
 
-          {/* Rendered on the server too, so the hour can differ from the browser's. */}
-          <h2 className="hidden truncate text-center text-h3 font-bold text-content-primary sm:block" suppressHydrationWarning>
+          {/* Rendered on the server too, so the hour can differ from the browser's.
+              The new Dashboard greets the person itself, so the header doesn't repeat it there. */}
+          <h2
+            className={`hidden truncate text-center text-h3 font-bold text-content-primary sm:block ${greetsOnPage ? "invisible" : ""}`}
+            aria-hidden={greetsOnPage || undefined}
+            suppressHydrationWarning
+          >
             {timeOfDayGreeting()}, {name}
           </h2>
 
           <div className="flex shrink-0 items-center justify-end gap-[var(--space-xs)] lg:gap-[var(--space-sm)]">
             <GlobalSearchBar />
 
-            <ChatWidget companyName={activeConnection?.name} />
+            <ChatWidget companyName={activeConnection?.name} showButton={!greetsOnPage} />
 
             <ThemeToggle />
 

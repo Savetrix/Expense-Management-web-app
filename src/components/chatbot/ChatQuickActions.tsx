@@ -12,6 +12,7 @@ const GROUPS: { label: string; items: string[] }[] = [
   {
     label: "Look something up",
     items: [
+      "What's pending today?",
       "Show my pending invoices",
       "How much did I spend this month?",
       "List my active vendors",
@@ -25,6 +26,7 @@ const GROUPS: { label: string; items: string[] }[] = [
       "Post invoice [invoice id]",
       "Reject invoice [invoice id] because [reason]",
       "Sync my GL accounts and tax codes",
+      "Add a team member: [name], [email]",
     ],
   },
 ];

@@ -630,11 +630,8 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const vendorResolutionRequired = isPendingReview && postingReason.toLowerCase().includes("vendor");
   const vendorIsResolved = !!(selectedVendor || createdVendor);
   const reasonDisplay = useMemo(() => translateInvoiceReason(postingReason), [postingReason]);
-  const [showTechnicalReason, setShowTechnicalReason] = useState(false);
   const glAccountsErrorDisplay = useMemo(() => translateInvoiceReason(glAccountsError), [glAccountsError]);
-  const [showGlAccountsErrorDetails, setShowGlAccountsErrorDetails] = useState(false);
   const taxCodesErrorDisplay = useMemo(() => translateInvoiceReason(taxCodesError), [taxCodesError]);
-  const [showTaxCodesErrorDetails, setShowTaxCodesErrorDetails] = useState(false);
   const lastModifiedByName = getUserDisplayName(latestStatus?.changedBy);
 
   const [invoice, setInvoice] = useState<NormalizedInvoiceData>(() => normalizeInvoiceData(rawData));
@@ -1621,10 +1618,6 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                 ? {
                     title: "Why this requires review",
                     message: reasonDisplay.message,
-                    isTranslated: reasonDisplay.isTranslated,
-                    raw: reasonDisplay.raw,
-                    showTechnicalReason,
-                    onToggleTechnicalReason: () => setShowTechnicalReason((v) => !v),
                     issues: reviewIssues,
                   }
                 : null
@@ -1821,20 +1814,6 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                   <p className="text-caption font-semibold text-status-danger-text">
                     Couldn&apos;t load GL accounts — {glAccountsErrorDisplay.message}
                   </p>
-                  {glAccountsErrorDisplay.isTranslated && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setShowGlAccountsErrorDetails((v) => !v)}
-                        className="mt-1 text-caption font-semibold text-content-secondary underline"
-                      >
-                        {showGlAccountsErrorDetails ? "Hide technical details" : "Show technical details"}
-                      </button>
-                      {showGlAccountsErrorDetails && (
-                        <p className="mt-1 break-words text-caption text-content-muted">{glAccountsErrorDisplay.raw}</p>
-                      )}
-                    </>
-                  )}
                 </div>
               )}
             </FieldRow>
@@ -1866,20 +1845,6 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                   <p className="text-caption font-semibold text-status-danger-text">
                     Couldn&apos;t load tax codes — {taxCodesErrorDisplay.message}
                   </p>
-                  {taxCodesErrorDisplay.isTranslated && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setShowTaxCodesErrorDetails((v) => !v)}
-                        className="mt-1 text-caption font-semibold text-content-secondary underline"
-                      >
-                        {showTaxCodesErrorDetails ? "Hide technical details" : "Show technical details"}
-                      </button>
-                      {showTaxCodesErrorDetails && (
-                        <p className="mt-1 break-words text-caption text-content-muted">{taxCodesErrorDisplay.raw}</p>
-                      )}
-                    </>
-                  )}
                 </div>
               )}
             </FieldRow>

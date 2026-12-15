@@ -25,7 +25,7 @@ import {
   refuseTransferPair,
   syncDueBanks,
   type OpenBillDto,
-  ALL_FEATURES_ON,
+  ALL_FEATURES_OFF,
   type BankTxnPatch,
   type SuggestionSettingsDto,
 } from "@/store/bankFeeds/bankFeedsApi";
@@ -218,7 +218,7 @@ export function BankTransactionsContentV2() {
   }, [dispatch, qbConnectionId, billIdsKey]);
   const closed = useMemo(() => closedBills(txns, candidates, paidBills), [txns, candidates, paidBills]);
 
-  // Auto-classification and the 24 Nov feature switches (Autopilot > Settings); all on until they load.
+  // Auto-classification and the 24 Nov feature switches (Autopilot > Settings); all off until they load.
   const [settings, setSettings] = useState<SuggestionSettingsDto | null>(null);
   useEffect(() => {
     if (!qbConnectionId) return;
@@ -231,7 +231,7 @@ export function BankTransactionsContentV2() {
     };
   }, [dispatch, qbConnectionId]);
   const mode = settings?.autoClassification ?? "fill";
-  const features = settings?.features ?? ALL_FEATURES_ON;
+  const features = settings?.features ?? ALL_FEATURES_OFF;
   useEffect(() => {
     if (!qbConnectionId || !canPost || !features.autoMatch) {
       setLedgerBills([]);
