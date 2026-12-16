@@ -191,6 +191,24 @@ async function apiGet(path: string, apiKey: string): Promise<unknown> {
   throw new Error(`resend-permanent-${response.status}`);
 }
 
+/**
+ * Resend sends a header that appears more than once (e.g. two
+ * Authentication-Results: its own, then the sender's Microsoft 365 one) as ONE
+ * string holding a JSON list, in header order. Read as one header, its
+ * authserv-id came out as `["",""]` and every forward from such a sender was
+ * rejected. Turn it back into the list it is; anything else stays as it was.
+ */
+export function splitRepeatedHeader(value: string): string | string[] {
+  if (!value.startsWith("[")) return value;
+  try {
+    const list: unknown = JSON.parse(value);
+    if (Array.isArray(list) && list.length > 0 && list.every((v) => typeof v === "string")) return list;
+  } catch {
+    // Not JSON: a header that merely starts with "[".
+  }
+  return value;
+}
+
 export async function fetchReceivedEmail(
   emailId: string,
   apiKey: string,
@@ -204,7 +222,7 @@ export async function fetchReceivedEmail(
   const rawHeaders = asRecord(data.headers);
   if (rawHeaders) {
     for (const [name, value] of Object.entries(rawHeaders)) {
-      if (typeof value === "string") headers[name] = value;
+      if (typeof value === "string") headers[name] = splitRepeatedHeader(value);
       else if (Array.isArray(value)) {
         headers[name] = value.filter((v): v is string => typeof v === "string");
       }
