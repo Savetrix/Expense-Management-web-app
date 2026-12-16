@@ -16,7 +16,7 @@ import { deriveAuthResults, parseAuthenticationResults, parseReceivedSpf } from 
 import { parseEncryptionKey, type InboundEmailConfig } from "../lib/inboundEmail/config";
 import { extractInvoiceId, ServiceAccountAuthority, uploadNeverSent, type CreatorCheck, type IngestAuthority } from "../lib/inboundEmail/ingest";
 import { processInboundEvent } from "../lib/inboundEmail/pipeline";
-import { checkDownloadUrl, type ResendAttachmentMeta } from "../lib/inboundEmail/providers/resendClient";
+import { checkDownloadUrl, fetchReceivedEmail, splitRepeatedHeader, type ResendAttachmentMeta } from "../lib/inboundEmail/providers/resendClient";
 import { openSecret, sealSecret, secretsEqual } from "../lib/inboundEmail/secretBox";
 import { evaluateScan, parseVerdict, readScanVerdicts } from "../lib/inboundEmail/scanVerdict";
 import {
@@ -1734,5 +1734,38 @@ describe("ServiceAccountAuthority.creatorManages against a stubbed fetch", () =>
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+});
+
+describe("repeated headers from Resend (Saurabh, 15 Dec)", () => {
+  // The exact shape Resend sent for a forward from a Microsoft 365 sender:
+  // both Authentication-Results headers in ONE string holding a JSON list.
+  const ses = "amazonses.com; spf=pass (spfCheck: domain of worklinks.ca designates 52.101.201.138 as permitted sender) client-ip=52.101.201.138; envelope-from=saurabh.kalpasi@worklinks.ca; helo=PH7PR06CU001.outbound.protection.outlook.com; dkim=pass header.i=@pendylum.onmicrosoft.com; dmarc=pass header.from=worklinks.ca;";
+  const microsoft = "mx.microsoft.com 1; dkim=none (message not signed) header.d=none;dmarc=none action=none header.from=worklinks.ca;";
+
+  it("reads both headers and trusts the pinned one", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ id: "e1", headers: { "authentication-results": JSON.stringify([ses, microsoft]) } }), {
+        status: 200,
+      })) as typeof fetch;
+    try {
+      const fetched = await fetchReceivedEmail("e1", "test-key");
+      assert.deepEqual(fetched?.headers["authentication-results"], [ses, microsoft]);
+      const derived = deriveAuthResults(fetched!.headers, { expectedAuthservId: "amazonses.com" });
+      assert.equal(derived.diagnostics.trust, "verified");
+      assert.equal(derived.diagnostics.authservId, "amazonses.com");
+      assert.deepEqual(derived.results, { spf: "pass", dkim: "pass", dmarc: "pass" });
+      assert.equal(derived.missing, false);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("leaves ordinary header text alone", () => {
+    assert.equal(splitRepeatedHeader("amazonses.com; dmarc=pass"), "amazonses.com; dmarc=pass");
+    assert.equal(splitRepeatedHeader("[not json"), "[not json");
+    assert.equal(splitRepeatedHeader("[]"), "[]");
+    assert.equal(splitRepeatedHeader("[1,2]"), "[1,2]");
   });
 });
