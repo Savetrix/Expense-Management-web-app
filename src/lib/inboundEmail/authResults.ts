@@ -16,10 +16,10 @@
 // into a message they send. Per RFC 7601 the receiving MTA prepends its own, so
 // the topmost occurrence is the authentic one.
 //
-// But Resend returns `headers` as a JSON OBJECT, and an object cannot hold two
-// entries with the same key. Duplicate `Authentication-Results` headers are
-// therefore collapsed before we ever see them, and we cannot tell whether the
-// survivor is the provider's or the attacker's.
+// Resend returns `headers` as a JSON OBJECT; a header that appears more than once
+// arrives as one string holding a JSON list in header order, which
+// resendClient.splitRepeatedHeader turns back into a list. Order alone is still
+// not proof of who wrote a header, so the pin below is what we rely on.
 //
 // This is handled honestly rather than papered over:
 //
