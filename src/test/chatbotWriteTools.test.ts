@@ -147,6 +147,7 @@ describe("update_invoice (PATCH /invoices/:id)", () => {
       { invoiceId: "inv-1", extractedData: { glAccountId: "acct-1" } },
       ACCESS_TOKEN,
       QB_CONNECTION_ID,
+      confirmed("update_invoice", { invoiceId: "inv-1", extractedData: { glAccountId: "acct-1" } }).options,
     );
 
     assert.equal((result as ToolResult).id, "inv-1");
@@ -570,6 +571,7 @@ describe("callTool dispatch", () => {
       { displayName: "Test Co", currency: "USD", glAccountId: "gl-1" },
       ACCESS_TOKEN,
       QB_CONNECTION_ID,
+      confirmed("create_vendor", { displayName: "Test Co", currency: "USD", glAccountId: "gl-1" }).options,
     );
 
     const [path] = stub.mock.calls[0] as [string];
@@ -580,7 +582,7 @@ describe("callTool dispatch", () => {
   it("routes reactivate_vendor to POST /reactivate", async () => {
     const stub = stubAxios("post", { data: { data: {} } });
 
-    await callTool("reactivate_vendor", { vendorId: "v-1" }, ACCESS_TOKEN, QB_CONNECTION_ID);
+    await callTool("reactivate_vendor", { vendorId: "v-1" }, ACCESS_TOKEN, QB_CONNECTION_ID, confirmed("reactivate_vendor", { vendorId: "v-1" }).options);
 
     const [path] = stub.mock.calls[0] as [string];
     assert.equal(path, "/quickbooks/vendors/v-1/reactivate");
@@ -603,13 +605,14 @@ describe("callTool dispatch", () => {
       { invoiceId: "inv-1", extractedData: { totalAmount: 100 } },
       ACCESS_TOKEN,
       QB_CONNECTION_ID,
+      confirmed("update_invoice", { invoiceId: "inv-1", extractedData: { totalAmount: 100 } }).options,
     );
 
     assert.equal((result as ToolResult).success, false);
     assert.equal((result as ToolResult).message, "Vendor with this email already exists.");
   });
 
-  it("falls back to the plain error message when the backend gives no message", async () => {
+  it("never shows a raw error: no backend message becomes a plain sentence (17 Dec)", async () => {
     (axios as unknown as Record<string, unknown>).patch = () =>
       Promise.reject(new Error("Request failed with status code 500"));
 
@@ -618,10 +621,25 @@ describe("callTool dispatch", () => {
       { invoiceId: "inv-1", extractedData: { totalAmount: 100 } },
       ACCESS_TOKEN,
       QB_CONNECTION_ID,
+      confirmed("update_invoice", { invoiceId: "inv-1", extractedData: { totalAmount: 100 } }).options,
     );
 
     assert.equal((result as ToolResult).success, false);
-    assert.equal((result as ToolResult).message, "Request failed with status code 500");
+    assert.equal((result as ToolResult).message, "That didn't work just now. Try again in a minute, or contact support if it keeps happening.");
+  });
+
+  it("never shows a raw error: a key or an internal message from the backend is replaced (17 Dec)", async () => {
+    for (const [status, said, plain] of [
+      [400, "Pipeline failed: 401 Incorrect API key provided: sk-proj-abc", "That didn't work just now. Try again in a minute, or contact support if it keeps happening."],
+      [500, "Cannot read properties of undefined (reading 'id')", "That didn't work just now. Try again in a minute, or contact support if it keeps happening."],
+      [403, "<html>Forbidden</html>", "You don't have permission to do that on this company."],
+      [401, "jwt token expired", "Your sign-in has expired. Sign in to ScanTrix again."],
+    ] as const) {
+      const axiosError = Object.assign(new Error(`Request failed with status code ${status}`), { isAxiosError: true, response: { status, data: { message: said } } });
+      (axios as unknown as Record<string, unknown>).post = () => Promise.reject(axiosError);
+      const result = (await callTool("sync_accounts", {}, ACCESS_TOKEN, QB_CONNECTION_ID)) as ToolResult;
+      assert.equal(result.message, plain, said);
+    }
   });
 
   it("includes all 10 write tool names in TOOL_NAMES", () => {

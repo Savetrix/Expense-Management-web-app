@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl, } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { createClientForTokens } from "../client/savetrixClient.js";
-import { registerSavetrixTools } from "../tools/index.js";
+import { registerSavetrixTools, SERVER_INSTRUCTIONS } from "../tools/index.js";
 import { SavetrixOAuthProvider } from "../auth/provider.js";
 import { loginPage } from "../auth/loginPage.js";
 import { uploadPage } from "../auth/uploadPage.js";
@@ -261,7 +261,7 @@ export const createRemoteApp = (config) => {
             refreshToken,
             user: extra.user,
         });
-        const server = new McpServer({ name: "savetrix-mcp-server", version: "1.0.0" });
+        const server = new McpServer({ name: "savetrix-mcp-server", version: "1.0.0" }, { instructions: SERVER_INSTRUCTIONS });
         registerSavetrixTools(server, client, {
             // Claude reaches this server from Anthropic's cloud and can never read a
             // file off the user's device, so the only reliable transport for a local

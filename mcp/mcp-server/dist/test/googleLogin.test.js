@@ -13,7 +13,7 @@ import { decryptToken } from "../auth/tokens.js";
 const TOKEN_SECRET = "test-secret-that-is-at-least-32-chars-long";
 const GOOGLE_CLIENT_ID = "1234-test.apps.googleusercontent.com";
 const GOOD_TOKEN = "good-google-id-token";
-const REDIRECT_URI = "https://claude.test/callback";
+const REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback";
 const listen = (app) => new Promise((resolve) => {
     const server = app.listen(0, "127.0.0.1", () => {
         const { port } = server.address();

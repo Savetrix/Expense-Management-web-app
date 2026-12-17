@@ -228,16 +228,42 @@ describe("consent ticket internals", () => {
   });
 });
 
-describe("non-destructive tools are unaffected", () => {
-  it("update_invoice still runs without any confirmation ceremony", async () => {
+describe("every change asks first (17 Dec); only the syncs don't", () => {
+  it("update_invoice now waits for the person's yes, with a preview of the change", async () => {
     stubNetwork();
-    await callTool(
+    const r = (await callTool(
       "update_invoice",
       { invoiceId: "inv-5", extractedData: { totalAmount: 10 } },
       TOKEN,
       QB,
       { requestId: "req-1", consumed: new ConsumedOperations() },
-    );
+    )) as Gate & { preview?: string };
+    assert.deepEqual(calls, [], "nothing changes before the yes");
+    assert.equal(r.confirmationRequired, true);
+    assert.match(r.preview ?? "", /total amount: 10/);
+  });
+
+  it("update_invoice runs once the person confirmed these exact details", async () => {
+    const args = { invoiceId: "inv-5", extractedData: { totalAmount: 10 } };
+    const ticket = mintConsentTicket("update_invoice", args, TOKEN, "req-1");
+    stubNetwork();
+    await callTool("update_invoice", { ...args }, TOKEN, QB, { userConfirmed: true, confirmedTicket: ticket, requestId: "req-2", consumed: new ConsumedOperations() });
     assert.deepEqual(calls, ["PATCH /invoices/inv-5"]);
+  });
+
+  it("a sync still runs straight away: it refreshes ScanTrix's own copy and changes no books", async () => {
+    const originalPost = axios.post;
+    const posted: string[] = [];
+    axios.post = ((p: string) => {
+      posted.push(p);
+      return Promise.resolve({ data: { data: { synced: 3 } } });
+    }) as unknown as typeof axios.post;
+    try {
+      const r = (await callTool("sync_accounts", {}, TOKEN, QB, { requestId: "req-1" })) as Record<string, unknown>;
+      assert.deepEqual(posted, ["/quickbooks/accounts/sync"]);
+      assert.equal(r.synced, 3);
+    } finally {
+      axios.post = originalPost;
+    }
   });
 });

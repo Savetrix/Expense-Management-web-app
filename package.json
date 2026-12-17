@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --env-file-if-exists=.env.local --import tsx --test src/test/*.test.ts"
+    "test": "node --env-file-if-exists=.env.local --import tsx --test src/test/*.test.ts",
+    "mcp:tools": "node --import tsx scripts/gen-mcp-tools.ts"
   },
   "dependencies": {
     "@azure/msal-browser": "^5.17.3",

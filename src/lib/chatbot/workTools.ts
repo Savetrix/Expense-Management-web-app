@@ -15,20 +15,12 @@ import { postingServices } from "@/lib/bankFeeds/ledger";
 import { LedgerError } from "@/lib/bankFeeds/ledger/types";
 import { postLines } from "@/lib/bankFeeds/posting";
 import { decide, readPatch } from "@/lib/bankFeeds/transactions";
+import { asRequest, learnFromPost, LINE_ID, lineName, refusal, suggestionView } from "./bankTools";
 
-const LINE_ID = /^[0-9a-f-]{36}$/i;
 const BACKEND_ID = /^[a-zA-Z0-9_-]{1,64}$/;
 const LIST_MAX = 25;
 
-/** The person's own request to our bank routes' checks, made from the chat. */
-const asRequest = (accessToken: string, qbConnectionId: string) =>
-  new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } });
 
-/** A refusal from a check (a Response) as a plain tool result. */
-async function refusal(res: Response): Promise<{ success: false; message: string }> {
-  const body = (await res.json().catch(() => null)) as { error?: string } | null;
-  return { success: false, message: body?.error || "You can't do that on this company." };
-}
 
 async function backend(method: "GET" | "POST" | "DELETE", path: string, accessToken: string, qbConnectionId: string, body?: unknown): Promise<Record<string, unknown>> {
   const res = await fetch(`${SAVETRIX_API_BASE_URL}${path}`, {
@@ -47,14 +39,22 @@ const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // ── bank lines ───────────────────────────────────────────────────────────
 
-export async function listBankLines(accessToken: string, qbConnectionId: string, args: { search?: string }): Promise<unknown> {
+/** The Bank screen's tabs. To review holds lines still to decide, and decided ones not sent yet or refused. */
+const TAB_FILTERS: Record<string, Record<string, unknown>> = {
+  to_review: { $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }] },
+  posted: { postingStatus: "posted", status: { $in: ["ready", "review"] } },
+  matched: { status: "matched" },
+  transfer: { status: "transfer" },
+  excluded: { status: "excluded" },
+  all: {},
+};
+
+export async function listBankLines(accessToken: string, qbConnectionId: string, args: { search?: string; tab?: string; account?: string }): Promise<unknown> {
   const ctx = await bankContext(asRequest(accessToken, qbConnectionId), "view");
   if (ctx instanceof Response) return refusal(ctx);
-  const filter: Record<string, unknown> = {
-    qbConnectionId,
-    removedAt: null,
-    $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }],
-  };
+  const tab = typeof args.tab === "string" && args.tab in TAB_FILTERS ? args.tab : "to_review";
+  const filter: Record<string, unknown> = { qbConnectionId, removedAt: null, ...TAB_FILTERS[tab] };
+  if (typeof args.account === "string" && args.account.trim()) filter.accountLabel = { $regex: escapeRegex(args.account.trim().slice(0, 80)), $options: "i" };
   const search = typeof args.search === "string" ? args.search.trim().slice(0, 60) : "";
   if (search) {
     const re = { $regex: escapeRegex(search), $options: "i" };
@@ -71,22 +71,23 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
     total,
     shown: lines.length,
     lines: lines.map((l) => {
-      const s = l.suggestion as { glAccountId?: string; confidence?: string } | null;
+      const s = tab === "to_review" ? suggestionView(l, names, vendorName) : null;
       return {
         id: l._id,
         date: l.date,
-        description: l.payee || l.merchantName || l.counterpartyName || l.description,
+        description: lineName(l),
         amount: l.amountCents / 100,
         currency: l.currency,
         moneyIn: l.amountCents > 0,
+        account: l.accountLabel,
+        status: l.postingStatus === "posted" ? "posted" : l.status === "review" ? "to_review" : l.status,
         glAccount: l.glAccountId ? (names.get(l.glAccountId) ?? "an account not in the saved chart") : null,
         vendor: l.vendorId ? (vendorName.get(l.vendorId) ?? null) : null,
-        suggestedGlAccount: s?.glAccountId ? (names.get(s.glAccountId) ?? null) : null,
-        suggestionConfidence: s?.confidence ?? null,
+        suggestion: s ? { kind: s.kind, glAccount: s.glAccount, vendor: s.vendor, transferTo: s.transferTo, confidence: s.confidence, reason: s.reason } : null,
         postFailed: l.postingStatus === "failed",
       };
     }),
-    note: total > LIST_MAX ? `Only the newest ${LIST_MAX} are listed; the Bank Transactions screen shows them all.` : undefined,
+    note: total > LIST_MAX ? `Only the newest ${LIST_MAX} are listed; search narrows it, and the Bank Transactions screen shows them all.` : undefined,
   };
 }
 
@@ -121,6 +122,7 @@ export async function postBankLine(accessToken: string, qbConnectionId: string, 
   try {
     const services = await postingServices(accessToken, qbConnectionId);
     const [result] = await postLines(ctx.db, services, { qbConnectionId, ids: [args.transactionId], userId: ctx.caller.userId });
+    if (result?.ok) learnFromPost(ctx.db, qbConnectionId);
     return result?.ok
       ? { success: true, message: `Posted to ${ctx.connection.providerName}.` }
       : { success: false, message: result?.error ?? "It couldn't be posted.", savedAsReady: true };
@@ -249,4 +251,11 @@ export async function removeTeamMember(accessToken: string, qbConnectionId: stri
   if ("refused" in found) return found.refused;
   await backend("DELETE", `/qb-connections/${encodeURIComponent(qbConnectionId)}/members/${encodeURIComponent(found.memberId)}`, accessToken, qbConnectionId);
   return { success: true, message: "Removed. They no longer have access to this company." };
+}
+
+/** How many of these lines are on the company (before a Confirm step), with the screen's view check. */
+export async function listBankLinesById(accessToken: string, qbConnectionId: string, ids: string[]): Promise<unknown> {
+  const ctx = await bankContext(asRequest(accessToken, qbConnectionId), "view");
+  if (ctx instanceof Response) return refusal(ctx);
+  return { found: await ctx.db.txns.countDocuments({ qbConnectionId, _id: { $in: ids }, removedAt: null }) };
 }

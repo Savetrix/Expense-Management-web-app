@@ -183,8 +183,8 @@ describe("Chat: review fixes", () => {
   });
 
   it("the change log says which reimbursement or person a change was about", () => {
-    assert.deepEqual(auditDetail("approve_reimbursement", { kind: "claim", id: "c77", expectedTotal: 240, confirm: true }), { via: "chat", tool: "approve_reimbursement", kind: "claim", id: "c77" });
-    assert.deepEqual(auditDetail("remove_team_member", { email: "acc@example.com", confirm: true }), { via: "chat", tool: "remove_team_member", email: "acc@example.com" });
+    assert.deepEqual(auditDetail("approve_reimbursement", { kind: "claim", id: "c77", expectedTotal: 240, confirm: true }), { via: "Claude", channel: "chat", tool: "approve_reimbursement", kind: "claim", id: "c77" });
+    assert.deepEqual(auditDetail("remove_team_member", { email: "acc@example.com", confirm: true }), { via: "Claude", channel: "chat", tool: "remove_team_member", email: "acc@example.com" });
   });
 
   it("a reason that only contains a number like 500 stays readable", () => {

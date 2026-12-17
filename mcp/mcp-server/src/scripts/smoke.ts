@@ -73,7 +73,7 @@ const run = async () => {
   const tools = await send("tools/list", undefined, 2);
   if (tools.error) fail(`tools/list error: ${JSON.stringify(tools.error)}`);
   const names = (tools.result?.tools ?? []).map((t: any) => t.name);
-  for (const required of ["savetrix_login", "savetrix_invoice_list", "savetrix_invoice_post_to_qb"]) {
+  for (const required of ["savetrix_get_started", "savetrix_list_bank_lines", "savetrix_post_bank_line"]) {
     if (!names.includes(required)) fail(`missing tool ${required}`);
   }
 

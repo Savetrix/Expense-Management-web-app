@@ -1,8 +1,7 @@
 import axios from "axios";
 import { SessionStore, MemorySessionStore } from "../session.js";
-// Read by both people (stdio users run savetrix_login) and Claude (remote
-// users reconnect the connector).
-const SESSION_EXPIRED = "Your ScanTrix session has expired. Reconnect the ScanTrix connector in Claude, or run the savetrix_login tool.";
+// Read by both people and Claude (remote users reconnect the connector).
+const SESSION_EXPIRED = "Your ScanTrix session has expired. Disconnect and reconnect ScanTrix in your AI app's connector settings.";
 export class SavetrixClient {
     api;
     session;
@@ -65,7 +64,7 @@ export class SavetrixClient {
      */
     async refreshSession() {
         if (!this.refreshToken) {
-            throw new Error("Not logged in. Run the savetrix_login tool or set SAVETRIX_EMAIL/SAVETRIX_PASSWORD.");
+            throw new Error("Not signed in. Reconnect ScanTrix in your AI app, or set SAVETRIX_EMAIL/SAVETRIX_PASSWORD for a local install.");
         }
         this.refreshing ??= (async () => {
             try {

@@ -1,6 +1,7 @@
 // SERVER-ONLY. Reads and writes for bank logins (Plaid "items") and their
 // accounts. Every query is scoped by qbConnectionId, which only ever comes
 // from the door (door.ts), never from a request body.
+import { claudeChannel } from "./via";
 import { randomUUID } from "node:crypto";
 
 import type { AccountBase } from "plaid";
@@ -218,19 +219,22 @@ export function sourceOf(actor: string): "web" | "plaid" | "autopilot" | "system
   return actor === "plaid" || actor === "autopilot" || actor === "system" ? actor : "web";
 }
 
-/** The audit trail: every change to bank data, with who, where from, and before/after where it applies. */
+/** The audit trail: every change to bank data, with who, where from (Claude included, via.ts), and before/after where it applies. */
 export async function logEvent(
   db: Db,
   e: { qbConnectionId: string; actor: string; action: string; transactionId?: string | null; itemId?: string | null; detail?: unknown },
 ): Promise<void> {
+  const channel = claudeChannel();
+  const detail = e.detail ?? null;
   await db.events.insertOne({
     qbConnectionId: e.qbConnectionId,
     transactionId: e.transactionId ?? null,
     itemId: e.itemId ?? null,
     actor: e.actor,
-    source: sourceOf(e.actor),
+    // A person's change made through Claude reads "via Claude" (via.ts).
+    source: channel && sourceOf(e.actor) === "web" ? "claude" : sourceOf(e.actor),
     action: e.action,
-    detail: e.detail ?? null,
+    detail: channel ? { ...(detail && typeof detail === "object" ? detail : { value: detail }), via: "Claude", channel } : detail,
     at: new Date(),
   });
 }

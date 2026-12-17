@@ -9,25 +9,121 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
   {
     type: "function",
     function: {
+      name: "get_bank_line",
+      description: "One bank line in full: its coding, ScanTrix's suggestion and why, the bills it may pay (best first, from ScanTrix and the accounting software), a possible transfer partner, entries already in the accounting software that could be this line, and its receipts. Use it before matching, transferring or linking a line.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}}, "required": ["transactionId"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_bank_accounts",
+      description: "The company's bank accounts: connected banks with their balance, last sync and status, and accounts known only by name from statement files. Use it before sync_bank_account, import_bank_statement or a transfer.",
+      parameters: {"type": "object", "properties": {}},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "code_bank_line",
+      description: "Save a GL account, vendor, tax code or payee on one bank line without posting it, as the line dialog's boxes do. Ids from list_gl_accounts, list_vendors, list_tax_codes. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "glAccountId": {"type": "string", "description": "GL account id from list_gl_accounts."}, "vendorId": {"type": "string", "description": "Vendor id from list_vendors."}, "taxCodeId": {"type": "string", "description": "Tax code id from list_tax_codes."}, "payee": {"type": "string", "description": "The payee name to show on the line."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionId", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "restore_bank_line",
+      description: "Put an excluded bank line (or a matched or transfer line not sent yet) back in To review. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionId", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "match_bank_line_to_bill",
+      description: "Match a money-out bank line to the bill it paid, then send it to the accounting software as the bill's payment, as the bank screen's Match does. billId comes from get_bank_line's billsItMayPay. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "billId": {"type": "string", "description": "The billId from get_bank_line's billsItMayPay."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionId", "billId", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "mark_bank_line_transfer",
+      description: "Mark a bank line as a transfer between the company's own accounts, then send it as one transfer entry. Give otherTransactionId when the other side is a line here too (get_bank_line's possibleTransferPartners): both lines are marked and one entry is sent. Otherwise give otherAccount, the other account's name (list_bank_accounts). The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "otherTransactionId": {"type": "string", "description": "The other side's line id, from possibleTransferPartners."}, "otherAccount": {"type": "string", "description": "The other account's name, when the other side isn't a line here."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionId", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "not_a_transfer",
+      description: "Say two lines are not a transfer (\"Not this\" on a suggested pair): both stay in To review and ScanTrix never pairs them again. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "otherTransactionId": {"type": "string", "description": "The other line's id."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionId", "otherTransactionId", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "link_bank_line_to_ledger_entry",
+      description: "Link a bank line to an entry someone already entered in the accounting software (get_bank_line's entriesAlreadyInBooks). Nothing new is posted; the line moves to Matched. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "entryKey": {"type": "string", "description": "The entryKey from get_bank_line's entriesAlreadyInBooks."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionId", "entryKey", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "request_receipt",
+      description: "Ask a teammate for the receipts of one or more bank lines, as the bank screen's Request paperwork does. They see the request in ScanTrix (and get an email when this server sends email) and upload the receipts there. Use list_team_members for the email. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"transactionIds": {"type": "array", "items": {"type": "string"}, "description": "Line ids from list_bank_lines."}, "email": {"type": "string", "description": "The teammate's email, from list_team_members."}, "note": {"type": "string", "description": "A short note for them (optional)."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionIds", "email", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "attach_receipt",
+      description: "Where to upload a receipt for a bank line. A file can't travel through the chat: this gives the link to upload it in ScanTrix, or says to request it first.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}}, "required": ["transactionId"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "sync_bank_account",
+      description: "Sync now: ask a connected bank for its newest lines (list_bank_accounts). Changes nothing in the accounting software.",
+      parameters: {"type": "object", "properties": {"accountId": {"type": "string", "description": "The accountId from list_bank_accounts."}, "accountName": {"type": "string", "description": "Part of the bank or account name, when there is no id."}}},
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "import_bank_statement",
+      description: "Import bank lines from a statement file the person shared, as the bank screen's Import does: read the file yourself and pass each row's date, description and amount (negative = money out). At most 1000 rows; lines already imported are skipped. The lines wait in To review. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"accountName": {"type": "string", "description": "The bank account the statement is for (list_bank_accounts), or a new name."}, "rows": {"type": "array", "items": {"type": "object", "properties": {"date": {"type": "string", "description": "YYYY-MM-DD"}, "description": {"type": "string"}, "amount": {"type": "number", "description": "Negative = money out."}}, "required": ["date", "amount"]}}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["accountName", "rows", "confirm"]},
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "list_bank_lines",
-      description: "Bank lines waiting on the Bank Transactions screen's To review tab (newest 25), with their GL account if one is picked, ScanTrix's suggested GL account and how sure it is. Optional search by payee or description. Use it before post_bank_line or exclude_bank_line.",
-      parameters: {"type": "object", "properties": {"search": {"type": "string", "description": "Part of the payee or description, e.g. 'uber'."}}},
+      description: "Bank lines on one tab of the Bank Transactions screen (newest 25; default To review), with their GL account and vendor if picked and, on To review, ScanTrix's suggestion (GL account, vendor, or transfer / exclude), how sure it is and why. Search by payee or description, or filter by bank account. Use it before any other bank line tool.",
+      parameters: {"type": "object", "properties": {"search": {"type": "string", "description": "Part of the payee or description, e.g. 'uber'."}, "tab": {"type": "string", "enum": ["to_review", "posted", "matched", "transfer", "excluded", "all"], "description": "Which tab. Default to_review."}, "account": {"type": "string", "description": "Part of the bank account's name, to see only its lines."}}},
     },
   },
   {
     type: "function",
     function: {
       name: "post_bank_line",
-      description: "Post one bank line to the accounting software, as the bank screen's Post does: saves its GL account (and vendor / tax code if given) and sends it. Needs a GL account: the line's own, or glAccountId (from list_gl_accounts). Changes the books, so it asks the person to confirm.",
-      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "glAccountId": {"type": "string", "description": "GL account id from list_gl_accounts, when the line has none or the person picks another."}, "vendorId": {"type": "string", "description": "Vendor id from list_vendors (optional)."}, "taxCodeId": {"type": "string", "description": "Tax code id from list_tax_codes (optional)."}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["transactionId", "confirm"]},
+      description: "Post one bank line to the accounting software, as the bank screen's Post does: saves its GL account (and vendor / tax code if given) and sends it. Needs a GL account: the line's own, or glAccountId (from list_gl_accounts). Changes the books, so the person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "glAccountId": {"type": "string", "description": "GL account id from list_gl_accounts, when the line has none or the person picks another."}, "vendorId": {"type": "string", "description": "Vendor id from list_vendors (optional)."}, "taxCodeId": {"type": "string", "description": "Tax code id from list_tax_codes (optional)."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionId", "confirm"]},
     },
   },
   {
     type: "function",
     function: {
       name: "exclude_bank_line",
-      description: "Exclude one bank line: it isn't part of the books (a personal or duplicate line). It can be restored on the bank screen. Asks the person to confirm.",
-      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["transactionId", "confirm"]},
+      description: "Exclude one bank line: it isn't part of the books (a personal or duplicate line). It can be restored on the bank screen. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionId", "confirm"]},
     },
   },
   {
@@ -42,16 +138,16 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
     type: "function",
     function: {
       name: "approve_reimbursement",
-      description: "Approve one expense claim or mileage trip, as the Reimbursements screen's Approve does: the bill goes to the accounting software and it waits to be paid. Asks the person to confirm.",
-      parameters: {"type": "object", "properties": {"kind": {"type": "string", "enum": ["claim", "trip"]}, "id": {"type": "string", "description": "The id from list_reimbursements_to_approve."}, "expectedTotal": {"type": "number", "description": "For a claim: the total you showed the person."}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["kind", "id", "confirm"]},
+      description: "Approve one expense claim or mileage trip, as the Reimbursements screen's Approve does: the bill goes to the accounting software and it waits to be paid. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"kind": {"type": "string", "enum": ["claim", "trip"]}, "id": {"type": "string", "description": "The id from list_reimbursements_to_approve."}, "expectedTotal": {"type": "number", "description": "For a claim: the total you showed the person."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["kind", "id", "confirm"]},
     },
   },
   {
     type: "function",
     function: {
       name: "reject_reimbursement",
-      description: "Reject one expense claim or mileage trip with a reason the claimant sees. Ask the person for the reason first. Asks the person to confirm.",
-      parameters: {"type": "object", "properties": {"kind": {"type": "string", "enum": ["claim", "trip"]}, "id": {"type": "string", "description": "The id from list_reimbursements_to_approve."}, "reason": {"type": "string", "description": "Why, in the person's words."}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["kind", "id", "reason", "confirm"]},
+      description: "Reject one expense claim or mileage trip with a reason the claimant sees. Ask the person for the reason first. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"kind": {"type": "string", "enum": ["claim", "trip"]}, "id": {"type": "string", "description": "The id from list_reimbursements_to_approve."}, "reason": {"type": "string", "description": "Why, in the person's words."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["kind", "id", "reason", "confirm"]},
     },
   },
   {
@@ -66,16 +162,16 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
     type: "function",
     function: {
       name: "publish_prepayment",
-      description: "Publish one prepayment schedule, as the Month-End screen's Publish does: its monthly journals go to the accounting software. Asks the person to confirm.",
-      parameters: {"type": "object", "properties": {"prepaymentId": {"type": "string", "description": "The id from list_prepayments."}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["prepaymentId", "confirm"]},
+      description: "Publish one prepayment schedule, as the Month-End screen's Publish does: its monthly journals go to the accounting software. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"prepaymentId": {"type": "string", "description": "The id from list_prepayments."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["prepaymentId", "confirm"]},
     },
   },
   {
     type: "function",
     function: {
       name: "remove_team_member",
-      description: "Remove one person from the active company's team, by email (from list_team_members). Only owners and admins; never the owner or yourself. They lose access at once. Asks the person to confirm.",
-      parameters: {"type": "object", "properties": {"email": {"type": "string"}, "confirm": {"type": "boolean", "description": "Always true: the app then asks the person to confirm."}}, "required": ["email", "confirm"]},
+      description: "Remove one person from the active company's team, by email (from list_team_members). Only owners and admins; never the owner or yourself. They lose access at once. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"email": {"type": "string"}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["email", "confirm"]},
     },
   },
   {

@@ -66,7 +66,7 @@ const refreshWith = async (connector: string, stAt: string) => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       client_name: "Claude",
-      redirect_uris: ["https://claude.test/callback"],
+      redirect_uris: ["https://claude.ai/api/mcp/auth_callback"],
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
