@@ -147,9 +147,9 @@ export function findPeriod(texts: (string | null | undefined)[], options: { pref
   return null;
 }
 
-/** "Longer than a month": more than 31 days. A monthly plan (Sep 1 – Sep 30) is not a prepayment. */
+/** The backend's rule: 30+ days AND into another month. A monthly plan (Sep 1 – Sep 30) is not a prepayment; Sep 15 – Oct 14 is. */
 export function isPrepaymentPeriod(p: InvoicePeriod | null): boolean {
   if (!p) return false;
   const days = (Date.parse(`${p.end}T00:00:00Z`) - Date.parse(`${p.start}T00:00:00Z`)) / DAY_MS + 1;
-  return days > 31;
+  return days >= 30 && p.start.slice(0, 7) !== p.end.slice(0, 7);
 }

@@ -17,7 +17,7 @@ const EMPTY: Record<PrepaymentDisplayStatus, { icon: ReactNode; title: string; d
   review: {
     icon: <Inbox size={28} strokeWidth={1.75} />,
     title: "Nothing to review",
-    description: "When an invoice covering more than a month is posted to the prepaid account, its schedule lands here for you to check.",
+    description: "When an invoice covering 30+ days across months is posted to the prepaid account, its schedule lands here for you to check.",
   },
   active: {
     icon: <CalendarClock size={28} strokeWidth={1.75} />,

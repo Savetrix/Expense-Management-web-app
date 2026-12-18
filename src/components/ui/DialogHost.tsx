@@ -99,6 +99,20 @@ export function DialogHost() {
     if (confirmRequest) confirmButtonRef.current?.focus();
   }, [confirmRequest]);
 
+  // Esc cancels the confirm wherever focus is: with focus tabbed out to the
+  // page, Esc used to close the Modal underneath and leave this confirm live
+  // with nothing behind it (a publish could then run with no UI showing it).
+  useEffect(() => {
+    if (!confirmRequest) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      confirmRequest.resolve(false);
+      setConfirmRequest(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [confirmRequest]);
+
   const settle = (value: boolean | "alt") => {
     confirmRequest?.resolve(value);
     setConfirmRequest(null);
@@ -146,7 +160,6 @@ export function DialogHost() {
           aria-describedby="confirm-dialog-message"
           className="fixed inset-0 z-[100] flex cursor-pointer items-center justify-center bg-black/40 p-[var(--space-lg)]"
           onClick={() => settle(false)}
-          onKeyDown={(e) => e.key === "Escape" && settle(false)}
         >
           <div
             className={`w-full ${confirmRequest.size === "wide" ? "max-w-lg" : "max-w-sm"} cursor-auto rounded-lg bg-surface p-[var(--space-lg)] shadow-xl`}

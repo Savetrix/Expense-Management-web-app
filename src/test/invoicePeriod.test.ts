@@ -32,6 +32,8 @@ describe("invoice period", () => {
     const p = findPeriod(["Service period: 01/10/2026 - 31/10/2026"]);
     assert.equal(p?.months, 1);
     assert.equal(isPrepaymentPeriod(p), false);
+    assert.ok(isPrepaymentPeriod({ start: "2026-10-15", end: "2026-11-14", months: 1, evidence: "", source: "range" }));
+    assert.equal(isPrepaymentPeriod({ start: "2027-02-15", end: "2027-03-14", months: 1, evidence: "", source: "range" }), false); // 28 days
   });
 
   it("falls back to a stated term from the invoice date when no dates are written", () => {

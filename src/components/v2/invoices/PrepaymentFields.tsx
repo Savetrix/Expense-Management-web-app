@@ -9,8 +9,8 @@ import { Switch } from "@/components/ui/Switch";
 // schedule on Month-End → Prepayments that releases it to the GL account
 // picked above, one month at a time (Scantrix_API prepayment.service.js).
 
-/** Over 31 days = more than a month — the backend's detection rule. */
-export const PREPAYMENT_MIN_DAYS = 32;
+/** The backend's rule (isPrepaymentPeriod): 30+ days AND across a month boundary (15 Nov–14 Dec yes, 1–31 Jan no). */
+export const PREPAYMENT_MIN_DAYS = 30;
 
 const DAY_MS = 86_400_000;
 
@@ -42,7 +42,9 @@ export function prepaymentError(on: boolean, start: string, end: string): string
   if (!start || !end) return "Enter the service period's start and end dates.";
   const days = servicePeriodDays(start, end);
   if (days == null) return "The service period ends before it starts.";
-  if (days < PREPAYMENT_MIN_DAYS) return "A period of a month or less (31 days) isn't a prepayment — it's expensed as usual.";
+  if (days < PREPAYMENT_MIN_DAYS || start.slice(0, 7) === end.slice(0, 7)) {
+    return "A period under 30 days, or inside one calendar month, isn't a prepayment — it's expensed as usual.";
+  }
   return "";
 }
 
@@ -66,7 +68,8 @@ export function PrepaymentFields({ start, end, on, detected, expenseAccountName,
   const days = servicePeriodDays(start, end);
   const isOn = on === true;
   const releases = releaseCount(start, end);
-  const suggest = on === null && (days ?? 0) >= PREPAYMENT_MIN_DAYS;
+  // Same rule as the error below (30+ days AND into another month), so 1–31 Jan is never suggested.
+  const suggest = on === null && !!start && !!end && (days ?? 0) >= PREPAYMENT_MIN_DAYS && start.slice(0, 7) !== end.slice(0, 7);
   const error = prepaymentError(isOn, start, end);
 
   return (

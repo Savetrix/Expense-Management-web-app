@@ -1,13 +1,13 @@
 "use client";
 
-import { ReactNode, useEffect, useMemo } from "react";
+import { ReactNode, useCallback, useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/Badge";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { fetchQuickBooksAccounts } from "@/store/quickBooks/quickBooksApi";
-import type { PrepaymentDisplayStatus } from "@/store/monthEnd/monthEndApi";
+import { fetchMonthEndAccounts } from "@/store/monthEnd/monthEndApi";
+import type { AccrualStatus, MonthEndAccountDto, PrepaymentDisplayStatus } from "@/store/monthEnd/monthEndApi";
 
-import { STATUS_LABELS } from "./format";
+import { ACCRUAL_STATUS_LABELS, STATUS_LABELS } from "./format";
 
 // Form pieces and lookups shared by the month-end trackers (ported from the
 // ScanTrix-X-Breifcase branch's monthEnd/shared.tsx, wired to real data).
@@ -28,6 +28,21 @@ const STATUS_VARIANTS: Record<PrepaymentDisplayStatus, "success" | "warning" | "
 
 export function StatusBadge({ status }: { status: PrepaymentDisplayStatus }) {
   return <Badge variant={STATUS_VARIANTS[status]}>{STATUS_LABELS[status]}</Badge>;
+}
+
+const ACCRUAL_VARIANTS: Record<AccrualStatus, "success" | "warning" | "error" | "neutral"> = {
+  draft: "warning",
+  open: "success",
+  reversed: "neutral",
+  matched: "success",
+  written_off: "neutral",
+  archiving: "error",
+  archived: "neutral",
+};
+
+/** flagged: reversed with no bill after its reversal month. */
+export function AccrualStatusBadge({ status, flagged = false }: { status: AccrualStatus; flagged?: boolean }) {
+  return flagged ? <Badge variant="error">No bill yet</Badge> : <Badge variant={ACCRUAL_VARIANTS[status]}>{ACCRUAL_STATUS_LABELS[status]}</Badge>;
 }
 
 export function Field({ label, children, hint, className = "" }: { label: string; children: ReactNode; hint?: string; className?: string }) {
@@ -110,40 +125,36 @@ export function SelectField({
   );
 }
 
-// Account types (QuickBooks and Xero spellings) a prepaid balance can sit in,
-// and the ones it can be released to.
-const ASSET_TYPES = new Set(["Other Current Asset", "Other Asset", "CURRENT", "PREPAYMENT", "NONCURRENT"]);
-const EXPENSE_TYPES = new Set(["Expense", "Other Expense", "Cost of Goods Sold", "EXPENSE", "OVERHEADS", "DIRECTCOSTS"]);
-
-type Ids = (string | null | undefined)[];
-
 /**
- * The company's synced GL accounts split into prepaid (asset) and expense
- * options. `keep` ids stay selectable in THEIR OWN group even if their type
- * isn't in it, so a saved choice never silently disappears from its dropdown
- * (and the prepaid account never turns up among the expense accounts).
+ * The company's synced accounts with their month-end uses (GET
+ * /month-end/accounts — the API's own type rules, so no list of account types
+ * lives here). `loaded` stays false while loading and when the read failed
+ * (a contributor gets 403). `reload` after creating an account.
  */
-export function useMonthEndAccounts(keep: { balance?: Ids; pnl?: Ids } = {}) {
+export function useMonthEndAccounts(enabled = true) {
   const dispatch = useAppDispatch();
-  const accessToken = useAppSelector((state) => state.auth.user?.data?.accessToken);
-  const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
-  const accountsConnectionId = useAppSelector((state) => state.quickBooks.accountsConnectionId);
-  const accounts = useAppSelector((state) => state.quickBooks.accounts);
-  const loaded = accountsConnectionId === qbConnectionId;
+  const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId) ?? "";
+  const [state, setState] = useState<{ forId: string; accounts: MonthEndAccountDto[]; error: string } | null>(null);
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    if (accessToken && qbConnectionId && !loaded) dispatch(fetchQuickBooksAccounts({ accessToken }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qbConnectionId, loaded]);
-
-  const balanceKey = (keep.balance ?? []).filter(Boolean).join(",");
-  const pnlKey = (keep.pnl ?? []).filter(Boolean).join(",");
-  return useMemo(() => {
-    const list = loaded ? accounts : [];
-    const pick = (types: Set<string>, keepIds: string) => {
-      const kept = new Set(keepIds.split(",").filter(Boolean));
-      return list.filter((a) => types.has(a.accountType) || kept.has(a.qbAccountId)).map((a) => ({ value: a.qbAccountId, label: a.name }));
+    if (!enabled) return;
+    let cancelled = false;
+    void dispatch(fetchMonthEndAccounts()).then((r) => {
+      if (cancelled) return;
+      if (fetchMonthEndAccounts.fulfilled.match(r)) setState({ forId: qbConnectionId, accounts: r.payload, error: "" });
+      else setState({ forId: qbConnectionId, accounts: [], error: r.payload?.message ?? "Couldn't load the accounts." });
+    });
+    return () => {
+      cancelled = true;
     };
-    return { balanceAccounts: pick(ASSET_TYPES, balanceKey), pnlAccounts: pick(EXPENSE_TYPES, pnlKey) };
-  }, [accounts, loaded, balanceKey, pnlKey]);
+  }, [dispatch, qbConnectionId, enabled, tick]);
+
+  const current = state?.forId === qbConnectionId ? state : null;
+  return {
+    accounts: current?.accounts ?? [],
+    loaded: !!current && !current.error,
+    error: current?.error ?? "",
+    reload: useCallback(() => setTick((t) => t + 1), []),
+  };
 }

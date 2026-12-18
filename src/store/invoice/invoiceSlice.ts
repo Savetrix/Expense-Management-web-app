@@ -11,6 +11,7 @@ import {
   updateInvoiceExtractedData,
   rejectInvoice,
   deleteInvoice,
+  withScheduleSummary,
 } from "./invoiceApi";
 
 // ======================================
@@ -74,6 +75,8 @@ export interface ExtractedData {
   servicePeriodEnd?: string | null;
   /** Post to the prepaid account and release monthly. null = nobody decided yet. */
   isPrepayment?: boolean | null;
+  /** A fixed asset: the bill stays on its fixed-asset GL and a depreciation schedule is made. */
+  isFixedAsset?: boolean | null;
 }
 
 export interface ConfidenceBreakdown {
@@ -140,6 +143,10 @@ export interface InvoiceRecord {
   statusHistory?: StatusHistoryItem[];
   /** The scanner read a service period longer than a month on it. */
   prepaymentDetected?: boolean;
+  /** The scanner (vendor mapping) coded it to a fixed-asset account. */
+  fixedAssetDetected?: boolean;
+  /** Its live (review/active) month-end schedule, from GET/PATCH /invoices/:id; null = none. */
+  prepaymentSchedule?: { _id: string; kind: "prepayment" | "fixed_asset"; status: string; displayStatus: string; months: number; total: number } | null;
   /** Set when a person rejected it (see lib/outcomeMix.ts isRejectedInvoice). */
   rejectedAt?: string | null;
   processedBy?: string;
@@ -222,7 +229,7 @@ const initialState: InvoiceState = {
 // invoiceApi.ts. `?? payload?.data` is kept as a fallback for any response
 // shape that isn't nested this way.
 function extractInvoice(payload: any): InvoiceRecord | undefined {
-  return payload?.data?.invoice ?? payload?.data;
+  return withScheduleSummary(payload?.data) ?? payload?.data;
 }
 
 // ======================================

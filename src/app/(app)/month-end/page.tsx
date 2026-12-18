@@ -6,9 +6,21 @@ export const metadata: Metadata = {
   title: "Month-End Adjustments — ScanTrix",
 };
 
-// `prepayment` (from an invoice's "View schedule" link) opens that schedule.
-export default async function MonthEndPage({ searchParams }: { searchParams: Promise<{ prepayment?: string | string[] }> }) {
-  const { prepayment } = await searchParams;
-  const id = typeof prepayment === "string" && /^[a-f\d]{24}$/i.test(prepayment) ? prepayment : null;
-  return <MonthEndContentV2 openPrepaymentId={id} />;
+const isId = (v: string | string[] | undefined): v is string => typeof v === "string" && /^[a-f\d]{24}$/i.test(v);
+
+// `prepayment` / `asset` (from an invoice's "View schedule" link) / `accrual` opens that schedule.
+export default async function MonthEndPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ prepayment?: string | string[]; asset?: string | string[]; accrual?: string | string[] }>;
+}) {
+  const { prepayment, asset, accrual } = await searchParams;
+  const open = isId(asset)
+    ? { id: asset, kind: "fixed_asset" as const }
+    : isId(prepayment)
+      ? { id: prepayment, kind: "prepayment" as const }
+      : isId(accrual)
+        ? { id: accrual, kind: "accrual" as const }
+        : null;
+  return <MonthEndContentV2 openSchedule={open} />;
 }

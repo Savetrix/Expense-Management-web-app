@@ -5,6 +5,13 @@ import { RootState } from "..";
 import type { InvoiceRecord } from "./invoiceSlice";
 import { PROVIDERS, providerIdOf } from "../../lib/accountingProvider";
 
+/** data.invoice with the summary of its live month-end schedule (sent beside it) kept on the record. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function withScheduleSummary(data: any): InvoiceRecord | undefined {
+  if (!data?.invoice) return undefined;
+  return data.prepaymentSchedule === undefined ? data.invoice : { ...data.invoice, prepaymentSchedule: data.prepaymentSchedule };
+}
+
 // ======================================
 // TYPES
 // ======================================
@@ -87,7 +94,7 @@ export const getInvoiceDetails = createAsyncThunk(
       // API wraps invoice under data.invoice — unwrap it so the rest of the
       // app can treat the payload as the invoice object directly.
       const payload = response.data;
-      return payload?.data?.invoice ?? payload?.data ?? payload;
+      return withScheduleSummary(payload?.data) ?? payload?.data ?? payload;
     } catch (error: any) {
       console.log("========== GET DETAILS ERROR ==========");
       console.log(error);
@@ -224,6 +231,8 @@ export interface PostInvoiceExtractedData {
   servicePeriodEnd?: string | null;
   /** true = the bill posts to the prepaid account and a schedule draft is made. */
   isPrepayment?: boolean | null;
+  /** Always an explicit boolean from the review screen (the API's GL rule only decides when it's absent). */
+  isFixedAsset?: boolean;
 }
 
 interface PostInvoicePayload {
