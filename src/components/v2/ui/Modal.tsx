@@ -26,7 +26,8 @@ export function Modal({ open, onClose, title, children, footer, widthClassName =
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      // A confirm on top owns Esc (DialogHost): close only that, never the modal under it.
+      if (event.key === "Escape" && !document.querySelector('[role="alertdialog"]')) onClose();
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);

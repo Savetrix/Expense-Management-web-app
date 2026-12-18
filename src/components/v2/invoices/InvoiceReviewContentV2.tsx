@@ -37,6 +37,7 @@ import type { InlineEditFieldHandle } from "@/components/v2/ui";
 import { AddGlAccountModalV2 } from "@/components/v2/glTaxCode/AddGlAccountModalV2";
 import { AddVendorModalV2 } from "@/components/v2/vendors/AddVendorModalV2";
 import { VendorResolutionDialogV2 } from "@/components/v2/invoices/VendorResolutionDialogV2";
+import { FixedAssetFields, fixedAssetSwitchOn, useFixedAssetTags } from "@/components/v2/invoices/FixedAssetFields";
 import { PrepaymentFields, prepaymentError } from "@/components/v2/invoices/PrepaymentFields";
 import { InvoiceHeroCard } from "@/components/v2/invoices/InvoiceHeroCard";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
@@ -661,6 +662,8 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const userEditedRef = useRef(false);
   // Service period + whether it posts as a prepayment (on: null = undecided).
   const [prepayment, setPrepayment] = useState<{ start: string; end: string; on: boolean | null }>({ start: "", end: "", on: null });
+  // "Treat as fixed asset" as the user set it on this visit; null = follow the GL (fixedAssetSwitchOn).
+  const [fixedAssetChoice, setFixedAssetChoice] = useState<boolean | null>(null);
 
   // Full reset only when the underlying invoice itself changes — see
   // InvoiceReviewContent.tsx (v1) for why this deliberately does NOT re-run
@@ -695,6 +698,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
       end: toDateInputValue(invoiceObject?.extractedData?.servicePeriodEnd ?? ""),
       on: invoiceObject?.extractedData?.isPrepayment ?? null,
     });
+    setFixedAssetChoice(null);
     hadLineItemsRef.current = (invoiceObject?.extractedData?.lineItems?.length ?? 0) > 0;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [invoiceObject]);
@@ -740,6 +744,8 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const editPrepayment = (patch: Partial<{ start: string; end: string; on: boolean }>) => {
     userEditedRef.current = true;
     setPrepayment((prev) => ({ ...prev, ...patch }));
+    // A prepayment and a fixed asset exclude each other.
+    if (patch.on === true) setFixedAssetChoice(false);
     setFieldErrors((prev) => {
       if (!prev.servicePeriod) return prev;
       const updated = { ...prev };
@@ -911,6 +917,39 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   // doesn't cut the claim by it. A line coded 0%/exempt is "taxed" there, so
   // it isn't here either.
   const isClaimReceipt = Boolean(invoiceObject?.expenseClaimId || invoiceObject?.claimReceipt);
+  // Fixed asset: driven by the GL account's month-end tags. Claim receipts are
+  // billed through their claim and never are one; without the tags (loading,
+  // or a contributor the month-end API refuses) there's no switch, and the
+  // API's own GL rule decides at post.
+  const faTags = useFixedAssetTags(!isClaimReceipt);
+  const glFaCost = faTags.faCostIds.has(cleanValue(invoice.glAccountId));
+  const fixedAssetOn =
+    faTags.ready &&
+    !isClaimReceipt &&
+    fixedAssetSwitchOn({
+      choice: fixedAssetChoice,
+      stored: invoiceObject?.extractedData?.isFixedAsset,
+      storedGlFaCost: faTags.faCostIds.has(cleanValue(invoiceObject?.extractedData?.glAccountId)),
+      glFaCost,
+      detection: faTags.detection,
+      posted: !isPendingReview,
+      mixed: [...lineItems, ...extraCharges, ...discounts].some(
+        (l) => cleanValue(l.glAccountId) && cleanValue(l.glAccountId) !== cleanValue(invoice.glAccountId)
+      ),
+    });
+  // A fixed asset is never also a prepayment.
+  const prepaymentOn = fixedAssetOn ? false : prepayment.on;
+  const editFixedAsset = (on: boolean) => {
+    userEditedRef.current = true;
+    setFixedAssetChoice(on);
+    if (on) setPrepayment((prev) => ({ ...prev, on: false }));
+    setFieldErrors((prev) => {
+      if (!prev.glAccountId) return prev;
+      const updated = { ...prev };
+      delete updated.glAccountId;
+      return updated;
+    });
+  };
   const scannedTax = Number(invoiceObject?.extractedData?.taxAmount) || 0;
   const anyTaxCode = !!cleanValue(invoice.taxCodeId) || lineItems.some((item) => !!item.taxCodeId);
   // Tax-inclusive line items (e.g. VAT receipts) already add up to the total —
@@ -1141,8 +1180,10 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     // the GL account (approving refuses until every receipt has one).
     if (!cleanValue(invoice.glAccountId) && !everyRowHasGl && !isClaimReceipt) errors.glAccountId = "GL account is required";
     // A prepayment's whole release schedule hangs on its service period.
-    const periodError = isClaimReceipt ? "" : prepaymentError(prepayment.on === true, prepayment.start, prepayment.end);
+    const periodError = isClaimReceipt ? "" : prepaymentError(prepaymentOn === true, prepayment.start, prepayment.end);
     if (periodError) errors.servicePeriod = periodError;
+    // The API refuses a fixed asset on any other GL (WRONG_ACCOUNT_TYPE).
+    if (fixedAssetOn && !glFaCost) errors.glAccountId = "A fixed asset must be coded to a fixed-asset account.";
     return errors;
   };
 
@@ -1178,7 +1219,10 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     servicePeriodStart: prepayment.start || null,
     servicePeriodEnd: prepayment.end || null,
     // Claim receipts are billed to the employee on the claim, never prepaid.
-    isPrepayment: isClaimReceipt ? null : prepayment.on,
+    isPrepayment: isClaimReceipt ? null : prepaymentOn,
+    // Always a real boolean when the switch is shown, so the API follows it
+    // rather than its GL rule; omitted (GL rule) when it isn't.
+    ...(isClaimReceipt ? { isFixedAsset: false } : faTags.ready ? { isFixedAsset: fixedAssetOn } : {}),
   });
 
   const handleReject = async () => {
@@ -1770,7 +1814,8 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
             <FieldRow id="field-glAccountId" label="GL Code / Category (vendor default)" required>
               <div className="flex justify-end">
                 <CreatableCombobox
-                  options={glAccounts.map((a) => ({ id: a.qbAccountId, label: a.name }))}
+                  // A fixed asset posts to a fixed-asset account only.
+                  options={glAccounts.filter((a) => !fixedAssetOn || faTags.faCostIds.has(a.qbAccountId)).map((a) => ({ id: a.qbAccountId, label: a.name }))}
                   noun="GL account"
                   ariaLabel="GL Code / Category"
                   // Mixed: no single account applies, so nothing is selected
@@ -1866,22 +1911,42 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
             <div id="field-servicePeriod">
               <SectionCard
                 title="Service Period & Prepayment"
-                defaultOpen={prepayment.on === true || !!prepayment.start || !!invoiceObject?.prepaymentDetected}
+                defaultOpen={prepaymentOn === true || !!prepayment.start || !!invoiceObject?.prepaymentDetected}
                 // defaultOpen is read before the invoice has loaded — this opens
                 // it once it turns out to be (or is switched to) a prepayment.
-                forceOpen={!!fieldErrors.servicePeriod || prepayment.on === true}
-                badge={prepayment.on === true ? <Badge variant="warning">Prepayment</Badge> : undefined}
+                forceOpen={!!fieldErrors.servicePeriod || prepaymentOn === true}
+                badge={prepaymentOn === true ? <Badge variant="warning">Prepayment</Badge> : undefined}
               >
                 <PrepaymentFields
                   start={prepayment.start}
                   end={prepayment.end}
-                  on={prepayment.on}
+                  on={prepaymentOn}
                   detected={!!invoiceObject?.prepaymentDetected}
                   expenseAccountName={resolvedGlAccountName}
                   onChange={editPrepayment}
                 />
               </SectionCard>
             </div>
+          )}
+
+          {/* Fixed asset — the GL's fixed-asset tag drives the banner and the switch */}
+          {!isClaimReceipt && faTags.ready && (
+            <SectionCard
+              title="Fixed Asset"
+              defaultOpen={fixedAssetOn || glFaCost || !!invoiceObject?.fixedAssetDetected}
+              // Read before the tags load — opens once it is (or is switched to) one.
+              forceOpen={fixedAssetOn}
+              badge={fixedAssetOn ? <Badge variant="warning">Fixed asset</Badge> : undefined}
+            >
+              <FixedAssetFields
+                on={fixedAssetOn}
+                glFaCost={glFaCost}
+                detected={!!invoiceObject?.fixedAssetDetected}
+                detection={faTags.detection}
+                glAccountName={resolvedGlAccountName}
+                onChange={editFixedAsset}
+              />
+            </SectionCard>
           )}
 
           {/* Financial Summary */}
