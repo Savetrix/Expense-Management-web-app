@@ -581,7 +581,7 @@ export function BankTransactionsContentV2() {
           />
         ) : tab === "requests" ? (
           <div className="p-[var(--space-md)]">
-            <PaperworkTab key={requestsKey} onChanged={setOpenRequests} />
+            <PaperworkTab key={requestsKey} onChanged={setOpenRequests} onUploaded={() => dispatch(fetchBankTransactions())} />
           </div>
         ) : (
           <ConnectedAccountsTab

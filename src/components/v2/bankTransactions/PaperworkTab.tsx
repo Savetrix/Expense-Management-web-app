@@ -4,6 +4,7 @@ import { FileText, Paperclip, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Spinner } from "@/components/ui/Spinner";
 import { showToast } from "@/lib/dialogManager";
@@ -18,13 +19,16 @@ const day = (iso: string) => formatPlainDate(iso.slice(0, 10), { day: "numeric",
 
 /**
  * Bank Transactions → Paperwork requests: every request (who asked, who it's
- * for, which lines, open or done, when it was sent). The person a request is
- * for uploads the receipt against each line here; a request is done once
- * every line has one.
+ * for, which lines, open or done, when it was sent). The invoice or receipt is
+ * uploaded against each line here, by the person asked or by anyone who may
+ * code the company's lines (the same rule the upload route applies); the file
+ * attaches to the bank line, and a request is done (and leaves the open list)
+ * once every line has one. `onUploaded` lets the page refresh its bank lines,
+ * so Transactions shows the new attachment without a reload.
  */
-export function PaperworkTab({ onChanged }: { onChanged?: (openCount: number) => void }) {
+export function PaperworkTab({ onChanged, onUploaded }: { onChanged?: (openCount: number) => void; onUploaded?: () => void }) {
   const qbConnectionId = useAppSelector((s) => s.quickBooks.qbConnectionId);
-  const [data, setData] = useState<{ me: string; requests: PaperworkRequestDto[] } | null>(null);
+  const [data, setData] = useState<{ me: string; canRequest: boolean; requests: PaperworkRequestDto[] } | null>(null);
   const [error, setError] = useState("");
   const [busyLine, setBusyLine] = useState<string | null>(null);
   const [show, setShow] = useState<"open" | "all">("open");
@@ -71,7 +75,8 @@ export function PaperworkTab({ onChanged }: { onChanged?: (openCount: number) =>
     setBusyLine(t.lineId);
     try {
       const out = await uploadReceipt(qbConnectionId, t.requestId, t.lineId, file);
-      showToast(out.status === "done" ? "Receipt attached. That was the last one: the request is done." : "Receipt attached to the line.", "success");
+      showToast(out.status === "done" ? "Attached to the bank line. That was the last one: the request is done." : "Attached to the bank line.", "success");
+      onUploaded?.();
       await load();
     } catch (e) {
       showToast((e as Error).message, "error");
@@ -103,6 +108,8 @@ export function PaperworkTab({ onChanged }: { onChanged?: (openCount: number) =>
       ) : (
         requests.map((r) => {
           const mine = r.assignee.userId === data.me;
+          // The upload route lets the person asked, or anyone who may code lines, attach the file.
+          const canUpload = r.status === "open" && (mine || data.canRequest);
           const waiting = r.lines.filter((l) => !l.done).length;
           return (
             <section key={r.id} className="rounded-md border border-border bg-surface p-[var(--space-md)]">
@@ -134,18 +141,13 @@ export function PaperworkTab({ onChanged }: { onChanged?: (openCount: number) =>
                           <span className="max-w-[10rem] truncate">{a.name}</span>
                         </button>
                       ))}
-                      {!l.done && mine && r.status === "open" && (
-                        <button
-                          type="button"
-                          disabled={busyLine !== null}
-                          onClick={() => pick(r.id, l.id)}
-                          className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-[var(--space-sm)] font-semibold text-content-primary hover:bg-surface-alt disabled:opacity-50"
-                        >
-                          {busyLine === l.id ? <Spinner /> : <Upload size={13} strokeWidth={2.25} />}
-                          Upload receipt
-                        </button>
+                      {!l.done && canUpload && (
+                        <Button size="sm" loading={busyLine === l.id} disabled={busyLine !== null} onClick={() => pick(r.id, l.id)} title="Upload the invoice or receipt for this line. It attaches to the bank transaction.">
+                          {busyLine !== l.id && <Upload size={14} strokeWidth={2.25} />}
+                          Upload invoice
+                        </Button>
                       )}
-                      {!l.done && !mine && <span className="text-content-muted">Waiting</span>}
+                      {!l.done && !canUpload && <span className="text-content-muted">Waiting</span>}
                     </span>
                   </li>
                 ))}
