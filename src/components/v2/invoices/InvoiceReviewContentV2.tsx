@@ -1662,6 +1662,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                     <>
                       <div className="flex justify-end">
                         <CreatableCombobox
+                          floating
                           options={vendors.map((v) => ({ id: v._id, label: v.displayName }))}
                           noun="vendor"
                           ariaLabel="Vendor Name"
@@ -1775,6 +1776,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
             <FieldRow id="field-glAccountId" label="GL Code / Category (vendor default)" required>
               <div className="flex justify-end">
                 <CreatableCombobox
+                  floating
                   // A fixed asset posts to a fixed-asset account only.
                   options={glAccounts.filter((a) => !fixedAssetOn || faTags.faCostIds.has(a.qbAccountId)).map((a) => ({ id: a.qbAccountId, label: a.name }))}
                   noun="GL account"
@@ -1826,6 +1828,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
             <FieldRow label="Tax Code (vendor default)">
               <div className="flex justify-end">
                 <CreatableCombobox
+                  floating
                   options={taxCodes.map((code) => ({ id: getTaxCodeId(code), label: getTaxCodeLabel(code) }))}
                   noun="tax code"
                   ariaLabel="Tax Code"
