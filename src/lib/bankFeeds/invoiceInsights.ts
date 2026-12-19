@@ -1,12 +1,11 @@
 // SERVER-ONLY. What the invoice page shows beside a bill: the bank line that
-// paid it ("Matching bank transaction found") and the period it covers
-// ("Prepayment detected").
+// paid it ("Matching bank transaction found"). Prepayment detection lives in
+// the backend only (one detector, feedback 2026-12-19).
 //
 // The invoice itself is read from the backend with the caller's own token, so
 // a user sees insights only for invoices the backend lets them see.
 import { SAVETRIX_API_BASE_URL } from "./config";
 import type { Db } from "./db";
-import { findPeriod, isPrepaymentPeriod, type InvoicePeriod } from "./period";
 import { toView, type BankTransactionView } from "./transactions";
 
 export interface BackendInvoice {
@@ -58,69 +57,6 @@ export function toIsoDate(value: string | null | undefined): string | null {
 }
 
 const addDays = (iso: string, days: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
-
-export interface PeriodInsight {
-  period: InvoicePeriod | null;
-  prepayment: boolean;
-  dismissed: boolean;
-}
-
-/** The invoice's period, read once per version of the invoice and saved. */
-export async function periodInsight(db: Db, qbConnectionId: string, invoice: BackendInvoice): Promise<PeriodInsight> {
-  const version = invoice.updatedAt ?? "unknown";
-  const _id = `${qbConnectionId}:${invoice._id}`;
-  const saved = await db.insights.findOne({ _id });
-  let period: InvoicePeriod | null;
-  if (saved && saved.readFrom === version) {
-    period =
-      saved.periodStart && saved.periodEnd
-        ? {
-            start: saved.periodStart,
-            end: saved.periodEnd,
-            months: Number(saved.periodMonths),
-            source: (saved.periodSource as InvoicePeriod["source"]) ?? "range",
-            evidence: saved.periodEvidence ?? "",
-          }
-        : null;
-  } else {
-    const d = invoice.extractedData ?? {};
-    period = findPeriod([...(d.lineItems ?? []).map((l) => l.description), d.description, invoice.pipelineLog?.ocrText], {
-      // US invoices write 10/01/2026 month-first; most others day-first.
-      preferMonthFirst: (d.currency ?? "").toUpperCase() === "USD",
-      invoiceDate: toIsoDate(d.invoiceDate),
-    });
-    await db.insights.updateOne(
-      { _id },
-      {
-        $set: {
-          qbConnectionId,
-          invoiceId: invoice._id,
-          periodStart: period?.start ?? null,
-          periodEnd: period?.end ?? null,
-          periodMonths: period?.months ?? null,
-          periodSource: period?.source ?? null,
-          periodEvidence: period?.evidence ?? null,
-          readFrom: version,
-          updatedAt: new Date(),
-        },
-        $setOnInsert: { prepaymentDismissedAt: null, prepaymentDismissedBy: null },
-      },
-      { upsert: true },
-    );
-  }
-  return { period, prepayment: isPrepaymentPeriod(period), dismissed: Boolean(saved?.prepaymentDismissedAt) };
-}
-
-export async function setPrepaymentDismissed(db: Db, qbConnectionId: string, invoiceId: string, userId: string, dismissed: boolean): Promise<void> {
-  await db.insights.updateOne(
-    { _id: `${qbConnectionId}:${invoiceId}` },
-    {
-      $set: { qbConnectionId, invoiceId, prepaymentDismissedAt: dismissed ? new Date() : null, prepaymentDismissedBy: dismissed ? userId : null, updatedAt: new Date() },
-      $setOnInsert: { periodStart: null, periodEnd: null, periodMonths: null, periodSource: null, periodEvidence: null, readFrom: null },
-    },
-    { upsert: true },
-  );
-}
 
 export interface BankInsight {
   /** Bank lines already matched to this bill. */

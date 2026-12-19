@@ -446,6 +446,23 @@ export function AccrualModal({ accrual, from = null, canPost, onClose, onChange,
           <DataTable columns={journalColumns} rows={journals} getRowKey={(j) => String(j.seq)} />
         </div>
 
+        {/* The vendor's uploads not posted yet: a bill matches once it's posted (feedback 2026-12-19). */}
+        {matchable && (p?.awaitingPost?.length ?? 0) > 0 && (
+          <p className={`${NOTE_CLASS} !border-warning/40 !bg-warning/10 !text-content-primary`}>
+            Scanned from this vendor, not posted yet:{" "}
+            {p!.awaitingPost!.map((i, n) => (
+              <span key={i.invoiceId}>
+                {n > 0 && ", "}
+                <Link href={`/invoices/${i.invoiceId}/review`} className="font-semibold hover:underline">
+                  {i.invoiceNumber || "a bill"}
+                </Link>{" "}
+                ({dateLabel(i.invoiceDate)}, {formatMoney(i.amount, p!.currency)})
+              </span>
+            ))}
+            . Post it, then match it here.
+          </p>
+        )}
+
         {p && p.status !== "review" && ((p.matches?.length ?? 0) > 0 || (matchable && canPost && (p.candidates?.length ?? 0) > 0)) && (
           <div className="flex flex-col gap-[var(--space-sm)]">
             <p className={SECTION_TITLE_CLASS}>Matched bills</p>

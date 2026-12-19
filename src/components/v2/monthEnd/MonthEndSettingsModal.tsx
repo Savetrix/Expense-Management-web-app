@@ -108,6 +108,7 @@ export function MonthEndSettingsModal({ settings: initial, canEdit, onClose, onS
   const [minAmount, setMinAmount] = useState(String(initial.prepaymentMinAmount ?? 0));
   const [prepaidAccountId, setPrepaidAccountId] = useState(initial.prepaidAccountId ?? "");
   const [faDetection, setFaDetection] = useState(initial.fixedAssetDetection ?? true);
+  const [faMinAmount, setFaMinAmount] = useState(String(initial.fixedAssetMinAmount ?? 1000));
   const [accumDepId, setAccumDepId] = useState(initial.accumulatedDepreciationAccountId ?? "");
   const [depExpenseId, setDepExpenseId] = useState(initial.depreciationExpenseAccountId ?? "");
   const [saving, setSaving] = useState(false);
@@ -132,6 +133,8 @@ export function MonthEndSettingsModal({ settings: initial, canEdit, onClose, onS
   const save = async () => {
     const min = Number(minAmount);
     if (!Number.isFinite(min) || min < 0) return setError("Enter a minimum of 0 or more.");
+    const faMin = Number(faMinAmount);
+    if (faMinAmount.trim() === "" || !Number.isFinite(faMin) || faMin < 0) return setError("Enter a fixed-asset minimum of 0 or more.");
     setSaving(true);
     setError("");
     const result = await dispatch(
@@ -141,6 +144,7 @@ export function MonthEndSettingsModal({ settings: initial, canEdit, onClose, onS
         prepaymentMinAmount: min,
         prepaidAccountId: prepaidAccountId || null,
         fixedAssetDetection: faDetection,
+        fixedAssetMinAmount: faMin,
         accumulatedDepreciationAccountId: accumDepId || null,
         depreciationExpenseAccountId: depExpenseId || null,
         accruedLiabilitiesAccountId: accruedId || null,
@@ -212,6 +216,14 @@ export function MonthEndSettingsModal({ settings: initial, canEdit, onClose, onS
           </div>
           <Switch checked={faDetection} onChange={setFaDetection} disabled={!canEdit} label="Detect fixed assets" />
         </div>
+        <TextField
+          label="Suggest equipment as a fixed asset from"
+          type="number"
+          value={faMinAmount}
+          onChange={setFaMinAmount}
+          disabled={!canEdit}
+          hint="An invoice the scan reads as equipment (a laptop, furniture…) is offered as a fixed asset when its total is at least this. 0 = any amount."
+        />
         <SelectField
           label="Accumulated depreciation account"
           value={accumDepId}

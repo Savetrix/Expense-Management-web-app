@@ -18,11 +18,11 @@ import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
 
 import { prepaymentError, servicePeriodDays } from "./PrepaymentFields";
 
-// On a posted invoice: its month-end schedule of either kind — prepayment or
-// fixed asset (with a link to Month-End) — or "Mark as prepayment" / "Create
-// asset" for one the scanner didn't flag: that moves its bill to the prepaid
-// (or a fixed-asset) account and leaves a draft schedule to publish.
-// Bookkeeping roles only; the month-end API refuses contributors.
+// On a posted invoice that IS a prepayment or fixed asset: its month-end
+// schedule (with a link to Month-End), or "Create schedule" when the draft
+// couldn't be made. Nothing at all on other invoices (feedback 2026-12-19:
+// "only when detected") — marking one by hand is Edit → the review screen's
+// switches. Bookkeeping roles only; the month-end API refuses contributors.
 const POSTING_ROLES = new Set(["owner", "admin", "accountant"]);
 
 const INPUT_CLASS =
@@ -145,6 +145,7 @@ export function InvoicePrepaymentCard({ invoice }: { invoice: InvoiceRecord }) {
 
   const isPrepayment = invoice.extractedData?.isPrepayment === true;
   const isFixedAsset = invoice.extractedData?.isFixedAsset === true;
+  const relevant = isPrepayment || isFixedAsset || !!invoice.prepaymentSchedule;
   // The live schedule's kind (GET /invoices/:id summary), else what the invoice is flagged as.
   const kind: ScheduleKind = invoice.prepaymentSchedule?.kind ?? (isFixedAsset ? "fixed_asset" : "prepayment");
   const fa = kind === "fixed_asset";
@@ -165,10 +166,10 @@ export function InvoicePrepaymentCard({ invoice }: { invoice: InvoiceRecord }) {
   }, [dispatch, invoice._id, kind]);
 
   useEffect(() => {
-    if (eligible) void load();
-  }, [eligible, load]);
+    if (eligible && relevant) void load();
+  }, [eligible, relevant, load]);
 
-  if (!eligible || schedules === null) return null;
+  if (!eligible || !relevant || schedules === null) return null;
   const list = schedules === "error" ? [] : schedules;
   const live = list.find((s) => s.status !== "archived");
   const archived = list.find((s) => s.status === "archived");
@@ -228,17 +229,7 @@ export function InvoicePrepaymentCard({ invoice }: { invoice: InvoiceRecord }) {
             </Button>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center justify-between gap-[var(--space-sm)]">
-            <p className="text-content-secondary">Paid for more than a month, or bought an asset? Spread it over the months it covers.</p>
-            <div className="flex flex-wrap gap-[var(--space-sm)]">
-              <Button size="sm" variant="outline" onClick={() => setMarking("prepayment")}>
-                Mark as prepayment
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setMarking("fixed_asset")}>
-                Create asset
-              </Button>
-            </div>
-          </div>
+          <p className="text-content-secondary">No {fa ? "depreciation" : "prepayment"} schedule for this invoice.</p>
         )}
       </div>
       {marking && (

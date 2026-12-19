@@ -6,10 +6,10 @@ import { ReactNode, useMemo, useState } from "react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { DataTable, SelectDropdown, Tabs } from "@/components/v2/ui";
 import type { DataTableColumn } from "@/components/v2/ui";
-import type { PrepaymentDisplayStatus, PrepaymentDto } from "@/store/monthEnd/monthEndApi";
+import type { AwaitingInvoiceDto, PrepaymentDisplayStatus, PrepaymentDto } from "@/store/monthEnd/monthEndApi";
 
 import { formatMoney, rangeLabel, STATUS_LABELS } from "./format";
-import { StatusBadge } from "./shared";
+import { AwaitingPostList, StatusBadge } from "./shared";
 
 const ALL = "all";
 
@@ -41,19 +41,22 @@ interface Props {
   loading: boolean;
   /** The list couldn't be loaded — never shown as "nothing here". */
   failed?: boolean;
+  /** Scanned invoices of this kind not posted yet (shown under To review). */
+  awaiting?: AwaitingInvoiceDto[];
   onOpen: (prepayment: PrepaymentDto) => void;
 }
 
 /** One line per prepayment (PRD): vendor, total, months and the accounts it moves from and to. */
-export function PrepaymentsTab({ prepayments, loading, failed = false, onOpen }: Props) {
+export function PrepaymentsTab({ prepayments, loading, failed = false, awaiting = [], onOpen }: Props) {
   const [status, setStatus] = useState<PrepaymentDisplayStatus>("review");
   const [account, setAccount] = useState(ALL);
 
   const counts = useMemo(() => {
     const c: Record<PrepaymentDisplayStatus, number> = { review: 0, active: 0, completed: 0, archived: 0 };
     prepayments.forEach((p) => (c[p.displayStatus] += 1));
+    c.review += awaiting.length;
     return c;
-  }, [prepayments]);
+  }, [prepayments, awaiting]);
 
   const accountOptions = useMemo(
     () => Array.from(new Set(prepayments.map((p) => p.pnlAccountName ?? p.pnlAccountId).filter((a): a is string => !!a))).sort(),
@@ -113,6 +116,7 @@ export function PrepaymentsTab({ prepayments, loading, failed = false, onOpen }:
           ))}
         </SelectDropdown>
       </div>
+      {status === "review" && <AwaitingPostList rows={awaiting} noun="a prepayment" />}
       <DataTable
         columns={columns}
         rows={rows}

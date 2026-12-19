@@ -76,6 +76,10 @@ interface Props {
   glFaCost: boolean;
   /** The scanner flagged it (vendor mapped to a fixed-asset account). */
   detected: boolean;
+  /** The scan reads it as equipment over the company's minimum (not coded to one). */
+  suggested?: boolean;
+  /** The company has a fixed-asset account to book it to. */
+  hasFaAccount?: boolean;
   /** The company detects fixed assets (Month-End settings). */
   detection: boolean;
   glAccountName: string;
@@ -83,31 +87,38 @@ interface Props {
   onChange: (on: boolean) => void;
 }
 
-export function FixedAssetFields({ on, glFaCost, detected, detection, glAccountName, disabled, onChange }: Props) {
-  const banner = detection && (glFaCost || detected);
+export function FixedAssetFields({ on, glFaCost, detected, suggested = false, hasFaAccount = true, detection, glAccountName, disabled, onChange }: Props) {
+  const banner = detection && (glFaCost || detected || suggested);
   return (
     <div className="flex flex-col gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-sm)]">
       {banner && (
         <div className="flex items-start gap-[var(--space-sm)] rounded-md border border-warning/40 bg-warning/10 p-[var(--space-sm)]">
           <Monitor size={18} strokeWidth={2} className="mt-0.5 shrink-0 text-content-primary" />
-          <div className="min-w-0 text-body-sm text-content-primary">
-            <p className="font-bold">Fixed asset detected</p>
+          <div className="min-w-0 flex-1 text-body-sm text-content-primary">
+            <p className="font-bold">{glFaCost || detected ? "Fixed asset detected" : "Looks like a fixed asset"}</p>
             <p className="text-caption text-content-secondary">
-              {glFaCost ? `${glAccountName || "The GL account"} is a fixed-asset account. ` : ""}
+              {glFaCost ? `${glAccountName || "The GL account"} is a fixed-asset account. ` : suggested && !on ? "The scan reads this as equipment. " : ""}
               {on
                 ? "Posting it makes a depreciation schedule for you to finish on Month-End → Fixed assets."
-                : "Turn on “Treat as fixed asset” to depreciate it; left off, it posts as a plain bill."}
+                : !hasFaAccount
+                  ? "There's no fixed-asset account to book it to yet — create one in your accounting software and sync GL accounts."
+                  : "Book it as a fixed asset to depreciate it; left as is, it posts as a plain bill."}
             </p>
           </div>
+          {!disabled && (hasFaAccount || on) && (
+            <button type="button" onClick={() => onChange(!on)} className="shrink-0 text-caption font-bold text-accent hover:underline">
+              {on ? "Not an asset" : "Book as fixed asset"}
+            </button>
+          )}
         </div>
       )}
 
       <div className="flex items-center justify-between gap-[var(--space-md)] rounded-md border border-border bg-page p-[var(--space-sm)]">
         <div className="min-w-0">
-          <p className="text-body-sm font-semibold text-content-primary">Treat as fixed asset</p>
+          <p className="text-body-sm font-semibold text-content-primary">Book as fixed asset</p>
           <p className="text-caption text-content-secondary">Post the bill to a fixed-asset account and depreciate it month by month (straight-line).</p>
         </div>
-        <Switch checked={on} onChange={onChange} disabled={disabled} label="Treat as fixed asset" />
+        <Switch checked={on} onChange={onChange} disabled={disabled} label="Book as fixed asset" />
       </div>
 
       {on &&

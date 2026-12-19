@@ -8,8 +8,8 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader, Tabs } from "@/components/v2/ui";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { fetchMonthEndSettings, fetchPrepayment, fetchPrepayments } from "@/store/monthEnd/monthEndApi";
-import type { MonthEndSettingsDto, PrepaymentDto, ScheduleKind } from "@/store/monthEnd/monthEndApi";
+import { fetchMonthEndList, fetchMonthEndSettings, fetchPrepayment } from "@/store/monthEnd/monthEndApi";
+import type { AwaitingInvoiceDto, MonthEndSettingsDto, PrepaymentDto, ScheduleKind } from "@/store/monthEnd/monthEndApi";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
 import { showToast } from "@/lib/dialogManager";
 
@@ -42,7 +42,12 @@ export function MonthEndContentV2({ openSchedule = null }: { openSchedule?: { id
   const activeId = active?._id ?? "";
   const canPost = POSTING_ROLES.has(active?.role ?? "");
 
-  const [list, setList] = useState<{ forId: string; items: PrepaymentDto[]; error: string }>({ forId: "", items: [], error: "" });
+  const [list, setList] = useState<{ forId: string; items: PrepaymentDto[]; awaiting: Partial<Record<ScheduleKind, AwaitingInvoiceDto[]>>; error: string }>({
+    forId: "",
+    items: [],
+    awaiting: {},
+    error: "",
+  });
   const [settings, setSettings] = useState<MonthEndSettingsDto | null>(null);
   const [settingsError, setSettingsError] = useState("");
   // The company on screen now: a reply for one we've since left is dropped.
@@ -57,11 +62,18 @@ export function MonthEndContentV2({ openSchedule = null }: { openSchedule?: { id
   // Every kind at once: the tabs show each one's count.
   const load = useCallback(async () => {
     if (!activeId) return;
-    const results = await Promise.all((["prepayment", "fixed_asset", "accrual"] as const).map((kind) => dispatch(fetchPrepayments({ kind }))));
+    const kinds = ["prepayment", "fixed_asset", "accrual"] as const;
+    const results = await Promise.all(kinds.map((kind) => dispatch(fetchMonthEndList({ kind }))));
     if (currentIdRef.current !== activeId) return;
-    const failed = results.find((r) => !fetchPrepayments.fulfilled.match(r));
-    if (failed) setList({ forId: activeId, items: [], error: (failed.payload as { message?: string } | undefined)?.message ?? "Couldn't load the schedules." });
-    else setList({ forId: activeId, items: results.flatMap((r) => (fetchPrepayments.fulfilled.match(r) ? r.payload : [])), error: "" });
+    const failed = results.find((r) => !fetchMonthEndList.fulfilled.match(r));
+    if (failed) setList({ forId: activeId, items: [], awaiting: {}, error: (failed.payload as { message?: string } | undefined)?.message ?? "Couldn't load the schedules." });
+    else
+      setList({
+        forId: activeId,
+        items: results.flatMap((r) => (fetchMonthEndList.fulfilled.match(r) ? r.payload.prepayments : [])),
+        awaiting: Object.fromEntries(results.map((r, n) => [kinds[n], fetchMonthEndList.fulfilled.match(r) ? r.payload.awaiting : []])),
+        error: "",
+      });
   }, [activeId, dispatch]);
 
   const loadSettings = useCallback(async () => {
@@ -141,7 +153,8 @@ export function MonthEndContentV2({ openSchedule = null }: { openSchedule?: { id
 
   const items = list.forId === activeId ? list.items : [];
   const ofKind = (kind: ScheduleKind) => items.filter((p) => p.kind === kind);
-  const toReview = (kind: ScheduleKind) => ofKind(kind).filter((p) => p.displayStatus === "review").length;
+  const awaitingOf = (kind: ScheduleKind) => (list.forId === activeId ? list.awaiting[kind] ?? [] : []);
+  const toReview = (kind: ScheduleKind) => ofKind(kind).filter((p) => p.displayStatus === "review").length + awaitingOf(kind).length;
   return (
     <div className="w-full p-[var(--space-md)] sm:p-[var(--space-lg)]">
       <PageHeader
@@ -213,9 +226,21 @@ export function MonthEndContentV2({ openSchedule = null }: { openSchedule?: { id
             onChange={onChange}
           />
         ) : tab === "fixed_asset" ? (
-          <FixedAssetsTab assets={ofKind("fixed_asset")} loading={list.forId !== activeId} failed={list.forId === activeId && !!list.error} onOpen={setSelected} />
+          <FixedAssetsTab
+            assets={ofKind("fixed_asset")}
+            awaiting={awaitingOf("fixed_asset")}
+            loading={list.forId !== activeId}
+            failed={list.forId === activeId && !!list.error}
+            onOpen={setSelected}
+          />
         ) : (
-          <PrepaymentsTab prepayments={ofKind("prepayment")} loading={list.forId !== activeId} failed={list.forId === activeId && !!list.error} onOpen={setSelected} />
+          <PrepaymentsTab
+            prepayments={ofKind("prepayment")}
+            awaiting={awaitingOf("prepayment")}
+            loading={list.forId !== activeId}
+            failed={list.forId === activeId && !!list.error}
+            onOpen={setSelected}
+          />
         )}
       </div>
 
