@@ -2,17 +2,19 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronDown, ChevronLeft, ChevronUp, Pencil, RotateCcw, Trash2, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronUp, Download, Maximize2, Minimize2, Pencil, Printer, RotateCcw, StickyNote, Trash2, ZoomIn, ZoomOut } from "lucide-react";
 import type { CSSProperties } from "react";
 import { PointerEvent as ReactPointerEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { BrandIcon } from "@/components/icons/BrandIcon";
 import { InvoiceHeroCard } from "@/components/v2/invoices/InvoiceHeroCard";
 import { InvoicePrepaymentCard } from "@/components/v2/invoices/InvoicePrepaymentCard";
+import { FIELD_LABEL_CLASS, ROW_FIELDS_CLASS } from "@/components/v2/invoices/InvoiceReviewContentV2";
 import { Spinner } from "@/components/ui/Spinner";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { deleteInvoice, getInvoiceDetails } from "@/store/invoice/invoiceApi";
-import { fetchQuickBooksAccounts } from "@/store/quickBooks/quickBooksApi";
+import { fetchQuickBooksAccounts, fetchQuickBooksTaxCodes } from "@/store/quickBooks/quickBooksApi";
+import { taxCodeId as getTaxCodeId, taxCodeLabel as getTaxCodeLabel } from "@/lib/quickbooks/taxCode";
 import { confirmDialog, showToast } from "@/lib/dialogManager";
 import {
   formatDetailAmount,
@@ -34,12 +36,11 @@ const SCAN_ZOOM_STEP = 0.5;
 
 // Same drag-to-resize range as InvoiceReviewContentV2's Scanned Copy panel —
 // kept identical so the viewer behaves the same wherever it appears.
-const SCAN_PANEL_DEFAULT_HEIGHT = 480;
+const SCAN_PANEL_DEFAULT_HEIGHT = 600;
 const SCAN_PANEL_MIN_HEIGHT = 280;
 const SCAN_PANEL_MAX_HEIGHT = 1000;
 
-// Same column-width resize range as InvoiceReviewContentV2's right-hand
-// panel (Scanned Copy, Vendor Details, Status History all live in it).
+// Same column-width resize range as InvoiceReviewContentV2's Scanned Copy column.
 const ASIDE_DEFAULT_WIDTH = 400;
 const ASIDE_MIN_WIDTH = 300;
 const ASIDE_MAX_WIDTH = 680;
@@ -125,6 +126,70 @@ function DetailRow({
   );
 }
 
+// Read-only twin of InvoiceReviewContentV2's labeled row field.
+function ReadOnlyField({ label, value, numeric, className = "", valueClassName = "text-content-primary" }: { label: string; value: string; numeric?: boolean; className?: string; valueClassName?: string }) {
+  return (
+    <div className={`${FIELD_LABEL_CLASS} ${className}`}>
+      <span className="text-tiny text-content-muted">{label}</span>
+      <span title={value} className={`truncate rounded-md bg-surface-alt px-[var(--space-xs)] py-1 text-body-sm ${numeric ? "text-right" : ""} ${valueClassName}`}>
+        {value}
+      </span>
+    </div>
+  );
+}
+
+type ItemRow = { description?: string; glAccountId?: string | null; taxCodeId?: string | null; quantity?: number | string; unitPrice?: number | string; amount?: number | string };
+
+// Read-only twin of InvoiceReviewContentV2's Line Items / Extra Charges /
+// Discounts cards: description on line 1, the other fields in the same
+// shared columns on line 2, so both screens read the same.
+function ItemRowsCard({
+  title,
+  emptyText,
+  rows,
+  withTax,
+  withQty,
+  glName,
+  taxName,
+  amount,
+  amountClassName,
+}: {
+  title: string;
+  emptyText: string;
+  rows: ItemRow[];
+  withTax?: boolean;
+  withQty?: boolean;
+  glName: (row: ItemRow) => string;
+  taxName: (row: ItemRow) => string;
+  amount: (value: ItemRow["amount"]) => string;
+  amountClassName: string;
+}) {
+  return (
+    <SectionCard title={`${title} (${rows.length})`} defaultOpen={rows.length > 0}>
+      <div className="flex flex-col gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-md)]">
+        {rows.length === 0 && <p className="text-body-sm text-content-secondary">{emptyText}</p>}
+        {rows.map((row, index) => (
+          <div key={index} className="rounded-md border border-border p-[var(--space-sm)]">
+            <div className="flex items-center gap-[var(--space-sm)]">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent-bg text-caption font-bold text-accent-text-on-bg">
+                {index + 1}
+              </span>
+              <p className="min-w-0 flex-1 break-words font-semibold text-content-primary">{row.description || "—"}</p>
+            </div>
+            <div className={ROW_FIELDS_CLASS}>
+              <ReadOnlyField label="GL account" value={glName(row)} />
+              {withTax && <ReadOnlyField label="Tax" value={taxName(row)} />}
+              {withQty && <ReadOnlyField label="Qty" value={safeDetailValue(row.quantity)} numeric />}
+              {withQty && <ReadOnlyField label="Unit price" value={amount(row.unitPrice)} numeric />}
+              <ReadOnlyField label="Amount" value={amount(row.amount)} numeric className="md:col-start-5" valueClassName={`font-bold ${amountClassName}`} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </SectionCard>
+  );
+}
+
 // Read-only v2 counterpart of InvoiceDetailContent (v1) — same store/thunks
 // and handlers, restyled onto dense v2 tokens/SectionCard so already-posted
 // (auto/manual) and failed invoices opened from the v2 invoices list stay in
@@ -145,12 +210,30 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
   const accessToken = useAppSelector((state) => state.auth.user?.data?.accessToken);
   const realmId = useAppSelector((state) => state.quickBooks.realmId);
   const glAccounts = useAppSelector((state) => state.quickBooks.accounts);
+  const taxCodes = useAppSelector((state) => state.quickBooks.taxCodes);
+  const taxCodesLoading = useAppSelector((state) => state.quickBooks.taxCodesLoading);
   const deleting = useAppSelector((state) => state.invoice.deleting);
 
   const [scanLoading, setScanLoading] = useState(true);
   const [scanZoom, setScanZoom] = useState(1);
   const [scanPanelHeight, setScanPanelHeight] = useState(SCAN_PANEL_DEFAULT_HEIGHT);
-  const scanResizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
+  const scanResizeRef = useRef<{ startY: number; startHeight: number; maxHeight: number } | null>(null);
+  const scanColumnRef = useRef<HTMLDivElement>(null);
+  // Height to restore on un-maximize — same as InvoiceReviewContentV2.
+  const preMaximizeHeightRef = useRef(SCAN_PANEL_DEFAULT_HEIGHT);
+  const isScanPanelMaximized = scanPanelHeight >= SCAN_PANEL_MAX_HEIGHT;
+  const resetScanPanel = () => {
+    preMaximizeHeightRef.current = SCAN_PANEL_DEFAULT_HEIGHT;
+    setScanPanelHeight(SCAN_PANEL_DEFAULT_HEIGHT);
+  };
+  const handleToggleScanPanelMaximize = () => {
+    if (isScanPanelMaximized) {
+      setScanPanelHeight(preMaximizeHeightRef.current);
+    } else {
+      preMaximizeHeightRef.current = scanPanelHeight;
+      setScanPanelHeight(SCAN_PANEL_MAX_HEIGHT);
+    }
+  };
 
   // Pointer capture (not document-level listeners) so the drag keeps
   // tracking the handle even when the cursor passes over the PDF <iframe> —
@@ -158,7 +241,14 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
   const handleScanResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    scanResizeRef.current = { startY: event.clientY, startHeight: scanPanelHeight };
+    // Same as InvoiceReviewContentV2: start from the rendered height and, on
+    // lg where the card is pinned inside row 1, only grow into the room left.
+    const viewer = event.currentTarget.previousElementSibling as HTMLElement | null;
+    const card = event.currentTarget.parentElement;
+    const column = scanColumnRef.current;
+    const startHeight = viewer?.offsetHeight ?? scanPanelHeight;
+    const room = card && column && getComputedStyle(card).position === "absolute" ? column.clientHeight - card.offsetHeight : Infinity;
+    scanResizeRef.current = { startY: event.clientY, startHeight, maxHeight: startHeight + room };
   };
 
   const handleScanResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -166,6 +256,7 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
     const delta = event.clientY - scanResizeRef.current.startY;
     const next = Math.min(
       SCAN_PANEL_MAX_HEIGHT,
+      scanResizeRef.current.maxHeight,
       Math.max(SCAN_PANEL_MIN_HEIGHT, scanResizeRef.current.startHeight + delta),
     );
     setScanPanelHeight(next);
@@ -177,23 +268,6 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
   };
-
-  // Sticky header's real rendered height — the aside panel sticks right
-  // below it instead of at a fixed token offset, so the header can never
-  // cover Vendor Details/Status History as the page scrolls. Same fix as
-  // InvoiceReviewContentV2.
-  const headerRef = useRef<HTMLDivElement>(null);
-  const [headerHeight, setHeaderHeight] = useState(0);
-  useEffect(() => {
-    const node = headerRef.current;
-    if (!node || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (entry) setHeaderHeight(entry.contentRect.height);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
 
   // Drag-to-resize width for the right-hand panel.
   const [asideWidth, setAsideWidth] = useState(ASIDE_DEFAULT_WIDTH);
@@ -234,6 +308,12 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accessToken, accountsLoadedForCompany]);
 
+  // Tax code names for the rows' Tax column — same guard as InvoiceReviewContentV2.
+  useEffect(() => {
+    if (accessToken && taxCodes.length === 0 && !taxCodesLoading) dispatch(fetchQuickBooksTaxCodes({ accessToken }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessToken]);
+
   // Deleted/missing invoice (e.g. a stale link after deletion) — bounce back
   // to the list instead of leaving the user stuck on an infinite spinner.
   // Keyed on THIS invoice's detail fetch failing, not the shared `error` —
@@ -251,6 +331,7 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
   const statusHistory = invoiceObject?.statusHistory ?? [];
   const lineItems = rawData?.lineItems ?? [];
   const extraCharges = rawData?.extraCharges ?? [];
+  const discounts = rawData?.discounts ?? [];
 
   const confidenceScore = Number.isFinite(Number(invoiceObject?.confidenceScore))
     ? Math.max(0, Math.min(100, Number(invoiceObject?.confidenceScore)))
@@ -289,6 +370,29 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
     }
   };
 
+  const handlePrint = () => {
+    if (!invoiceUrl) return;
+    const win = window.open(invoiceUrl, "_blank");
+    if (win) {
+      window.setTimeout(() => {
+        try {
+          win.print();
+        } catch {
+          // Cross-origin viewer may refuse print(); the tab stays open to print by hand.
+        }
+      }, 800);
+    }
+  };
+
+  // Rows without their own GL/tax inherit the invoice's (same as the review screen's defaults).
+  const glNameFor = (row: ItemRow) =>
+    safeDetailValue(glAccounts.find((acc) => acc.qbAccountId === String(row.glAccountId || rawData?.glAccountId || ""))?.name);
+  const taxNameFor = (fallbackToInvoice: boolean) => (row: ItemRow) => {
+    const id = row.taxCodeId || (fallbackToInvoice ? rawData?.taxCodeId : "") || "";
+    const code = taxCodes.find((c) => getTaxCodeId(c) === id);
+    return code ? getTaxCodeLabel(code) : "—";
+  };
+
   if (!invoiceObject) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
@@ -306,6 +410,8 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
   const amountBeforeTax = formatDetailAmount(rawData?.amountBeforeTax, currencyForAmount);
   const taxAmount = formatDetailAmount(rawData?.taxAmount, currencyForAmount);
   const totalAfterTax = formatDetailAmount(rawData?.totalAmount, currencyForAmount);
+  const extraChargesSum = extraCharges.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+  const discountsSum = discounts.reduce((sum, d) => sum + Math.abs(Number(d.amount) || 0), 0);
   const vendorAddress = safeDetailValue(rawData?.vendorAddress);
   const vendorBankDetails = safeDetailValue(rawData?.bankingDetails);
   const glCode = safeDetailValue(resolvedGlAccount?.name);
@@ -320,7 +426,6 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
     <div className="w-full">
       {/* Header — kept slim, matching InvoiceReviewContentV2's compact bar. */}
       <div
-        ref={headerRef}
         className="sticky top-0 z-40 flex flex-wrap items-center justify-between gap-[var(--space-sm)] border-b border-border bg-page px-[var(--space-md)] py-[var(--space-xs)] sm:px-[var(--space-lg)] sm:py-[var(--space-sm)]"
       >
         <div className="flex items-center gap-[var(--space-sm)]">
@@ -366,8 +471,15 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
         </div>
       </div>
 
-      <div className="flex flex-col gap-[var(--space-md)] p-[var(--space-md)] sm:gap-[var(--space-lg)] sm:p-[var(--space-lg)] lg:flex-row lg:items-start">
-        <div className="flex min-w-0 flex-1 flex-col gap-[var(--space-md)]">
+      {/* Same three blocks as InvoiceReviewContentV2: (1) fields up to
+          Financial Summary beside the scanned copy, (2) line items and extra
+          charges at full width, (3) vendor, descriptions, bank and history.
+          The scan column fills row 1's height but never sets it. */}
+      <div
+        style={{ "--v2-aside-w": `${asideWidth}px` } as CSSProperties}
+        className="flex flex-col gap-[var(--space-md)] p-[var(--space-md)] sm:gap-[var(--space-lg)] sm:p-[var(--space-lg)] lg:grid lg:grid-cols-[minmax(0,1fr)_auto_var(--v2-aside-w)]"
+      >
+        <div className="flex min-w-0 flex-col gap-[var(--space-md)]">
           {/* Hero */}
           <InvoiceHeroCard
             themeClasses={theme}
@@ -404,78 +516,16 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
 
           {/* Financial Summary */}
           <SectionCard title="Financial Summary" defaultOpen={false}>
-            <DetailRow label="Amount Before Tax" value={amountBeforeTax} />
-            <DetailRow label="Tax Amount" value={taxAmount} />
-            <DetailRow label="Total Amount" value={totalAfterTax} highlight highlightClassName={theme.text} isLast />
+            <DetailRow label="Before Tax" value={amountBeforeTax} />
+            {/* Same rows as the review screen's summary: shown only when non-zero. */}
+            {extraChargesSum > 0 && <DetailRow label="Extra Charges" value={`+ ${formatDetailAmount(extraChargesSum, currencyForAmount)}`} />}
+            {discountsSum > 0 && <DetailRow label="Discounts" value={`− ${formatDetailAmount(discountsSum, currencyForAmount)}`} />}
+            <DetailRow label="Tax" value={taxAmount} />
+            <DetailRow label="Total" value={totalAfterTax} highlight highlightClassName={theme.text} isLast />
           </SectionCard>
-
-          {/* Vendor Details */}
-          <SectionCard title="Vendor Details" defaultOpen={false}>
-            <DetailRow label="Vendor Name" value={vendorName} />
-            <DetailRow label="Vendor Address" value={vendorAddress} />
-            <DetailRow label="Bank Details" value={vendorBankDetails} isLast />
-          </SectionCard>
-
-          {/* Item Descriptions */}
-          {itemDescriptions !== "—" && (
-            <SectionCard title="Item Descriptions" defaultOpen={false}>
-              <p className="whitespace-pre-line break-words px-[var(--space-md)] py-[var(--space-md)] text-body-sm text-content-primary">{itemDescriptions}</p>
-            </SectionCard>
-          )}
-
-          {/* Line Items */}
-          {lineItems.length > 0 && (
-            <SectionCard title={`Line Items (${lineItems.length})`}>
-              {lineItems.map((item, index) => (
-                <div
-                  key={index}
-                  className={`flex items-center gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-sm)] ${
-                    index < lineItems.length - 1 ? "border-b border-border" : ""
-                  }`}
-                >
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent-bg text-caption font-bold text-accent-text-on-bg">
-                    {index + 1}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-body-sm font-semibold text-content-primary">{item.description}</p>
-                    {(item.quantity || item.unitPrice) && (
-                      <p className="text-caption text-content-secondary">
-                        {item.quantity ? `Qty: ${item.quantity}` : ""}
-                        {item.quantity && item.unitPrice ? "  ·  " : ""}
-                        {item.unitPrice ? `Unit: ${formatDetailAmount(item.unitPrice)}` : ""}
-                      </p>
-                    )}
-                  </div>
-                  <span className={`shrink-0 font-extrabold ${theme.text}`}>{formatDetailAmount(item.amount)}</span>
-                </div>
-              ))}
-            </SectionCard>
-          )}
-
-          {/* Extra Charges */}
-          {extraCharges.length > 0 && (
-            <SectionCard title={`Extra Charges (${extraCharges.length})`}>
-              {extraCharges.map((charge, index) => (
-                <div
-                  key={index}
-                  className={`flex items-center gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-sm)] ${
-                    index < extraCharges.length - 1 ? "border-b border-border" : ""
-                  }`}
-                >
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent-bg text-caption font-bold text-accent-text-on-bg">
-                    {index + 1}
-                  </span>
-                  <p className="min-w-0 flex-1 truncate text-body-sm font-semibold text-content-primary">{charge.description || "Extra charge"}</p>
-                  <span className={`shrink-0 font-extrabold ${theme.text}`}>{formatDetailAmount(charge.amount)}</span>
-                </div>
-              ))}
-            </SectionCard>
-          )}
         </div>
 
-        {/* Column-width drag handle — matches InvoiceReviewContentV2's, so
-            Scanned Copy, Vendor Details and Status History resize/align
-            together with the whole right-hand column. */}
+        {/* Column-width drag handle for the Scanned Copy column. */}
         <div
           onPointerDown={handleAsideResizeStart}
           onPointerMove={handleAsideResizeMove}
@@ -491,23 +541,11 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
           <span className="h-10 w-1 rounded-full bg-border-strong" />
         </div>
 
-        <aside
-          style={
-            {
-              "--v2-header-h": `${headerHeight}px`,
-              "--v2-aside-w": `${asideWidth}px`,
-            } as CSSProperties
-          }
-          // No max-h/overflow-y-auto here on purpose — see the matching
-          // aside in InvoiceReviewContentV2 for why (clipped the column's
-          // own scroll right at the viewport edge, making a field sitting on
-          // that boundary visible but not clickable). Sticky alone degrades
-          // gracefully once this column is taller than the viewport.
-          className="flex w-full min-w-0 flex-col gap-[var(--space-md)] lg:sticky lg:top-[var(--v2-header-h)] lg:w-[var(--v2-aside-w)] lg:shrink-0"
-        >
-          {/* Scanned copy */}
-          <div className="overflow-hidden rounded-lg border border-border bg-surface shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-x-[var(--space-md)] gap-y-[var(--space-xs)] border-b border-border bg-page px-[var(--space-md)] py-[var(--space-sm)]">
+        <div ref={scanColumnRef} className="relative min-w-0">
+          {/* Scanned copy — on lg it's pinned inside this column, so it can be
+              resized up to row 1's height but never makes row 1 taller. */}
+          <div className="flex flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-sm lg:absolute lg:inset-x-0 lg:top-0 lg:max-h-full">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-[var(--space-md)] gap-y-[var(--space-xs)] border-b border-border bg-page px-[var(--space-md)] py-[var(--space-sm)]">
               <span className="text-caption font-bold uppercase tracking-wide text-content-secondary">Scanned Copy</span>
               <div className="flex flex-wrap items-center gap-[var(--space-sm)]">
                 {!isPdf && invoiceUrl && (
@@ -533,6 +571,16 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
                     </button>
                   </div>
                 )}
+                {invoiceUrl && (
+                  <a href={invoiceUrl} download target="_blank" rel="noopener noreferrer" aria-label="Download scanned copy" className="text-content-secondary hover:text-accent">
+                    <Download size={16} strokeWidth={2} />
+                  </a>
+                )}
+                {invoiceUrl && (
+                  <button type="button" onClick={handlePrint} aria-label="Print scanned copy" className="text-content-secondary hover:text-accent">
+                    <Printer size={16} strokeWidth={2} />
+                  </button>
+                )}
                 {driveFileUrl && (
                   <a href={driveFileUrl} target="_blank" rel="noopener noreferrer" aria-label="View in Google Drive">
                     <BrandIcon name="google-drive" size={16} />
@@ -553,7 +601,16 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
                     height. */}
                 <button
                   type="button"
-                  onClick={() => setScanPanelHeight(SCAN_PANEL_DEFAULT_HEIGHT)}
+                  onClick={handleToggleScanPanelMaximize}
+                  aria-label={isScanPanelMaximized ? "Restore scanned copy size" : "Maximize scanned copy"}
+                  title={isScanPanelMaximized ? "Restore size" : "Maximize"}
+                  className="text-content-secondary hover:text-accent"
+                >
+                  {isScanPanelMaximized ? <Minimize2 size={14} strokeWidth={2} /> : <Maximize2 size={14} strokeWidth={2} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={resetScanPanel}
                   aria-label="Reset scanned copy size"
                   title="Reset size"
                   className="text-content-secondary hover:text-accent"
@@ -565,7 +622,7 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
 
             <div
               style={{ height: scanPanelHeight }}
-              className={`relative bg-page ${scanZoom > 1 ? "overflow-auto" : "overflow-hidden"}`}
+              className={`relative min-h-0 bg-page ${scanZoom > 1 ? "overflow-auto" : "overflow-hidden"}`}
             >
               {scanLoading && invoiceUrl && (
                 <div className="absolute inset-0 flex items-center justify-center">
@@ -608,7 +665,7 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
               onPointerMove={handleScanResizeMove}
               onPointerUp={handleScanResizeEnd}
               onPointerCancel={handleScanResizeEnd}
-              onDoubleClick={() => setScanPanelHeight(SCAN_PANEL_DEFAULT_HEIGHT)}
+              onDoubleClick={resetScanPanel}
               role="separator"
               aria-orientation="horizontal"
               aria-label="Resize scanned copy"
@@ -618,10 +675,66 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
               <span className="h-1 w-10 rounded-full bg-border-strong" />
             </div>
           </div>
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-[var(--space-md)] lg:col-span-3">
+          <ItemRowsCard
+            title="Line Items"
+            emptyText="No line items."
+            rows={lineItems}
+            withTax
+            withQty
+            glName={glNameFor}
+            taxName={taxNameFor(true)}
+            amount={(v) => formatDetailAmount(v, currencyForAmount)}
+            amountClassName="text-content-primary"
+          />
+          <ItemRowsCard
+            title="Extra Charges"
+            emptyText="No extra charges."
+            rows={extraCharges}
+            glName={glNameFor}
+            taxName={taxNameFor(false)}
+            amount={(v) => formatDetailAmount(v, currencyForAmount)}
+            amountClassName={theme.text}
+          />
+          <ItemRowsCard
+            title="Discounts"
+            emptyText="No discounts."
+            rows={discounts}
+            withTax
+            glName={glNameFor}
+            taxName={taxNameFor(false)}
+            amount={(v) => formatDetailAmount(v, currencyForAmount)}
+            amountClassName="text-status-success-text"
+          />
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-[var(--space-md)] lg:col-span-3">
+          {/* Vendor Details */}
+          <SectionCard title="Vendor Details" defaultOpen={false}>
+            <div className="border-b border-border px-[var(--space-md)] py-[var(--space-sm)]">
+              <p className="text-body-sm font-medium text-content-secondary">Vendor Address</p>
+              <p className="mt-[var(--space-xs)] whitespace-pre-line break-words text-body-sm text-content-primary">{vendorAddress}</p>
+            </div>
+            <div className="px-[var(--space-md)] py-[var(--space-sm)]">
+              <p className="text-body-sm font-medium text-content-secondary">Bank &amp; Wire Details</p>
+              <p className="mt-[var(--space-xs)] whitespace-pre-line break-words text-body-sm text-content-primary">{vendorBankDetails}</p>
+            </div>
+          </SectionCard>
+
+          {/* Item Description Notes */}
+          <SectionCard
+            title="Item Description Notes"
+            badge={<StickyNote size={14} strokeWidth={2} className="text-content-muted" />}
+            defaultOpen={false}
+          >
+            <p className="whitespace-pre-line break-words px-[var(--space-md)] py-[var(--space-md)] text-body-sm text-content-primary">{itemDescriptions}</p>
+          </SectionCard>
 
           <BankInsightsCard invoiceId={invoiceId} />
 
-        {/* Status History */}
+          {/* Status History */}
           {statusHistory.length > 0 && (
             <SectionCard title="Status History" defaultOpen={false}>
               <div className="flex flex-col gap-[var(--space-md)] px-[var(--space-md)] py-[var(--space-md)]">
@@ -655,7 +768,7 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
               </div>
             </SectionCard>
           )}
-        </aside>
+        </div>
       </div>
     </div>
   );

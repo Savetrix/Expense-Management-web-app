@@ -73,6 +73,12 @@ export type RejectionCode =
   /** The invoice backend refused the upload for a reason that will not change. */
   | "ingestion_failed"
   /**
+   * The upload timed out (or got a 504) after it may have reached the backend,
+   * so the invoice may or may not exist. Never retried: a redelivery would post
+   * it a second time. The accountant is told to check Invoices instead.
+   */
+  | "upload_outcome_unknown"
+  /**
    * The upload was refused with 403: the ScanTrix service account is no longer a
    * member of this company, so it cannot file anything there.
    *
@@ -102,7 +108,13 @@ export type RejectionCode =
    * type" told an accountant their perfectly good PDF was the wrong format,
    * while the real cause was our own allow-list refusing the provider's CDN.
    */
-  | "attachment_download_failed";
+  | "attachment_download_failed"
+  /**
+   * The person who set up this address is no longer the company's owner or an
+   * admin (removed, demoted or deleted), so mail to it is refused. Permanent:
+   * only re-promoting them, or an owner/admin making a new address, changes it.
+   */
+  | "alias_creator_not_manager";
 
 /** Provider-reported authentication verdicts. Only ever provider-validated (§9). */
 export type AuthVerdict = "pass" | "fail" | "neutral" | "none";

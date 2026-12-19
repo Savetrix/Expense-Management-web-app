@@ -113,8 +113,8 @@ describe("resolveInboundIdentity", () => {
   it("still identifies the caller when no email can be established", async () => {
     // A missing email is NOT fatal: this backend has no /users/me and its
     // tokens carry no email claim, and treating that as fatal made every alias
-    // creation fail. The id is what must never be guessed; the address falls
-    // back to a client-supplied one at the route (see identity.ts).
+    // creation fail. The id is what must never be guessed; the create route
+    // refuses a null email with 400 (see identity.ts).
     stubUpstream({
       "/users/me": { status: 200, body: { data: { user: { _id: "u1" } } } },
       "/users/u1": { status: 404 },

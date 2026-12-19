@@ -4,7 +4,8 @@
 // this returns a verdict. Keeping the policy free of I/O is what makes the whole
 // decision table testable without a database, and it means the backend can reuse it
 // verbatim regardless of framework.
-import { normalizeEmailAddress, sameDomain } from "./address";
+import { domainOf, normalizeEmailAddress, sameDomain } from "./address";
+import type { AuthPass } from "./authResults";
 import type { EmailAuthResults, RejectionCode } from "./types";
 
 /** Facts about the alias the mail was addressed to. */
@@ -149,6 +150,53 @@ export function evaluateEmailAuthentication(
   }
 
   return { acceptable: false, reason: "no passing mechanism" };
+}
+
+/**
+ * Addresses the pinned Authentication-Results header actually authenticated (C-06).
+ * Only these bind (D2-05): DMARC is about the From domain by definition, DKIM only
+ * when its d= is aligned to From, and SPF only for the MAIL FROM it names — a pass
+ * with no named domain could be for the attacker's own MAIL FROM.
+ */
+export function authenticatedSenders(
+  passes: readonly AuthPass[],
+  trusted: boolean,
+  envelopeSender: string | null,
+  from: string | null,
+): string[] {
+  if (!trusted) return [];
+  const out: string[] = [];
+  const fromDomain = domainOf(from);
+  if (
+    from &&
+    fromDomain &&
+    passes.some(
+      (p) =>
+        (p.method === "dmarc" && (p.domain === null || p.domain === fromDomain)) ||
+        (p.method === "dkim" && p.domain !== null && aligned(p.domain, fromDomain)),
+    )
+  ) {
+    out.push(from);
+  }
+  const envelopeDomain = domainOf(envelopeSender);
+  if (
+    envelopeSender &&
+    envelopeDomain &&
+    passes.some(
+      (p) =>
+        p.method === "spf" &&
+        p.domain === envelopeDomain &&
+        (p.mailbox === null || p.mailbox === envelopeSender.toLowerCase()),
+    )
+  ) {
+    out.push(envelopeSender);
+  }
+  return out;
+}
+
+/** Relaxed alignment without a public-suffix list (D2-06). */
+function aligned(d: string, f: string): boolean {
+  return d === f || f.endsWith("." + d) || d.endsWith("." + f);
 }
 
 function deny(code: RejectionCode, detail?: string): AuthorizationDecision {

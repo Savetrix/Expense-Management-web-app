@@ -220,7 +220,7 @@ export function scrubRawErrors(value) {
 }
 export const listInvoices = async (client, args) => {
     const res = await client.api.get("/invoices", {
-        params: { page: args.page ?? 1, limit: args.limit ?? 100, ...(args.status ? { status: args.status } : {}) },
+        params: { page: args.page ?? 1, limit: args.limit ?? 100, ...(args.status ? { postedStatus: args.status } : {}) },
     });
     return { invoices: scrubRawErrors(unwrapList(res, ["invoices"])), pagination: getPagination(res) };
 };

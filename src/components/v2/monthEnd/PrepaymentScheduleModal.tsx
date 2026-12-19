@@ -19,15 +19,44 @@ import {
   unarchivePrepayment,
   updatePrepayment,
 } from "@/store/monthEnd/monthEndApi";
-import type { MonthEndRequestError, PrepaymentDto, PrepaymentEntryDto, PrepaymentPatch } from "@/store/monthEnd/monthEndApi";
+import type { MonthEndRequestError, PrepaymentDto, PrepaymentEntryDto, PrepaymentPatch, ScheduleKind } from "@/store/monthEnd/monthEndApi";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
 
-import { dateLabel, formatMoney, periodCoveredLabel } from "./format";
+import { accountOptionsFor, assetFieldsError, assetPeriodLabel, dateLabel, formatMoney, periodCoveredLabel } from "./format";
 import { ERROR_NOTE_CLASS, NOTE_CLASS, SECTION_TITLE_CLASS, SelectField, StatusBadge, TextField, useMonthEndAccounts } from "./shared";
 
 const POLL_MS = 2000;
 
+// Wording per schedule kind (the schedule itself works the same for both).
+// (Accruals open AccrualModal instead.)
+const TEXT: Record<
+  Exclude<ScheduleKind, "accrual">,
+  { reviewTitle: string; title: string; release: string; after: string; schedule: string; balanceAccount: string; eachJournal: string; billStays: string }
+> = {
+  prepayment: {
+    reviewTitle: "Review prepayment schedule",
+    title: "Prepayment schedule",
+    release: "Release",
+    after: "Balance after",
+    schedule: "Monthly release schedule",
+    balanceAccount: "the prepaid account",
+    eachJournal: "Each moves one month from the prepaid account to the expense account.",
+    billStays: "The bill stays on the prepaid account.",
+  },
+  fixed_asset: {
+    reviewTitle: "Review fixed asset",
+    title: "Fixed asset",
+    release: "Depreciation",
+    after: "Net book value",
+    schedule: "Depreciation schedule (straight-line)",
+    balanceAccount: "the asset",
+    eachJournal: "Each debits depreciation expense and credits accumulated depreciation.",
+    billStays: "The bill stays on the fixed-asset account.",
+  },
+};
+
 interface Props {
+  /** Either kind — `prepayment.kind` picks the fields and wording. */
   prepayment: PrepaymentDto;
   /** Read-only for anyone who can't post (an accountant can, a viewer can't). */
   canPost: boolean;
@@ -40,15 +69,25 @@ interface Draft {
   endDate: string;
   releaseFrom: string;
   pnlAccountId: string;
+  // Fixed assets: accumulated depreciation account, name, useful life
+  // (months) and salvage value, as typed.
+  balanceAccountId: string;
+  assetName: string;
+  life: string;
+  salvage: string;
   /** Releases typed in here and not saved yet, by entry number (the input's text). */
   amounts: Record<number, string>;
 }
 
 const draftOf = (p: PrepaymentDto): Draft => ({
   startDate: p.startDate,
-  endDate: p.endDate,
+  endDate: p.endDate ?? "",
   releaseFrom: p.releaseFrom ?? "",
   pnlAccountId: p.pnlAccountId ?? "",
+  balanceAccountId: p.balanceAccountId ?? "",
+  assetName: p.assetName ?? "",
+  life: p.usefulLifeMonths != null ? String(p.usefulLifeMonths) : "",
+  salvage: String(p.salvageValue ?? 0),
   amounts: {},
 });
 
@@ -64,12 +103,21 @@ const parseAmount = (text: string): number | null => {
 const patchOf = (p: PrepaymentDto, d: Draft): PrepaymentPatch => {
   const patch: PrepaymentPatch = {};
   if (d.startDate !== p.startDate) patch.startDate = d.startDate;
-  if (d.endDate !== p.endDate) patch.endDate = d.endDate;
+  // An asset's end date follows from its useful life (the API refuses one).
+  if (p.kind !== "fixed_asset" && d.endDate !== (p.endDate ?? "")) patch.endDate = d.endDate;
   if ((d.releaseFrom || null) !== p.releaseFrom) patch.releaseFrom = d.releaseFrom || null;
   if ((d.pnlAccountId || null) !== p.pnlAccountId) patch.pnlAccountId = d.pnlAccountId || null;
-  // A new period or reference date regroups and renumbers the entries — typed
-  // releases (keyed by the old numbers) never go out with it.
-  if (patch.startDate || patch.endDate || patch.releaseFrom !== undefined) return patch;
+  if (p.kind === "fixed_asset") {
+    if ((d.balanceAccountId || null) !== p.balanceAccountId) patch.balanceAccountId = d.balanceAccountId || null;
+    if ((d.assetName.trim() || null) !== (p.assetName ?? null)) patch.assetName = d.assetName.trim() || null;
+    const life = d.life.trim() ? Number(d.life) : null;
+    if (life !== (p.usefulLifeMonths ?? null)) patch.usefulLifeMonths = life;
+    const salvage = Number(d.salvage.trim() || "0");
+    if (cents(salvage) !== cents(p.salvageValue ?? 0)) patch.salvageValue = salvage;
+  }
+  // A new period, reference date, life or salvage regroups or reprices the
+  // entries — typed releases (keyed by the old numbers) never go out with it.
+  if (layoutChange(patch)) return patch;
   const amounts = Object.entries(d.amounts)
     .map(([seq, text]) => ({ seq: Number(seq), amount: parseAmount(text) }))
     .filter((a): a is { seq: number; amount: number } => a.amount != null && cents(a.amount) !== cents(p.entries.find((e) => e.seq === a.seq)?.amount ?? NaN));
@@ -77,7 +125,10 @@ const patchOf = (p: PrepaymentDto, d: Draft): PrepaymentPatch => {
   return patch;
 };
 
-function JournalCell({ entry, prepayment }: { entry: PrepaymentEntryDto; prepayment: PrepaymentDto }) {
+const layoutChange = (patch: PrepaymentPatch) =>
+  ["startDate", "endDate", "releaseFrom", "usefulLifeMonths", "salvageValue"].some((k) => patch[k as keyof PrepaymentPatch] !== undefined);
+
+export function JournalCell({ entry, prepayment }: { entry: PrepaymentEntryDto; prepayment: PrepaymentDto }) {
   if (entry.trackedOnly) return <span className="text-content-secondary">No journal (0.00)</span>;
   if (entry.status === "posted") {
     return entry.url ? (
@@ -109,17 +160,24 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
   const [draft, setDraft] = useState<Draft>(() => draftOf(initial));
   const [busy, setBusy] = useState<"" | "save" | "publish" | "retry" | "archive" | "unarchive">("");
   const [error, setError] = useState("");
-  const { pnlAccounts } = useMonthEndAccounts({ pnl: [p.pnlAccountId] });
   // Re-arms the poll after a failed read (a blip mustn't leave it "Posting…" forever).
   const [pollTick, setPollTick] = useState(0);
 
+  const fa = p.kind === "fixed_asset";
+  const T = TEXT[fa ? "fixed_asset" : "prepayment"];
+  const ref = { id: p._id, kind: p.kind };
   const editable = canPost && p.status === "review";
-  const dirty = Object.keys(patchOf(p, draft)).length > 0;
-  // A new period means new months — the releases are recalculated on save,
-  // so they can't be edited until it's saved.
-  const periodDirty = draft.startDate !== p.startDate || draft.endDate !== p.endDate;
-  // A new reference date regroups the entries too.
-  const layoutDirty = periodDirty || (draft.releaseFrom || null) !== p.releaseFrom;
+  const { accounts } = useMonthEndAccounts(editable);
+  const pnlAccounts = accountOptionsFor(accounts, fa ? "dep_expense" : "expense", [p.pnlAccountId]);
+  const balanceAccounts = accountOptionsFor(accounts, "accum_dep", [p.balanceAccountId]);
+  const pending = patchOf(p, draft);
+  const dirty = Object.keys(pending).length > 0;
+  // A new period (or an asset's life/salvage) means new months — the releases
+  // are recalculated on save, so they can't be edited until it's saved. A new
+  // reference date regroups the entries too.
+  const layoutDirty = layoutChange(pending);
+  // An asset has no schedule until its useful life is set.
+  const noLife = fa && p.usefulLifeMonths == null;
   const badAmount = Object.values(draft.amounts).some((t) => parseAmount(t) == null);
   // The table as typed: an edited release changes only its own month; every
   // balance after it follows from the prepaid total.
@@ -139,7 +197,7 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
   // Changing the period or reference date drops typed releases: the entries
   // they were typed against are regrouped and renumbered.
   const set = (key: Exclude<keyof Draft, "amounts">, value: string) =>
-    setDraft((d) => ({ ...d, [key]: value, ...(key === "startDate" || key === "endDate" || key === "releaseFrom" ? { amounts: {} } : {}) }));
+    setDraft((d) => ({ ...d, [key]: value, ...(["startDate", "endDate", "releaseFrom", "life", "salvage"].includes(key) ? { amounts: {} } : {}) }));
 
   const apply = useCallback(
     (next: PrepaymentDto) => {
@@ -155,7 +213,7 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
     if (!p.posting) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const result = await dispatch(fetchPrepayment(p._id));
+      const result = await dispatch(fetchPrepayment({ id: p._id, kind: p.kind }));
       // Closed (or the company changed) while the read was in flight.
       if (cancelled) return;
       if (!fetchPrepayment.fulfilled.match(result)) {
@@ -195,8 +253,13 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
 
   const save = () => {
     // An empty date field would go out as "" (the API wants YYYY-MM-DD).
-    if (!draft.startDate || !draft.endDate) {
-      setError("Enter the service start and end dates.");
+    if (!draft.startDate || (!fa && !draft.endDate)) {
+      setError(fa ? "Enter the in-service date." : "Enter the service start and end dates.");
+      return Promise.resolve(null);
+    }
+    const assetError = fa ? assetFieldsError(draft.life, draft.salvage, p.cost ?? 0) : "";
+    if (assetError) {
+      setError(assetError);
       return Promise.resolve(null);
     }
     if (badAmount) {
@@ -204,7 +267,7 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
       return Promise.resolve(null);
     }
     return run("save", async () => {
-      const r = await dispatch(updatePrepayment({ id: p._id, patch: patchOf(p, draft) }));
+      const r = await dispatch(updatePrepayment({ ...ref, patch: patchOf(p, draft), generation: p.generation }));
       return updatePrepayment.fulfilled.match(r) ? { ok: true, value: r.payload } : { ok: false, error: r.payload ?? { message: "Couldn't save." } };
     });
   };
@@ -212,14 +275,16 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
   const simple = (kind: "publish" | "retry" | "archive" | "unarchive") => {
     const thunk = { publish: publishPrepayment, retry: retryPrepayment, archive: archivePrepayment, unarchive: unarchivePrepayment }[kind];
     return run(kind, async () => {
-      const r = await dispatch(thunk(p._id));
+      const r = await dispatch(thunk(ref));
       return thunk.fulfilled.match(r) ? { ok: true, value: r.payload } : { ok: false, error: r.payload ?? { message: "Something went wrong." } };
     });
   };
 
   const publish = async () => {
-    if (!p.balanceAccountId || !draft.pnlAccountId) return setError("Choose the expense account it's released to.");
-    if (!balanced) return setError(`The releases must add up to ${formatMoney(p.total, p.currency)} — change a month so the last balance is 0.00.`);
+    if (fa && (!draft.balanceAccountId || !draft.pnlAccountId)) return setError("Choose both the accumulated depreciation and the depreciation expense account.");
+    if (!fa && (!p.balanceAccountId || !draft.pnlAccountId)) return setError("Choose the expense account it's released to.");
+    if (fa && !draft.life.trim()) return setError("Set the useful life before publishing.");
+    if (!layoutDirty && !balanced) return setError(`The releases must add up to ${formatMoney(p.total, p.currency)} — change a month so the last balance is 0.00.`);
     // The count must come from the schedule as just saved, not the one on screen before.
     const current = dirty ? await save() : p;
     if (!current) return;
@@ -228,7 +293,7 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
     const toPost = current.entries.filter((e) => !e.trackedOnly).length;
     const ok = await confirmDialog({
       title: "Publish this schedule?",
-      message: `${toPost} journal${toPost === 1 ? "" : "s"} will be posted to ${provider.name} now, including the future-dated ones. Each moves one month from the prepaid account to the expense account.`,
+      message: `${toPost} journal${toPost === 1 ? "" : "s"} will be posted to ${provider.name} now, including the future-dated ones. ${T.eachJournal}`,
       confirmLabel: "Publish schedule",
     });
     if (ok) await simple("publish");
@@ -237,8 +302,8 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
   const archive = async () => {
     if (p.status === "active") {
       const ok = await confirmDialog({
-        title: "Archive this prepayment?",
-        message: `Its ${p.postedCount} posted journal${p.postedCount === 1 ? "" : "s"} will be removed from ${provider.name} (deleted, or voided where ${provider.name} doesn't allow deleting). The bill stays on the prepaid account.`,
+        title: fa ? "Archive this fixed asset?" : "Archive this prepayment?",
+        message: `Its ${p.postedCount} posted journal${p.postedCount === 1 ? "" : "s"} will be removed from ${provider.name} (deleted, or voided where ${provider.name} doesn't allow deleting). ${T.billStays}`,
         confirmLabel: "Archive and remove journals",
         tone: "destructive",
       });
@@ -274,7 +339,7 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
     },
     {
       key: "amount",
-      header: `Release${p.currency ? ` (${p.currency})` : ""}`,
+      header: `${T.release}${p.currency ? ` (${p.currency})` : ""}`,
       width: "130px",
       align: "right",
       render: (e) =>
@@ -284,7 +349,7 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
             <input
               type="text"
               inputMode="decimal"
-              aria-label={`Release for entry ${e.seq}: ${e.catchUp ? `catch-up of ${e.months} months` : periodCoveredLabel(e.periodStart, e.periodEnd, e.days)}`}
+              aria-label={`${T.release} for entry ${e.seq}: ${e.catchUp ? `catch-up of ${e.months} months` : periodCoveredLabel(e.periodStart, e.periodEnd, e.days)}`}
               aria-invalid={draft.amounts[e.seq] !== undefined && parseAmount(draft.amounts[e.seq]) == null}
               disabled={working}
               value={draft.amounts[e.seq] ?? e.amount.toFixed(2)}
@@ -305,7 +370,8 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
     ...(p.homeCurrency
       ? [{ key: "home", header: `Journal (${p.homeCurrency})`, width: "120px", align: "right" as const, render: (e: PrepaymentEntryDto) => (e.homeAmount != null ? formatMoney(e.homeAmount) : "—") }]
       : []),
-    { key: "balance", header: "Balance after", width: "120px", align: "right", render: (e) => formatMoney(e.balanceAfter) },
+    // An asset's book value = what's left to depreciate + the salvage value.
+    { key: "balance", header: T.after, width: "120px", align: "right", render: (e) => formatMoney(e.balanceAfter + (fa ? (p.salvageValue ?? 0) : 0)) },
     { key: "journal", header: "Journal", width: "190px", render: (e) => <JournalCell entry={e} prepayment={p} /> },
   ];
 
@@ -315,11 +381,29 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
   // An archive that got part-way: only archiving again may finish it.
   const archiveUnfinished = p.entries.some((e) => e.status === "removed");
 
+  const referenceField = (
+    <div>
+      <TextField
+        label={draft.releaseFrom ? "Reference date" : "Reference date (today, automatic)"}
+        type="date"
+        value={draft.releaseFrom || p.referenceDate || ""}
+        onChange={(v) => set("releaseFrom", v)}
+        disabled={working}
+        hint={`This date's month and every month before it are added up into one entry on this date; the rest stay monthly. Set it to the ${fa ? "in-service date" : "service start"} to post every month on its own date.`}
+      />
+      {draft.releaseFrom && (
+        <button type="button" onClick={() => set("releaseFrom", "")} disabled={working} className="mt-1 text-caption font-bold text-accent hover:underline">
+          Use today (automatic)
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <Modal
       open
       onClose={onClose}
-      title={p.status === "review" ? "Review prepayment schedule" : "Prepayment schedule"}
+      title={p.status === "review" ? T.reviewTitle : T.title}
       widthClassName="max-w-4xl"
       footer={
         <div className="flex w-full flex-wrap justify-end gap-[var(--space-sm)]">
@@ -342,7 +426,13 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
             </Button>
           )}
           {editable && (
-            <Button size="sm" onClick={publish} disabled={working || p.entries.length === 0 || !balanced || badAmount} loading={busy === "publish"}>
+            <Button
+              size="sm"
+              onClick={publish}
+              // An asset's first schedule comes from saving its life — publish saves it first.
+              disabled={working || (p.entries.length === 0 && !dirty) || (!layoutDirty && !balanced) || badAmount}
+              loading={busy === "publish"}
+            >
               Publish schedule
             </Button>
           )}
@@ -357,10 +447,22 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
       <div className="flex flex-col gap-[var(--space-md)]">
         <div className="flex flex-wrap items-start justify-between gap-[var(--space-sm)]">
           <div className="min-w-0">
-            <p className="text-h3 font-bold text-content-primary">{p.vendorName ?? "Prepayment"}</p>
-            <p className="text-body-sm text-content-secondary">
-              {formatMoney(p.total, p.currency)} · {p.months} month{p.months === 1 ? "" : "s"}
-            </p>
+            {fa ? (
+              <>
+                <p className="text-h3 font-bold text-content-primary">{p.assetName || p.vendorName || "Fixed asset"}</p>
+                <p className="text-body-sm text-content-secondary">
+                  {formatMoney(p.cost ?? 0, p.currency)} · {p.usefulLifeMonths ? `${p.usefulLifeMonths} months` : "useful life not set"}
+                  {p.assetName && p.vendorName ? ` · ${p.vendorName}` : ""}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-h3 font-bold text-content-primary">{p.vendorName ?? "Prepayment"}</p>
+                <p className="text-body-sm text-content-secondary">
+                  {formatMoney(p.total, p.currency)} · {p.months} month{p.months === 1 ? "" : "s"}
+                </p>
+              </>
+            )}
           </div>
           <StatusBadge status={p.displayStatus} />
         </div>
@@ -380,25 +482,50 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
         )}
         {(error || (!p.posting && p.lastError)) && <p className={ERROR_NOTE_CLASS}>{error || p.lastError}</p>}
 
-        {editable ? (
+        {editable && fa ? (
+          <div className="grid grid-cols-1 gap-[var(--space-md)] sm:grid-cols-3">
+            <TextField label="Asset name" value={draft.assetName} onChange={(v) => set("assetName", v)} disabled={working} />
+            <TextField label="In-service date" type="date" value={draft.startDate} onChange={(v) => set("startDate", v)} disabled={working} />
+            <TextField
+              label="Useful life (months)"
+              type="number"
+              value={draft.life}
+              onChange={(v) => set("life", v)}
+              placeholder="e.g. 36"
+              disabled={working}
+              hint="1 to 120 months."
+            />
+            <TextField label="Salvage value" type="number" value={draft.salvage} onChange={(v) => set("salvage", v)} disabled={working} hint="What it's worth at the end; not depreciated." />
+            {referenceField}
+            <TextField label="Method" value="Straight-line" onChange={() => {}} disabled />
+            <TextField
+              label="Depreciation ends"
+              value={p.endDate ? dateLabel(p.endDate) : "—"}
+              onChange={() => {}}
+              disabled
+              hint={layoutDirty ? "Save to recalculate." : "Follows from the in-service date and useful life."}
+            />
+            {/* Fixed: the asset is wherever the bill was posted. */}
+            <TextField
+              label="Fixed-asset account (cost)"
+              value={p.costAccountName ?? p.costAccountId ?? "—"}
+              onChange={() => {}}
+              disabled
+              hint="Where the bill was posted. Edit the invoice to move it."
+            />
+            <SelectField
+              label="Accumulated depreciation (credited)"
+              value={draft.balanceAccountId}
+              onChange={(v) => set("balanceAccountId", v)}
+              options={balanceAccounts}
+            />
+            <SelectField label="Depreciation expense (debited)" value={draft.pnlAccountId} onChange={(v) => set("pnlAccountId", v)} options={pnlAccounts} />
+          </div>
+        ) : editable ? (
           <div className="grid grid-cols-1 gap-[var(--space-md)] sm:grid-cols-3">
             <TextField label="Service start" type="date" value={draft.startDate} onChange={(v) => set("startDate", v)} disabled={working} />
             <TextField label="Service end" type="date" value={draft.endDate} onChange={(v) => set("endDate", v)} disabled={working} />
-            <div>
-              <TextField
-                label={draft.releaseFrom ? "Reference date" : "Reference date (today, automatic)"}
-                type="date"
-                value={draft.releaseFrom || p.referenceDate || ""}
-                onChange={(v) => set("releaseFrom", v)}
-                disabled={working}
-                hint="Months before this date's month are added up into one catch-up entry on this date; the rest stay monthly. Set it to the service start to post every month on its own date."
-              />
-              {draft.releaseFrom && (
-                <button type="button" onClick={() => set("releaseFrom", "")} disabled={working} className="mt-1 text-caption font-bold text-accent hover:underline">
-                  Use today (automatic)
-                </button>
-              )}
-            </div>
+            {referenceField}
             {/* Fixed: the journals must credit the account the bill was posted to. */}
             <TextField
               label="Prepaid account (credited)"
@@ -408,6 +535,18 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
               hint="Where the bill was posted. Edit the invoice to move it."
             />
             <SelectField label="Expense account (debited)" value={draft.pnlAccountId} onChange={(v) => set("pnlAccountId", v)} options={pnlAccounts} />
+          </div>
+        ) : fa ? (
+          <div className="rounded-md border border-border px-[var(--space-md)]">
+            <ModalDefinitionRow label="In service – fully depreciated">{assetPeriodLabel(p.startDate, p.endDate)}</ModalDefinitionRow>
+            <ModalDefinitionRow label="Useful life">{p.usefulLifeMonths ? `${p.usefulLifeMonths} months (straight-line)` : "Not set"}</ModalDefinitionRow>
+            <ModalDefinitionRow label="Cost">{formatMoney(p.cost ?? 0, p.currency)}</ModalDefinitionRow>
+            <ModalDefinitionRow label="Salvage value">{formatMoney(p.salvageValue ?? 0, p.currency)}</ModalDefinitionRow>
+            <ModalDefinitionRow label="Fixed-asset account">{p.costAccountName ?? p.costAccountId ?? "—"}</ModalDefinitionRow>
+            <ModalDefinitionRow label="Accumulated depreciation">{p.balanceAccountName ?? p.balanceAccountId ?? "—"}</ModalDefinitionRow>
+            <ModalDefinitionRow label="Depreciation expense">{p.pnlAccountName ?? p.pnlAccountId ?? "—"}</ModalDefinitionRow>
+            <ModalDefinitionRow label="Depreciated to date">{formatMoney(p.accumulatedDepreciation ?? 0, p.currency)}</ModalDefinitionRow>
+            <ModalDefinitionRow label="Net book value">{formatMoney(p.netBookValue ?? 0, p.currency)}</ModalDefinitionRow>
           </div>
         ) : (
           <div className="rounded-md border border-border px-[var(--space-md)]">
@@ -423,7 +562,10 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
 
         <div className="flex flex-col gap-[var(--space-sm)]">
           <div className="flex flex-wrap items-center justify-between gap-[var(--space-sm)]">
-            <p className={SECTION_TITLE_CLASS}>Monthly release schedule{layoutDirty ? " (save to recalculate)" : ""}</p>
+            <p className={SECTION_TITLE_CLASS}>
+              {T.schedule}
+              {layoutDirty ? " (save to recalculate)" : ""}
+            </p>
             {editable && editedCount > 0 && (
               <button
                 type="button"
@@ -435,7 +577,7 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
                   if (p.editedCount === 0) return setDraft((d) => ({ ...d, amounts: {} }));
                   setBusy("save");
                   setError("");
-                  const r = await dispatch(updatePrepayment({ id: p._id, patch: { amounts: null } }));
+                  const r = await dispatch(updatePrepayment({ ...ref, patch: { amounts: null }, generation: p.generation }));
                   setBusy("");
                   if (!updatePrepayment.fulfilled.match(r)) return setError(r.payload?.message ?? "Couldn't reset.");
                   setP(r.payload);
@@ -453,18 +595,32 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
           {editable && !balanced && (
             <p className={ERROR_NOTE_CLASS}>
               The releases add up to {formatMoney(rows.reduce((t, r) => t + r.amount, 0), p.currency)}, not {formatMoney(p.total, p.currency)} —{" "}
-              {formatMoney(leftOver, p.currency)} would {leftOver > 0 ? "stay in" : "be taken beyond"} the prepaid account. Change a month so the last
+              {formatMoney(Math.abs(leftOver), p.currency)} would {leftOver > 0 ? "stay in" : "be taken beyond"} {T.balanceAccount}. Change a month so the last
               balance is 0.00 before publishing.
             </p>
           )}
-          <DataTable columns={columns} rows={rows} getRowKey={(e) => String(e.seq)} maxHeightClassName="max-h-[320px]" />
+          {noLife ? (
+            <p className="rounded-md border border-dashed border-border p-[var(--space-lg)] text-center text-body-sm text-content-secondary">
+              Set the useful life to see the schedule.
+            </p>
+          ) : (
+            <DataTable columns={columns} rows={rows} getRowKey={(e) => String(e.seq)} maxHeightClassName="max-h-[320px]" />
+          )}
         </div>
 
-        <p className={NOTE_CLASS}>
-          Publishing posts every journal to {provider.name} at once, future-dated ones included. Each one debits the expense account and credits the
-          prepaid account, without tax — the tax was handled on the bill. Full months release the same amount; the first and last months are cut by
-          the days they cover, and the last entry takes any rounding so the total matches exactly.
-        </p>
+        {fa ? (
+          <p className={NOTE_CLASS}>
+            Publishing posts every depreciation journal to {provider.name} at once, future-dated ones included. Each one debits depreciation expense
+            and credits accumulated depreciation, without tax. Straight-line: full months depreciate the same amount, the first and last months are cut
+            by the days they cover, and the last entry takes any rounding so cost less salvage value is depreciated exactly.
+          </p>
+        ) : (
+          <p className={NOTE_CLASS}>
+            Publishing posts every journal to {provider.name} at once, future-dated ones included. Each one debits the expense account and credits the
+            prepaid account, without tax — the tax was handled on the bill. Full months release the same amount; the first and last months are cut by
+            the days they cover, and the last entry takes any rounding so the total matches exactly.
+          </p>
+        )}
       </div>
     </Modal>
   );

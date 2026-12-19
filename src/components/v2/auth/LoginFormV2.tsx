@@ -10,9 +10,7 @@ import { Card } from "@/components/ui/Card";
 import { TextInput } from "@/components/v2/ui/TextInput";
 import { PasswordInput } from "@/components/v2/ui/PasswordInput";
 import { loginUser } from "@/store/auth/authApi";
-import { acceptQBInvite } from "@/store/quickBooks/quickBooksApi";
-import { getPendingInviteToken, clearPendingInviteToken } from "@/lib/storage";
-import { showToast } from "@/lib/dialogManager";
+import { useAcceptInviteAfterSignIn } from "@/store/quickBooks/useAcceptInviteAfterSignIn";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 
 import { GoogleSignInButton } from "../../auth/GoogleSignInButton";
@@ -39,6 +37,7 @@ export function LoginFormV2() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const loading = useAppSelector((state) => state.auth.loading);
+  const acceptInviteAfterSignIn = useAcceptInviteAfterSignIn();
 
   const sessionExpired = searchParams.get("sessionExpired") === "true";
   const accountDeleted = searchParams.get("accountDeleted") === "true";
@@ -54,19 +53,7 @@ export function LoginFormV2() {
   const isFormValid = isValidEmail(email) && password.trim().length >= 6;
 
   const goToDashboard = async () => {
-    const pendingToken = await getPendingInviteToken();
-    if (pendingToken) {
-      const result = await dispatch(acceptQBInvite({ inviteToken: pendingToken }));
-      await clearPendingInviteToken();
-      if (!acceptQBInvite.fulfilled.match(result)) {
-        const payload = result.payload as { message?: string } | undefined;
-        showToast(
-          payload?.message ||
-            "We couldn't accept your invite automatically. Please ask for a new invite link.",
-          "error",
-        );
-      }
-    }
+    await acceptInviteAfterSignIn();
     router.push("/dashboard");
   };
 

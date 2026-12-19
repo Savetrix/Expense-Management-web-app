@@ -281,6 +281,10 @@ function AdminBilling({ qbId }: { qbId: string }) {
           <CreditCard size={16} strokeWidth={2.25} />
           Pay for {ownerName}&apos;s plan
         </Button>
+      ) : billing.provider === "manual" ? (
+        <p className="mt-[var(--space-sm)] text-caption text-text-secondary">
+          {ownerName}&apos;s plan was set up by ScanTrix support, so it can&apos;t be paid for here. Contact support to change it.
+        </p>
       ) : (
         <p className="mt-[var(--space-sm)] text-caption text-text-secondary">
           {ownerName}&apos;s plan is billed through the {billing.provider === "apple" ? "App Store" : billing.provider === "google" ? "Google Play" : "app store"}, so only{" "}

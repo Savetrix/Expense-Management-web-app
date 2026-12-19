@@ -1,5 +1,5 @@
 import { createSlice } from "@reduxjs/toolkit";
-import { fetchPlans, fetchMySubscription, choosePlan, startCheckout, openBillingPortal, confirmCheckout } from "./subscriptionApi";
+import { fetchPlans, fetchMySubscription, startCheckout, openBillingPortal, confirmCheckout } from "./subscriptionApi";
 import { isSessionBoundary } from "../sessionBoundary";
 
 export interface PlanCatalogEntry {
@@ -71,7 +71,6 @@ interface SubscriptionState {
   // alongside an older one, and the older response must not land last.
   latestSubscriptionRequestId: string | null;
 
-  choosingPlan: boolean;
   checkingOut: boolean;
   openingPortal: boolean;
 }
@@ -87,7 +86,6 @@ const initialState: SubscriptionState = {
   subscriptionError: null,
   latestSubscriptionRequestId: null,
 
-  choosingPlan: false,
   checkingOut: false,
   openingPortal: false,
 };
@@ -132,20 +130,6 @@ const subscriptionSlice = createSlice({
       });
 
     builder
-      .addCase(choosePlan.pending, (state) => {
-        state.choosingPlan = true;
-      })
-      .addCase(choosePlan.fulfilled, (state) => {
-        state.choosingPlan = false;
-        // Caller re-dispatches fetchMySubscription for the authoritative
-        // post-switch state (slots/lock/period) rather than hand-merging the
-        // choose-plan response shape into MySubscription here.
-      })
-      .addCase(choosePlan.rejected, (state) => {
-        state.choosingPlan = false;
-      });
-
-    builder
       .addCase(startCheckout.pending, (state) => {
         state.checkingOut = true;
       })
@@ -172,7 +156,7 @@ const subscriptionSlice = createSlice({
     builder
       .addCase(confirmCheckout.fulfilled, () => {
         // Caller re-dispatches fetchMySubscription for the authoritative
-        // post-checkout state, same pattern as choosePlan above.
+        // post-checkout state rather than hand-merging this response's shape.
       })
       .addCase(confirmCheckout.rejected, () => {
         // Caller (SubscriptionStatusContent) shows an error toast directly

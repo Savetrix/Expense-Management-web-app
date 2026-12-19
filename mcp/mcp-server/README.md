@@ -70,9 +70,8 @@ run one instance per user for multi-tenant, or add MCP OAuth later.
 
 All tools are prefixed `savetrix_` (e.g. `savetrix_invoice_list`,
 `savetrix_invoice_post_to_qb`). Destructive tools — posting invoices, rejecting,
-deactivating vendors, removing team members, disconnecting QuickBooks, changing
-subscription, logout — require the caller to pass `confirm: true`; the server
-rejects them otherwise.
+deactivating vendors, removing team members, disconnecting QuickBooks, logout —
+require the caller to pass `confirm: true`; the server rejects them otherwise.
 
 See `docs/superpowers/specs/2026-07-31-savetrix-mcp-server-design.md` for the
 full tool inventory and API contracts.

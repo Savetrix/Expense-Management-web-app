@@ -12,6 +12,7 @@ import { PasswordInput } from "@/components/v2/ui/PasswordInput";
 import { SelectDropdown } from "@/components/v2/ui/SelectDropdown";
 import { registerUser } from "@/store/auth/authApi";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { useAcceptInviteAfterSignIn } from "@/store/quickBooks/useAcceptInviteAfterSignIn";
 import { COUNTRY_CODES } from "@/lib/countryCodes";
 
 import { GoogleSignInButton } from "../../auth/GoogleSignInButton";
@@ -58,6 +59,13 @@ export function RegisterFormV2() {
   // then to acceptQBInvite on OTP success. Reference: Scantrix_v2
   // CreateAccountScreen.tsx.
   const inviteToken = searchParams.get("inviteToken") ?? "";
+  const acceptInviteAfterSignIn = useAcceptInviteAfterSignIn();
+
+  // Google/Microsoft skip Verify-OTP, so the invite is accepted here.
+  const finishOAuthSignIn = async () => {
+    await acceptInviteAfterSignIn(inviteToken);
+    router.push("/dashboard");
+  };
 
   const [values, setValues] = useState({
     firstName: "",
@@ -285,8 +293,8 @@ export function RegisterFormV2() {
                 <div className="h-px flex-1 bg-border" />
               </div>
 
-              <GoogleSignInButton onSuccess={() => router.push("/dashboard")} onError={setFormError} />
-              <MicrosoftSignInButton onSuccess={() => router.push("/dashboard")} onError={setFormError} />
+              <GoogleSignInButton onSuccess={finishOAuthSignIn} onError={setFormError} />
+              <MicrosoftSignInButton onSuccess={finishOAuthSignIn} onError={setFormError} />
             </form>
           </Card>
         </div>

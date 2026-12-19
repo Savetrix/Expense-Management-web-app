@@ -5,6 +5,13 @@ import { RootState } from "..";
 import type { InvoiceRecord } from "./invoiceSlice";
 import { PROVIDERS, providerIdOf } from "../../lib/accountingProvider";
 
+/** data.invoice with the summary of its live month-end schedule (sent beside it) kept on the record. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function withScheduleSummary(data: any): InvoiceRecord | undefined {
+  if (!data?.invoice) return undefined;
+  return data.prepaymentSchedule === undefined ? data.invoice : { ...data.invoice, prepaymentSchedule: data.prepaymentSchedule };
+}
+
 // ======================================
 // TYPES
 // ======================================
@@ -87,7 +94,7 @@ export const getInvoiceDetails = createAsyncThunk(
       // API wraps invoice under data.invoice — unwrap it so the rest of the
       // app can treat the payload as the invoice object directly.
       const payload = response.data;
-      return payload?.data?.invoice ?? payload?.data ?? payload;
+      return withScheduleSummary(payload?.data) ?? payload?.data ?? payload;
     } catch (error: any) {
       console.log("========== GET DETAILS ERROR ==========");
       console.log(error);
@@ -224,6 +231,8 @@ export interface PostInvoiceExtractedData {
   servicePeriodEnd?: string | null;
   /** true = the bill posts to the prepaid account and a schedule draft is made. */
   isPrepayment?: boolean | null;
+  /** Always an explicit boolean from the review screen (the API's GL rule only decides when it's absent). */
+  isFixedAsset?: boolean;
 }
 
 interface PostInvoicePayload {
@@ -330,11 +339,16 @@ export const postInvoiceToQuickBooks = createAsyncThunk(
 
         console.log("========== POST TO QB ==========");
 
-        const response = await api.patch(`/invoices/${data.invoiceId}`, {
-          vendorId: data.vendorId,
-          postedStatus: "manual",
-          extractedData: data.extractedData,
-        });
+        // 90s: a bill with a large attachment can outlast the default 30s.
+        const response = await api.patch(
+          `/invoices/${data.invoiceId}`,
+          {
+            vendorId: data.vendorId,
+            postedStatus: "manual",
+            extractedData: data.extractedData,
+          },
+          { timeout: 90_000 },
+        );
 
         console.log("========== POST QB SUCCESS ==========");
 
@@ -342,6 +356,17 @@ export const postInvoiceToQuickBooks = createAsyncThunk(
       } catch (error: any) {
         console.log("========== POST QB ERROR ==========");
         console.log(error);
+        // No answer (timeout, dropped connection, gateway 504): the server may
+        // still be creating the bill, so say so instead of inviting a re-post.
+        const outcomeUnknown =
+          error?.response?.status === 504 ||
+          (!error?.response &&
+            (error?.isAxiosError === true || error?.code === "ECONNABORTED" || error?.code === "ERR_NETWORK"));
+        if (outcomeUnknown) {
+          return thunkAPI.rejectWithValue(
+            `Posting to ${providerName} is taking longer than usual and may still finish. Refresh the invoice before trying again.`,
+          );
+        }
         return thunkAPI.rejectWithValue(getErrorMessage(error));
       }
     } finally {

@@ -33,9 +33,13 @@ interface Gate {
 
 const originalPatch = axios.patch;
 const originalDelete = axios.delete;
+const originalGet = axios.get;
+const originalPost = axios.post;
 afterEach(() => {
   axios.patch = originalPatch;
   axios.delete = originalDelete;
+  axios.get = originalGet;
+  axios.post = originalPost;
 });
 
 let calls: string[] = [];
@@ -49,6 +53,14 @@ function stubNetwork() {
     calls.push(`DELETE ${p}`);
     return Promise.resolve({ data: { data: {} } });
   }) as unknown as typeof axios.delete;
+  // Not recorded in `calls`: it only answers post_invoice_to_qb's preflight
+  // read, with a pending invoice so the post still reaches its PATCH.
+  axios.get = (() =>
+    Promise.resolve({ data: { data: { invoice: { _id: "i1", postedStatus: "pending" } } } })) as unknown as typeof axios.get;
+  axios.post = ((p: string) => {
+    calls.push(`POST ${p}`);
+    return Promise.resolve({ data: { data: {} } });
+  }) as unknown as typeof axios.post;
 }
 
 describe("consent gate — factor 1: a human must actually have clicked", () => {
@@ -229,15 +241,25 @@ describe("consent ticket internals", () => {
 });
 
 describe("non-destructive tools are unaffected", () => {
-  it("update_invoice still runs without any confirmation ceremony", async () => {
+  it("update_invoice now needs confirmation", async () => {
     stubNetwork();
-    await callTool(
+    const r = (await callTool(
       "update_invoice",
       { invoiceId: "inv-5", extractedData: { totalAmount: 10 } },
       TOKEN,
       QB,
       { requestId: "req-1", consumed: new ConsumedOperations() },
-    );
-    assert.deepEqual(calls, ["PATCH /invoices/inv-5"]);
+    )) as Gate;
+    assert.equal(calls.length, 0, "update_invoice executed without a human click");
+    assert.equal(r.confirmationRequired, true);
+  });
+
+  it("reactivate_vendor still runs without confirmation", async () => {
+    stubNetwork();
+    await callTool("reactivate_vendor", { vendorId: "v-1" }, TOKEN, QB, {
+      requestId: "req-1",
+      consumed: new ConsumedOperations(),
+    });
+    assert.deepEqual(calls, ["POST /quickbooks/vendors/v-1/reactivate"]);
   });
 });

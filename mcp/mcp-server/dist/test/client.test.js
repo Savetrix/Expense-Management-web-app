@@ -454,6 +454,27 @@ test("resolveUploadSource downloads fileUrl and infers name and type", async () 
     assert.ok(resolved.bytes.length > 0);
     scope.restore();
 });
+// The backend filters on `postedStatus` and ignores `status` (H-11).
+test("listInvoices sends the status filter as postedStatus", async () => {
+    const instance = axios.create();
+    const mock = new MockAdapter(instance);
+    const client = new SavetrixClient({
+        baseURL: "https://api.test",
+        session: await makeSession(),
+        axiosInstance: instance,
+        qbOverride: "qb1",
+    });
+    client.setTokens("at", "rt");
+    let params = {};
+    mock.onGet("/invoices").reply((config) => {
+        params = config.params ?? {};
+        return [200, { data: { invoices: [] } }];
+    });
+    await listInvoices(client, { status: "pending" });
+    assert.equal(params.postedStatus, "pending");
+    assert.ok(!("status" in params));
+    mock.restore();
+});
 // 30 Nov, round 2: a failed scan's raw error (with part of a key) never reaches the AI app.
 import { PLAIN_READ_ERROR, scrubRawErrors } from "../client/invoices.js";
 test("invoices: raw reader errors and key fragments are replaced with a plain message", () => {

@@ -142,14 +142,24 @@ export const createRemoteApp = (config: Config): express.Express => {
   );
 
   // ── Login page (the /authorize step redirects here) ──
+  const redirectHostOf = (uri: string): string | undefined => {
+    try {
+      return new URL(uri).host;
+    } catch {
+      return undefined;
+    }
+  };
+
+  // The sign-in page names where the person returns after signing in (develop,
+  // 11 Dec) and offers Google sign-in (main, 10 Oct): both kept.
   const sendLoginPage = async (
     res: Response,
     status: number,
     reqToken: string,
-    clientId: string,
+    loginReq: LoginRequest,
     error?: string,
   ): Promise<void> => {
-    const client = await provider.clientsStore.getClient(clientId);
+    const client = await provider.clientsStore.getClient(loginReq.client_id);
     res
       .status(status)
       .type("html")
@@ -158,6 +168,7 @@ export const createRemoteApp = (config: Config): express.Express => {
           reqToken,
           webUrl: config.webUrl,
           clientName: client?.client_name,
+          redirectHost: redirectHostOf(loginReq.redirect_uri),
           googleClientId: config.googleClientId,
           error,
         }),
@@ -185,7 +196,7 @@ export const createRemoteApp = (config: Config): express.Express => {
       res.status(400).send("This sign-in link has expired. Please start again.");
       return;
     }
-    await sendLoginPage(res, 200, token, loginReq.client_id);
+    await sendLoginPage(res, 200, token, loginReq);
   });
 
   // "Continue with Google": the page posts the ID token Google Identity
@@ -227,7 +238,7 @@ export const createRemoteApp = (config: Config): express.Express => {
         } else {
           userError = "Sign-in failed. Please try again in a moment.";
         }
-        await sendLoginPage(res, 401, token, loginReq.client_id, userError);
+        await sendLoginPage(res, 401, token, loginReq, userError);
       }
     },
   );
@@ -267,7 +278,7 @@ export const createRemoteApp = (config: Config): express.Express => {
           userError = "Sign-in failed. Please try again. If this persists, reset your password at scantrix.ai.";
         }
 
-        await sendLoginPage(res, 401, token, loginReq.client_id, userError);
+        await sendLoginPage(res, 401, token, loginReq, userError);
       }
     },
   );

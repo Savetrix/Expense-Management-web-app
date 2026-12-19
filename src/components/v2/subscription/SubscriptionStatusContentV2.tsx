@@ -133,7 +133,9 @@ export function SubscriptionStatusContentV2() {
         // confirm, and would otherwise make this one a skipped duplicate.
         dispatch(fetchMySubscription({ force: true }));
         if (confirmCheckout.fulfilled.match(result)) {
-          showToast("Subscription confirmed — you're all set!", "success");
+          // Not paid yet (3DS, a bank debit): the webhook applies it once it clears.
+          if (result.payload?.data?.processing) showToast(result.payload.message, "info");
+          else showToast("Subscription confirmed — you're all set!", "success");
         } else {
           const payload = result.payload as { message?: string } | undefined;
           showToast(

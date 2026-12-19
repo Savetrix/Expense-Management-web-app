@@ -1,6 +1,6 @@
 "use client";
 
-import { Paperclip, Rows3, SlidersHorizontal, Zap } from "lucide-react";
+import { Paperclip, SlidersHorizontal, Zap } from "lucide-react";
 
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Spinner } from "@/components/ui/Spinner";
@@ -21,12 +21,9 @@ export function PreferencesContentV2() {
     currentRole,
     canManage,
     autoPostEnabled,
-    lineItemWiseEnabled,
     attachInvoiceCopyEnabled,
     savingAutoPost,
-    savingLineItem,
     savingAttachInvoiceCopy,
-    toggleLineItemWise,
     toggleAutoPost,
     toggleAttachInvoiceCopy,
   } = usePreferencesSettings();
@@ -74,15 +71,6 @@ export function PreferencesContentV2() {
       )}
 
       <div className="mt-[var(--space-lg)] divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface shadow-sm">
-        <PreferenceRow
-          icon={<Rows3 size={18} strokeWidth={2} />}
-          title="Line item wise Entry"
-          description={`Book every extracted invoice line item as its own line in the ${provider.name} bill. When off, each invoice posts as a single consolidated line.`}
-          checked={lineItemWiseEnabled}
-          saving={savingLineItem}
-          disabled={!canManage}
-          onToggle={toggleLineItemWise}
-        />
         <PreferenceRow
           icon={<Zap size={18} strokeWidth={2} />}
           title="Auto-Post"
