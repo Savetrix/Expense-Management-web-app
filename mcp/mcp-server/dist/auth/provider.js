@@ -1,11 +1,25 @@
-import { createClientForLogin } from "../client/savetrixClient.js";
-import { InvalidClientMetadataError, InvalidTokenError, } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { createClientForLogin, createClientForTokens } from "../client/savetrixClient.js";
+import { InvalidClientMetadataError, InvalidGrantError, InvalidTokenError, } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { decodeJwt } from "jose";
 import { encryptToken, decryptToken } from "./tokens.js";
 const CLIENT_TTL = 60 * 60 * 24 * 365; // 1 year
 const CODE_TTL = 60 * 5; // 5 minutes
 const LOGIN_REQ_TTL = 60 * 15; // 15 minutes
 const ACCESS_TTL = 60 * 60 * 8; // 8 hours
 const REFRESH_TTL = 60 * 60 * 24 * 30; // 30 days
+const RENEW_SAVETRIX_WITHIN = 60 * 60 * 24; // renew the Savetrix pair with < 1 day left
+/** `exp` of a Savetrix access token (a JWT), read without verifying it. */
+const savetrixTokenExpiry = (token) => {
+    if (!token)
+        return undefined;
+    try {
+        const { exp } = decodeJwt(token);
+        return typeof exp === "number" ? exp : undefined;
+    }
+    catch {
+        return undefined;
+    }
+};
 // Where an authorization code may be sent: Claude's own callbacks, or a
 // loopback address (Claude Code). Anything else would hand a victim's
 // code to whoever registered the client.
@@ -97,12 +111,24 @@ export class SavetrixOAuthProvider {
     async issueAuthorizationCode(req, email, password) {
         const client = createClientForLogin(this.config);
         const payload = await client.login(email, password);
+        return this.codeForLogin(req, payload, email);
+    }
+    /**
+     * Same as issueAuthorizationCode, for an account that signs in with Google
+     * (and may have no password at all): Savetrix verifies the Google ID token.
+     */
+    async issueAuthorizationCodeWithGoogle(req, idToken) {
+        const client = createClientForLogin(this.config);
+        const payload = await client.loginWithGoogle(idToken);
+        return this.codeForLogin(req, payload);
+    }
+    async codeForLogin(req, payload, fallbackEmail) {
         const data = payload?.data ?? {};
         const session = {
             st_at: data.accessToken,
             st_rt: data.refreshToken,
             userId: data.user?._id,
-            email: data.user?.email ?? email,
+            email: data.user?.email ?? fallbackEmail,
             user: payload,
         };
         const code = {
@@ -138,7 +164,37 @@ export class SavetrixOAuthProvider {
         if (session.client_id !== client.client_id) {
             throw new Error("Refresh token was issued to a different client.");
         }
-        return this.mintTokens(session);
+        return this.mintTokens(await this.renewSavetrixSession(session));
+    }
+    /**
+     * Our tokens carry the Savetrix session inside them, and nothing else stores
+     * it. A Savetrix access token lasts 7 days while this refresh token lasts
+     * 30, so without renewal every connection stopped working after a week.
+     * When Claude refreshes, renew the Savetrix pair if it has less than a day
+     * left. Not more often: Savetrix rotates refresh tokens and keeps one live
+     * session per account, so needless refreshes only add chances to fail.
+     */
+    async renewSavetrixSession(session) {
+        const now = Math.floor(Date.now() / 1000);
+        const expiresAt = savetrixTokenExpiry(session.st_at);
+        if (expiresAt !== undefined && expiresAt - now > RENEW_SAVETRIX_WITHIN)
+            return session;
+        try {
+            const client = createClientForTokens(this.config, {
+                accessToken: session.st_at,
+                refreshToken: session.st_rt,
+            });
+            const fresh = await client.refreshSession();
+            return { ...session, st_at: fresh.accessToken, st_rt: fresh.refreshToken };
+        }
+        catch {
+            // Still usable: keep it and try again at the next refresh.
+            if (expiresAt !== undefined && expiresAt > now)
+                return session;
+            // Gone for good (e.g. revoked, or the account signed in elsewhere):
+            // invalid_grant makes Claude ask the person to sign in again.
+            throw new InvalidGrantError("Your ScanTrix session has ended. Please sign in again.");
+        }
     }
     async verifyAccessToken(token) {
         // jose throws its own error types (JWTExpired, JWEDecryptionFailed, ...).

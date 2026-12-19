@@ -28,6 +28,8 @@ import { isRejectedInvoice } from "@/lib/outcomeMix";
 import type { DataTableColumn } from "@/components/v2/ui";
 import { OutcomeMixCardV2 } from "@/components/v2/invoices/OutcomeMixCardV2";
 import { TopVendorsCardV2 } from "@/components/v2/invoices/TopVendorsCardV2";
+import { InvoiceTopRow } from "@/components/v2/invoices/InvoiceTopRow";
+import { useNewDashboard } from "@/components/v2/dashboard/useNewDashboard";
 
 type ListType = "auto" | "manual" | "failed";
 type StatusFilter = "all" | "pending" | ListType;
@@ -97,6 +99,8 @@ export function InvoiceListContentV2() {
     error,
   } = useAppSelector((state) => state.invoice);
   const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
+  // 30 Nov: with the per-company switch on, the old Dashboard's top row sits here.
+  const newLayout = useNewDashboard();
   const emailInvoiceIds = useAppSelector((state) => state.inboundEmail.emailInvoiceIds);
 
   const [searchText, setSearchText] = useState("");
@@ -311,7 +315,19 @@ export function InvoiceListContentV2() {
   ];
 
   return (
-    <div className="w-full p-[var(--space-md)] sm:p-[var(--space-lg)]">
+    <div className="flex w-full flex-col gap-[var(--space-md)] p-[var(--space-md)] sm:gap-[var(--space-lg)] sm:p-[var(--space-lg)]">
+      {newLayout && (
+        <InvoiceTopRow
+          counts={{
+            all: combinedInvoices.length,
+            pending: pendingInvoices.length,
+            auto: tabCounts.auto,
+            manual: tabCounts.manual,
+            failed: tabCounts.failed,
+            rejected: failedInvoices.filter(isRejectedInvoice).length,
+          }}
+        />
+      )}
       {/* 6-column grid (4/2 split, ~66/33) instead of a centered max-width
           column + fixed 320px sidebar — the fixed sidebar left dead space on
           wide viewports instead of the two sides scaling together. Stacks to
@@ -321,6 +337,7 @@ export function InvoiceListContentV2() {
           {/* Stat tiles — per-status invoice counts, doubling as status
               shortcuts (click to filter), matching the reference design's
               dark "Total" hero tile + 3 status-tinted tiles. */}
+          {newLayout === false && (
           <div className="grid grid-cols-2 gap-[var(--space-sm)] sm:grid-cols-4">
             <button
               type="button"
@@ -361,6 +378,7 @@ export function InvoiceListContentV2() {
               );
             })}
           </div>
+          )}
 
           <div className="overflow-hidden rounded-lg border border-border bg-surface shadow-sm">
             {/* Filter toolbar */}
