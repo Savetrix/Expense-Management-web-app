@@ -1,13 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import { ReactNode, useCallback, useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/Badge";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { fetchMonthEndAccounts } from "@/store/monthEnd/monthEndApi";
-import type { AccrualStatus, MonthEndAccountDto, PrepaymentDisplayStatus } from "@/store/monthEnd/monthEndApi";
+import type { AccrualStatus, AwaitingInvoiceDto, MonthEndAccountDto, PrepaymentDisplayStatus } from "@/store/monthEnd/monthEndApi";
 
-import { ACCRUAL_STATUS_LABELS, STATUS_LABELS } from "./format";
+import { ACCRUAL_STATUS_LABELS, formatMoney, rangeLabel, STATUS_LABELS } from "./format";
 
 // Form pieces and lookups shared by the month-end trackers (ported from the
 // ScanTrix-X-Breifcase branch's monthEnd/shared.tsx, wired to real data).
@@ -157,4 +158,41 @@ export function useMonthEndAccounts(enabled = true) {
     error: current?.error ?? "",
     reload: useCallback(() => setTick((t) => t + 1), []),
   };
+}
+
+/**
+ * Scanned invoices flagged as this kind but not posted yet (feedback
+ * 2026-12-19: an upload must show under To review, not only on Invoices).
+ * Their schedule is made when the bill is posted — "Review & post" opens the
+ * invoice's review screen, where posting it books it and makes the draft.
+ */
+export function AwaitingPostList({ rows, noun }: { rows: AwaitingInvoiceDto[]; noun: string }) {
+  if (!rows.length) return null;
+  return (
+    <div className="border-b border-border bg-warning/5 p-[var(--space-md)]">
+      <p className={SECTION_TITLE_CLASS}>Waiting to be posted ({rows.length})</p>
+      <p className="mt-[var(--space-xs)] text-caption text-content-secondary">
+        Detected as {noun} on upload. Post the invoice to book it — its schedule then appears below.
+      </p>
+      <ul className="mt-[var(--space-sm)] flex flex-col gap-[var(--space-xs)]">
+        {rows.map((r) => (
+          <li key={r.invoiceId} className="flex flex-wrap items-center gap-[var(--space-sm)] rounded-md border border-border bg-surface px-[var(--space-sm)] py-[var(--space-xs)] text-body-sm">
+            <span className="min-w-0 flex-1 truncate">
+              <span className="font-bold">{r.vendorName ?? "Unknown vendor"}</span>
+              <span className="text-content-secondary">
+                {" · "}
+                {r.invoiceNumber ?? "no number"}
+                {r.total != null && ` · ${formatMoney(r.total, r.currency)}`}
+                {r.servicePeriodStart && ` · ${rangeLabel(r.servicePeriodStart, r.servicePeriodEnd)}`}
+                {r.suggested && " · looks like equipment"}
+              </span>
+            </span>
+            <Link href={`/invoices/${r.invoiceId}/review`} className="shrink-0 text-caption font-bold text-accent hover:underline">
+              Review &amp; post
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }

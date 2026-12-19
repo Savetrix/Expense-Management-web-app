@@ -1,10 +1,9 @@
-// Invoice insights: the period read once per invoice version, "Not a
-// prepayment" remembered, and the bank line that paid the bill.
+// Invoice insights: the bank line that paid the bill.
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { __closeBankDbForTests, type Db } from "../lib/bankFeeds/db";
-import { bankInsight, periodInsight, setPrepaymentDismissed, toIsoDate } from "../lib/bankFeeds/invoiceInsights";
+import { bankInsight, toIsoDate } from "../lib/bankFeeds/invoiceInsights";
 import { decide, importCsv, listTransactions } from "../lib/bankFeeds/transactions";
 
 import { BANK_TEST_DATABASE_URL as URL, clearBankTestData, openTestDb, resetBankTestDatabase } from "./helpers/bankTestDb";
@@ -43,26 +42,6 @@ describe("invoice insights", { skip: URL ? false : "BANK_TEST_MONGODB_URI not se
   });
   beforeEach(async () => {
     await clearBankTestData(db);
-  });
-
-  it("detects a yearly plan as a prepayment and remembers the reading", async () => {
-    const first = await periodInsight(db, "qb-1", atlassian());
-    assert.deepEqual([first.period?.start, first.period?.end, first.period?.months, first.prepayment], ["2026-09-01", "2027-08-31", 12, true]);
-    // Same invoice version: served from the saved reading, even if the text were gone.
-    const again = await periodInsight(db, "qb-1", { ...atlassian(), pipelineLog: { ocrText: "" }, extractedData: { ...atlassian().extractedData, lineItems: [] } });
-    assert.equal(again.period?.months, 12);
-    // Edited invoice (new updatedAt): read again.
-    const edited = await periodInsight(db, "qb-1", { ...atlassian("2026-09-05T00:00:00Z"), pipelineLog: { ocrText: "Printer paper" }, extractedData: { ...atlassian().extractedData, lineItems: [] } });
-    assert.equal(edited.period, null);
-  });
-
-  it("remembers 'Not a prepayment', per company", async () => {
-    await periodInsight(db, "qb-1", atlassian());
-    await setPrepaymentDismissed(db, "qb-1", "inv-atl", "u1", true);
-    assert.equal((await periodInsight(db, "qb-1", atlassian())).dismissed, true);
-    assert.equal((await periodInsight(db, "qb-2", atlassian())).dismissed, false);
-    await setPrepaymentDismissed(db, "qb-1", "inv-atl", "u1", false);
-    assert.equal((await periodInsight(db, "qb-1", atlassian())).dismissed, false);
   });
 
   it("finds the bank line that paid the bill, then shows it as matched", async () => {

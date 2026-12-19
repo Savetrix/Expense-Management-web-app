@@ -145,6 +145,8 @@ export interface InvoiceRecord {
   prepaymentDetected?: boolean;
   /** The scanner (vendor mapping) coded it to a fixed-asset account. */
   fixedAssetDetected?: boolean;
+  /** Not coded to one, but the scan reads it as equipment over the company's minimum: offered as a fixed asset. */
+  fixedAssetSuggested?: boolean;
   /** Its live (review/active) month-end schedule, from GET/PATCH /invoices/:id; null = none. */
   prepaymentSchedule?: { _id: string; kind: "prepayment" | "fixed_asset"; status: string; displayStatus: string; months: number; total: number } | null;
   /** Set when a person rejected it (see lib/outcomeMix.ts isRejectedInvoice). */

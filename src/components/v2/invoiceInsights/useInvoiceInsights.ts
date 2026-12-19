@@ -6,14 +6,12 @@ import { authFetch } from "@/lib/authFetch";
 import { useAppSelector } from "@/store/hooks";
 import type { BankTransactionDto } from "@/store/bankFeeds/bankFeedsApi";
 
-// What ScanTrix noticed on one invoice (GET /api/invoices/:id/insights): the
-// period it covers, and the bank line that paid it. Silent when the server has
-// nothing to say or isn't set up — the card simply shows no extra rows.
+// What the bank feature noticed on one invoice (GET /api/invoices/:id/insights):
+// the bank line that paid it. Silent when the server has nothing to say or
+// isn't set up — the card simply shows no extra rows. (Prepayments are the
+// backend's: InvoicePrepaymentCard.)
 
 export interface InvoiceInsights {
-  period: { start: string; end: string; months: number; evidence: string; source: "range" | "duration" } | null;
-  prepayment: boolean;
-  dismissed: boolean;
   bank: { matched: BankTransactionDto[]; candidates: BankTransactionDto[] } | null;
 }
 
@@ -39,20 +37,5 @@ export function useInvoiceInsights(invoiceId: string | null | undefined) {
     };
   }, [invoiceId, qbConnectionId, version]);
 
-  const setDismissed = useCallback(
-    async (dismissed: boolean) => {
-      if (!invoiceId || !qbConnectionId) return false;
-      setData((d) => (d ? { ...d, dismissed } : d));
-      const response = await authFetch(`/api/invoices/${encodeURIComponent(invoiceId)}/prepayment`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", "X-QB-Id": qbConnectionId },
-        body: JSON.stringify({ dismissed }),
-      }).catch(() => null);
-      if (!response?.ok) setData((d) => (d ? { ...d, dismissed: !dismissed } : d));
-      return Boolean(response?.ok);
-    },
-    [invoiceId, qbConnectionId],
-  );
-
-  return { data, reload, setDismissed };
+  return { data, reload };
 }
