@@ -712,7 +712,9 @@ button:not(:disabled),
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  opacity: 0;
+  /* Always circling, slowly, so the box reads as the page's main place (19 Dec). */
+  opacity: 0.6;
+  animation: st-orbit 9s linear infinite;
   transition: opacity 300ms ease;
 }
 .st-composer:focus-within {
@@ -720,8 +722,8 @@ button:not(:disabled),
   box-shadow: 0 0 0 4px rgb(var(--accent) / 0.12), 0 12px 32px -20px rgb(var(--text-primary) / 0.22);
 }
 .st-composer:focus-within::before {
-  opacity: 0.75;
-  animation: st-orbit 7s linear infinite;
+  opacity: 0.9;
+  animation: st-orbit 5s linear infinite;
 }
 .st-composer[data-working="true"] {
   box-shadow: 0 0 0 4px rgb(var(--accent) / 0.14), 0 14px 40px -18px rgb(var(--accent) / 0.55);
@@ -796,7 +798,10 @@ button:not(:disabled),
   }
   /* Working, without motion: a steady teal border says the same thing. */
   .st-composer[data-working="true"] { background: rgb(var(--accent)); }
+  .st-composer::before,
   .st-composer[data-working="true"]::before,
   .st-composer:focus-within::before { opacity: 0; }
+  /* At rest, without motion: a steady light-teal edge still marks the box. */
+  .st-composer { background: rgb(var(--accent) / 0.45); }
   .st-shimmer { color: rgb(var(--text-primary) / 0.7); background: none; }
 }

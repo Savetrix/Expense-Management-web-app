@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronRight } from "lucide-react";
+import { BellRing, ChevronRight } from "lucide-react";
 import { useState } from "react";
 
 import { AiAppLogos, ConnectAiDialog, CopyForAgentButton } from "@/components/v2/ai/ConnectAiDialog";
@@ -12,6 +12,7 @@ import { ConnectionBanner } from "./ConnectionBanner";
 import { DashboardChatBox } from "./DashboardChatBox";
 import { DashboardCharts } from "./DashboardCharts";
 import { RecentChats } from "./RecentChats";
+import { SectionHeading } from "./SectionHeading";
 import { useDashboardSummary } from "./useDashboardSummary";
 
 function timeOfDayGreeting(): string {
@@ -84,10 +85,9 @@ export function DashboardHome() {
           <ConnectAiDialog open={connectOpen} onClose={() => setConnectOpen(false)} />
 
           <section aria-labelledby="attention-heading" className="flex flex-col gap-[var(--space-sm)]">
-            <h2 id="attention-heading" className="flex items-baseline gap-[var(--space-sm)] text-body-sm font-semibold text-content-primary">
+            <SectionHeading id="attention-heading" icon={BellRing} count={total !== null && total > 0 ? `${total.toLocaleString()} waiting` : null} live>
               Needs your attention
-              {total !== null && total > 0 && <span className="font-normal tabular-nums text-content-primary/70">{total.toLocaleString()} waiting</span>}
-            </h2>
+            </SectionHeading>
             <AttentionList state={state} onRetry={reload} />
           </section>
 
