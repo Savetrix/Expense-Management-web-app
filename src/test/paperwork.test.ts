@@ -69,12 +69,12 @@ describe("a requested line is done when it leaves To review (Saurabh, 19 Dec)", 
 describe("the email to the person asked", () => {
   it("lists the lines, the note and the link", () => {
     const mail = paperworkEmail({
-      request: { _id: "r1", qbConnectionId: "qb", requestedBy: { userId: "u1", name: "Pranamya", email: null }, assignee: { userId: "u2", name: "Raj", email: "raj@x.com" }, note: "Toronto <trip>", lineIds: ["a"], status: "open", createdAt: new Date(), doneAt: null, emailed: null },
+      request: { _id: "r1", qbConnectionId: "qb", requestedBy: { userId: "u1", name: "Pranamya", email: null }, assignee: { userId: "u2", name: "Raj", email: "raj@x.com" }, note: "Toronto <trip>", lineIds: ["a"], status: "open", createdAt: new Date("2026-12-19T15:00:00Z"), doneAt: null, emailed: null },
       companyName: "Savetrix",
       link: "https://app.test/bank-transactions?tab=requests",
       lines: [{ date: "2026-11-10", description: "TIM HORTONS 0412", amountCents: -625, currency: "CAD" }],
     });
-    assert.match(mail.subject, /1 bank line \(Savetrix\)/);
+    assert.equal(mail.subject, "1 receipt needed: 19 Dec 2026, Savetrix");
     assert.match(mail.text, /2026-11-10 {2}TIM HORTONS 0412 {2}6\.25 CAD/);
     assert.match(mail.text, /https:\/\/app\.test\/bank-transactions\?tab=requests/);
     assert.match(mail.html, /Toronto &lt;trip&gt;/, "the note is escaped");

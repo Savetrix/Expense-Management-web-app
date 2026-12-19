@@ -37,6 +37,7 @@ import { requestAiPick, requestHistoryRead, requestSimilarSync } from "@/compone
 import { useBankLookups } from "./coding";
 import { ConnectBankModal } from "./ConnectBankModal";
 import { ConnectedAccountsTab } from "./ConnectedAccountsTab";
+import { tabOf } from "./listView";
 import { ImportFileModal } from "./ImportFileModal";
 import { closedBills, toCandidates, withLedgerBills, type StrongSuggestion } from "./matching";
 import { fetchPaperwork } from "./paperworkClient";
@@ -535,7 +536,7 @@ export function BankTransactionsContentV2() {
         <div className="border-b border-border bg-page p-[var(--space-md)]">
           <Tabs
             items={[
-              { value: "transactions", label: "Transactions", count: txns.length },
+              { value: "transactions", label: "Transactions", count: txns.filter((t) => tabOf(t) === "review").length },
               { value: "accounts", label: "Connected accounts", count: bankAccounts.length },
               { value: "requests", label: "Paperwork requests", ...(openRequests !== undefined ? { count: openRequests } : {}) },
             ]}

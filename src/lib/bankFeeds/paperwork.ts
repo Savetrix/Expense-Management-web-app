@@ -258,5 +258,8 @@ export function paperworkEmail(args: { request: PaperworkRequestDoc; companyName
   const intro = `${request.requestedBy.name} asked you for the receipts for ${args.lines.length === 1 ? "this bank line" : `these ${args.lines.length} bank lines`} in ${args.companyName}:`;
   const text = [`Hi ${request.assignee.name},`, "", intro, "", ...list, "", ...(request.note ? [`Note: ${request.note}`, ""] : []), `Upload them here: ${args.link}`, "", "ScanTrix"].join("\n");
   const html = `<p>Hi ${esc(request.assignee.name)},</p><p>${esc(intro)}</p><ul>${list.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>${request.note ? `<p>Note: ${esc(request.note)}</p>` : ""}<p><a href="${esc(args.link)}">Upload the receipts in ScanTrix</a></p>`;
-  return { subject: `Receipts needed for ${args.lines.length} bank line${args.lines.length === 1 ? "" : "s"} (${args.companyName})`, text, html };
+  const n = args.lines.length;
+  // "2 receipts needed: 19 Dec 2026, Company": the date keeps each request's email apart in the inbox.
+  const sent = request.createdAt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "America/Toronto" });
+  return { subject: `${n} receipt${n === 1 ? "" : "s"} needed: ${sent}, ${args.companyName}`, text, html };
 }
