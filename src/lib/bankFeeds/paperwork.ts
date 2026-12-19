@@ -5,12 +5,15 @@
 //   a person picks lines with no attachment → "Request paperwork" → picks a
 //   team member of the company (and maybe a note) → that person sees the
 //   request, uploads the receipt against each line → the file attaches to the
-//   line → when every line has a file, the request is done.
+//   line → when every line has a file, or was handled on Transactions (no
+//   longer to review), the request is done.
 //
 // Kept in the bank database with the lines (requests in `paperwork_requests`,
-// files in GridFS bucket `bank_attachments`), not in the backend: the backend
-// has no such endpoints, and uploading a receipt there as an invoice would put
-// it in the bills list, where it could be posted a second time.
+// files in GridFS bucket `bank_attachments`): the backend has no such
+// endpoints. Since 19 Dec (Saurabh) the screen also sends the same file to
+// Invoices, as the drop box does (PaperworkTab), so it is scanned and posted
+// like any bill; the bank line is then matched to that bill, not posted as an
+// expense, so the cost is booked once.
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 
@@ -59,6 +62,25 @@ const bucket = (db: Db) => new GridFSBucket(db.database, { bucketName: "bank_att
 
 /** A line counts as having paperwork when a file is attached to it, or it is matched to a bill (scanned bills always carry their file). */
 export const hasPaperwork = (t: Pick<TxnDoc, "attachments" | "matchedInvoiceId">) => Boolean(t.attachments?.length || t.matchedInvoiceId);
+
+/**
+ * The line has left "To review" on Transactions: posted (or being sent),
+ * matched, a transfer or excluded. The same rule as the list's tabs
+ * (components/v2/bankTransactions/listView.ts tabOf); a line saved with Post
+ * that failed to send, or isn't sent yet, is still to review.
+ */
+export const leftReview = (t: Pick<TxnDoc, "status" | "postingStatus">) =>
+  t.status === "matched" || t.status === "transfer" || t.status === "excluded" || (t.status === "ready" && (t.postingStatus === "posted" || t.postingStatus === "processing"));
+
+/**
+ * A requested line needs nothing more (Saurabh, 19 Dec): a file or bill is
+ * behind it, it was handled on Transactions (no longer to review), or the bank
+ * removed it. A request is done when all its lines are.
+ */
+export const lineDone = (t: Pick<TxnDoc, "attachments" | "matchedInvoiceId" | "status" | "postingStatus" | "removedAt">) => Boolean(t.removedAt) || hasPaperwork(t) || leftReview(t);
+
+/** What a line needs for lineDone; use it as the projection when reading lines for a request. */
+export const LINE_DONE_FIELDS = { attachments: 1, matchedInvoiceId: 1, status: 1, postingStatus: 1, removedAt: 1 } as const;
 
 /**
  * Everyone on the company's team, from the backend's members list (Saurabh,
@@ -118,6 +140,9 @@ export async function createRequest(
   if (lines.length !== ids.length) return { ok: false, error: "Some of those lines aren't here any more. Reload and try again." };
   const covered = lines.filter(hasPaperwork);
   if (covered.length > 0) return { ok: false, error: `${covered.length === 1 ? "One line already has" : `${covered.length} lines already have`} a receipt or bill. Leave ${covered.length === 1 ? "it" : "them"} out.` };
+  // A line already handled would make the request done the moment it is sent.
+  const handled = lines.filter(leftReview);
+  if (handled.length > 0) return { ok: false, error: `${handled.length === 1 ? "One line isn't" : `${handled.length} lines aren't`} in To review any more. Leave ${handled.length === 1 ? "it" : "them"} out.` };
   const request: PaperworkRequestDoc = {
     _id: randomUUID(),
     qbConnectionId: args.qbConnectionId,
@@ -135,6 +160,33 @@ export async function createRequest(
   return { ok: true, request };
 }
 
+/**
+ * Marks done every open request whose lines are all done (lineDone), so a
+ * request closes when its lines are handled on Transactions as well as when a
+ * file is uploaded. Run when requests are read; returns them as they now stand.
+ */
+export async function settleRequests(db: Db, qbConnectionId: string, requests: PaperworkRequestDoc[]): Promise<PaperworkRequestDoc[]> {
+  const open = requests.filter((r) => r.status === "open");
+  if (open.length === 0) return requests;
+  const ids = [...new Set(open.flatMap((r) => r.lineIds))];
+  const lines = await db.txns.find({ qbConnectionId, _id: { $in: ids } }, { projection: LINE_DONE_FIELDS }).toArray();
+  const byId = new Map(lines.map((l) => [l._id, l]));
+  const now = new Date();
+  const finished = new Set(
+    open
+      .filter((r) =>
+        r.lineIds.every((id) => {
+          const l = byId.get(id);
+          return !l || lineDone(l); // a line gone from the database needs nothing more
+        }),
+      )
+      .map((r) => r._id),
+  );
+  if (finished.size === 0) return requests;
+  await db.paperwork.updateMany({ qbConnectionId, _id: { $in: [...finished] }, status: "open" }, { $set: { status: "done", doneAt: now } });
+  return requests.map((r) => (finished.has(r._id) ? { ...r, status: "done" as const, doneAt: now } : r));
+}
+
 export async function listRequests(db: Db, qbConnectionId: string, only?: { assigneeId: string }): Promise<PaperworkRequestDoc[]> {
   return db.paperwork
     .find({ qbConnectionId, ...(only ? { "assignee.userId": only.assigneeId } : {}) })
@@ -146,7 +198,7 @@ export async function listRequests(db: Db, qbConnectionId: string, only?: { assi
 /**
  * Saves a receipt against one line of a request and attaches it to the line.
  * Only the person asked (or someone who may code the company's lines) uploads.
- * The request is done once every line has a receipt or bill.
+ * The request is done once every line is done (lineDone).
  */
 export async function attachToLine(
   db: Db,
@@ -172,8 +224,8 @@ export async function attachToLine(
   await db.txns.updateOne({ _id: args.lineId, qbConnectionId: args.qbConnectionId }, { $push: { attachments: attachment }, $set: { updatedAt: new Date() } });
   await logEvent(db, { qbConnectionId: args.qbConnectionId, transactionId: args.lineId, actor: args.uploader.userId, action: "bank.attachment_added", detail: { requestId: request._id, fileId, name } });
 
-  const lines = await db.txns.find({ qbConnectionId: args.qbConnectionId, _id: { $in: request.lineIds } }, { projection: { attachments: 1, matchedInvoiceId: 1, removedAt: 1 } }).toArray();
-  const done = lines.every((l) => l.removedAt || hasPaperwork(l));
+  const lines = await db.txns.find({ qbConnectionId: args.qbConnectionId, _id: { $in: request.lineIds } }, { projection: LINE_DONE_FIELDS }).toArray();
+  const done = lines.every(lineDone);
   const updated = done && request.status === "open" ? await db.paperwork.findOneAndUpdate({ _id: request._id }, { $set: { status: "done", doneAt: new Date() } }, { returnDocument: "after" }) : request;
   return { ok: true, request: updated ?? request, attachment };
 }

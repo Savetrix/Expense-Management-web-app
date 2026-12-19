@@ -9,7 +9,8 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Spinner } from "@/components/ui/Spinner";
 import { showToast } from "@/lib/dialogManager";
 import { formatPlainDate } from "@/lib/plainDate";
-import { useAppSelector } from "@/store/hooks";
+import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { getInvoices, scanInvoice } from "@/store/invoice/invoiceApi";
 
 import { formatAmount } from "./format";
 import { fetchPaperwork, openAttachment, uploadReceipt, type PaperworkRequestDto } from "./paperworkClient";
@@ -22,11 +23,20 @@ const day = (iso: string) => formatPlainDate(iso.slice(0, 10), { day: "numeric",
  * for, which lines, open or done, when it was sent). The invoice or receipt is
  * uploaded against each line here, by the person asked or by anyone who may
  * code the company's lines (the same rule the upload route applies); the file
- * attaches to the bank line, and a request is done (and leaves the open list)
- * once every line has one. `onUploaded` lets the page refresh its bank lines,
- * so Transactions shows the new attachment without a reload.
+ * attaches to the bank line. A line also counts as done once it is handled on
+ * Transactions (no longer in To review), and a request is done (and leaves the
+ * open list, until "Show done" is ticked) once every line is. `onUploaded`
+ * lets the page refresh its bank lines, so Transactions shows the new
+ * attachment without a reload.
+ *
+ * The same file then goes to the Invoices list (Saurabh, 19 Dec) exactly as if
+ * it was dropped on "Drag & drop your invoices": the same scanInvoice upload,
+ * so it is scanned and, where Autopilot posts, posted. The bank line stays in
+ * To review, where the new bill is suggested as its match; matching it (not
+ * posting the line as an expense) keeps the cost from being booked twice.
  */
 export function PaperworkTab({ onChanged, onUploaded }: { onChanged?: (openCount: number) => void; onUploaded?: () => void }) {
+  const dispatch = useAppDispatch();
   const qbConnectionId = useAppSelector((s) => s.quickBooks.qbConnectionId);
   const [data, setData] = useState<{ me: string; canRequest: boolean; requests: PaperworkRequestDto[] } | null>(null);
   const [error, setError] = useState("");
@@ -75,9 +85,19 @@ export function PaperworkTab({ onChanged, onUploaded }: { onChanged?: (openCount
     setBusyLine(t.lineId);
     try {
       const out = await uploadReceipt(qbConnectionId, t.requestId, t.lineId, file);
-      showToast(out.status === "done" ? "Attached to the bank line. That was the last one: the request is done." : "Attached to the bank line.", "success");
       onUploaded?.();
       await load();
+      // Then into Invoices, the drop box's way. The line keeps the file even if this fails.
+      const scanned = await dispatch(scanInvoice({ files: [file], qbId: qbConnectionId }));
+      const failed = scanInvoice.fulfilled.match(scanned) ? (scanned.payload as { data?: { failed?: unknown[] } })?.data?.failed?.length : 1;
+      const last = out.status === "done" ? " That was the last one: the request is done." : "";
+      if (failed) {
+        const why = scanInvoice.rejected.match(scanned) && typeof scanned.payload === "string" ? ` (${scanned.payload})` : "";
+        showToast(`Attached to the bank line, but it couldn't be added to Invoices${why}. Upload it there to scan it.${last}`, "error");
+      } else {
+        showToast(`Attached to the bank line and added to Invoices for scanning.${last}`, "success");
+        setTimeout(() => void dispatch(getInvoices({ background: true })), 1500);
+      }
     } catch (e) {
       showToast((e as Error).message, "error");
     } finally {
@@ -141,6 +161,7 @@ export function PaperworkTab({ onChanged, onUploaded }: { onChanged?: (openCount
                           <span className="max-w-[10rem] truncate">{a.name}</span>
                         </button>
                       ))}
+                      {l.handled && <span className="text-content-muted" title="Handled on Transactions, so no receipt is needed">Handled</span>}
                       {!l.done && canUpload && (
                         <Button size="sm" loading={busyLine === l.id} disabled={busyLine !== null} onClick={() => pick(r.id, l.id)} title="Upload the invoice or receipt for this line. It attaches to the bank transaction.">
                           {busyLine !== l.id && <Upload size={14} strokeWidth={2.25} />}

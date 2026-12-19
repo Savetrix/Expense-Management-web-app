@@ -5,7 +5,7 @@
 //         for the receipts, and emails them a link when this server can send email.
 import { can } from "@/lib/bankFeeds/door";
 import { bankContext, errorResponse, fail, json, readJson } from "@/lib/bankFeeds/http";
-import { createRequest, hasPaperwork, listRequests, paperworkEmail, paperworkEmailConfig, teamMembers, type PaperworkRequestDoc } from "@/lib/bankFeeds/paperwork";
+import { createRequest, hasPaperwork, LINE_DONE_FIELDS, lineDone, listRequests, paperworkEmail, paperworkEmailConfig, settleRequests, teamMembers, type PaperworkRequestDoc } from "@/lib/bankFeeds/paperwork";
 import type { Db } from "@/lib/bankFeeds/db";
 import { sendEmail } from "@/lib/email/send";
 
@@ -14,7 +14,7 @@ export const maxDuration = 30;
 
 async function withLines(db: Db, qbConnectionId: string, requests: PaperworkRequestDoc[]) {
   const ids = [...new Set(requests.flatMap((r) => r.lineIds))];
-  const lines = await db.txns.find({ qbConnectionId, _id: { $in: ids } }, { projection: { date: 1, description: 1, amountCents: 1, currency: 1, attachments: 1, matchedInvoiceId: 1, removedAt: 1 } }).toArray();
+  const lines = await db.txns.find({ qbConnectionId, _id: { $in: ids } }, { projection: { date: 1, description: 1, amountCents: 1, currency: 1, ...LINE_DONE_FIELDS } }).toArray();
   const byId = new Map(lines.map((l) => [l._id, l]));
   return requests.map((r) => ({
     id: r._id,
@@ -28,8 +28,8 @@ async function withLines(db: Db, qbConnectionId: string, requests: PaperworkRequ
     lines: r.lineIds.map((id) => {
       const l = byId.get(id);
       return l
-        ? { id, date: l.date, description: l.description, amount: l.amountCents / 100, currency: l.currency ?? null, done: hasPaperwork(l), attachments: (l.attachments ?? []).map((a) => ({ id: a.id, name: a.name })) }
-        : { id, date: "", description: "This line was removed", amount: 0, currency: null, done: true, attachments: [] };
+        ? { id, date: l.date, description: l.description, amount: l.amountCents / 100, currency: l.currency ?? null, done: lineDone(l), handled: lineDone(l) && !hasPaperwork(l), attachments: (l.attachments ?? []).map((a) => ({ id: a.id, name: a.name })) }
+        : { id, date: "", description: "This line was removed", amount: 0, currency: null, done: true, handled: true, attachments: [] };
     }),
   }));
 }
@@ -39,7 +39,8 @@ export async function GET(request: Request) {
   if (ctx instanceof Response) return ctx;
   try {
     const all = can(ctx.connection.role, "view");
-    const requests = await listRequests(ctx.db, ctx.connection.id, all ? undefined : { assigneeId: ctx.caller.userId });
+    // Requests whose lines were all handled on Transactions close here (settleRequests).
+    const requests = await settleRequests(ctx.db, ctx.connection.id, await listRequests(ctx.db, ctx.connection.id, all ? undefined : { assigneeId: ctx.caller.userId }));
     return json({ me: ctx.caller.userId, canRequest: can(ctx.connection.role, "code"), requests: await withLines(ctx.db, ctx.connection.id, requests) });
   } catch (error) {
     return errorResponse("paperwork", error);

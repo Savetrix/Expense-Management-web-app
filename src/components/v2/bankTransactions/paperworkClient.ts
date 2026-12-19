@@ -20,6 +20,8 @@ export interface PaperworkLineDto {
   amount: number;
   currency: string | null;
   done: boolean;
+  /** Done without a file: the line was handled on Transactions (posted, matched, a transfer or excluded) or removed. */
+  handled: boolean;
   attachments: { id: string; name: string }[];
 }
 export interface PaperworkRequestDto {
