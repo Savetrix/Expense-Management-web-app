@@ -138,6 +138,22 @@ export interface PrepaymentDto {
   candidates?: AccrualCandidateDto[];
   /** Drafts: the vendor's bills already in this month up to the accrual date. */
   alreadyInvoiced?: (AccrualInvoiceRef & { postedStatus: string })[];
+  /** Open/reversed: the vendor's scanned invoices from the accrual's month still waiting to be posted (post one to match it). */
+  awaitingPost?: AccrualInvoiceRef[];
+}
+
+/** A scanned invoice flagged as a prepayment / fixed asset that isn't posted yet (no schedule until it is). */
+export interface AwaitingInvoiceDto {
+  invoiceId: string;
+  vendorName: string | null;
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
+  total: number | null;
+  currency: string | null;
+  servicePeriodStart: string | null;
+  servicePeriodEnd: string | null;
+  /** Fixed assets: the scan reads it as equipment, not coded to a fixed-asset account yet. */
+  suggested: boolean;
 }
 
 export type AccrualStatus = "draft" | "open" | "reversed" | "matched" | "written_off" | "archiving" | "archived";
@@ -165,6 +181,8 @@ export interface MonthEndSettingsDto {
   prepaidAccountId: string | null;
   /** Off = an invoice coded to a fixed-asset account is a plain bill unless marked by hand. */
   fixedAssetDetection: boolean;
+  /** Scanned equipment not coded to a fixed-asset account is suggested as one only at or above this total. 0 = any. */
+  fixedAssetMinAmount?: number;
   accumulatedDepreciationAccountId: string | null;
   depreciationExpenseAccountId: string | null;
   /** The accrued liabilities account; null = picked automatically on first use. */
@@ -226,6 +244,19 @@ export const fetchPrepayments = createAsyncThunk<PrepaymentDto[], { invoiceId?: 
       return rejectWithValue(
         toError(error, args?.kind === "fixed_asset" ? "Couldn't load fixed assets." : args?.kind === "accrual" ? "Couldn't load accruals." : "Couldn't load prepayments."),
       );
+    }
+  },
+);
+
+/** The Month-End page's list of one kind: its schedules and the scanned invoices waiting to be posted. */
+export const fetchMonthEndList = createAsyncThunk<{ prepayments: PrepaymentDto[]; awaiting: AwaitingInvoiceDto[] }, { kind: ScheduleKind }, Config>(
+  "monthEnd/fetchMonthEndList",
+  async ({ kind }, { rejectWithValue }) => {
+    try {
+      const { data } = await api.get(pathOf(kind));
+      return { prepayments: data?.data?.prepayments ?? [], awaiting: data?.data?.awaiting ?? [] };
+    } catch (error) {
+      return rejectWithValue(toError(error, kind === "fixed_asset" ? "Couldn't load fixed assets." : kind === "accrual" ? "Couldn't load accruals." : "Couldn't load prepayments."));
     }
   },
 );

@@ -6,10 +6,10 @@ import { ReactNode, useState } from "react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { DataTable, Tabs } from "@/components/v2/ui";
 import type { DataTableColumn } from "@/components/v2/ui";
-import type { PrepaymentDisplayStatus, PrepaymentDto } from "@/store/monthEnd/monthEndApi";
+import type { AwaitingInvoiceDto, PrepaymentDisplayStatus, PrepaymentDto } from "@/store/monthEnd/monthEndApi";
 
 import { dateLabel, formatMoney, STATUS_LABELS } from "./format";
-import { StatusBadge } from "./shared";
+import { AwaitingPostList, StatusBadge } from "./shared";
 
 // The fixed asset register (layout from the ScanTrix-X-Breifcase mock, without
 // its Add asset / Dispose / reconciliation / export / filters — not built).
@@ -42,13 +42,16 @@ interface Props {
   loading: boolean;
   /** The list couldn't be loaded — never shown as "nothing here". */
   failed?: boolean;
+  /** Scanned invoices of this kind not posted yet (shown under To review). */
+  awaiting?: AwaitingInvoiceDto[];
   onOpen: (asset: PrepaymentDto) => void;
 }
 
-export function FixedAssetsTab({ assets, loading, failed = false, onOpen }: Props) {
+export function FixedAssetsTab({ assets, loading, failed = false, awaiting = [], onOpen }: Props) {
   const [status, setStatus] = useState<PrepaymentDisplayStatus>("review");
   const counts: Record<PrepaymentDisplayStatus, number> = { review: 0, active: 0, completed: 0, archived: 0 };
   assets.forEach((a) => (counts[a.displayStatus] += 1));
+  counts.review += awaiting.length;
   const rows = assets.filter((a) => a.displayStatus === status);
 
   const columns: DataTableColumn<PrepaymentDto>[] = [
@@ -83,6 +86,7 @@ export function FixedAssetsTab({ assets, loading, failed = false, onOpen }: Prop
           onChange={(v) => setStatus(v as PrepaymentDisplayStatus)}
         />
       </div>
+      {status === "review" && <AwaitingPostList rows={awaiting} noun="a fixed asset" />}
       <DataTable
         columns={columns}
         rows={rows}
