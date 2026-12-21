@@ -234,7 +234,7 @@ test("listConnections strips token/expiry fields from each connection", async ()
   });
   const connections = (await listConnections(client)) as unknown[];
   assert.deepEqual(connections, [
-    { id: "conn-1", name: "Ontario Inc.", realmId: "9341457544400313", role: "admin", status: "active" },
+    { id: "conn-1", name: "Ontario Inc.", software: "QuickBooks", realmId: "9341457544400313", role: "admin", status: "active" },
   ]);
   mock.restore();
 });

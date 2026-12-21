@@ -230,3 +230,21 @@ test("id schemas still accept the id shapes the backend really returns", () => {
         assert.equal(S.qbScopedSchema.safeParse({ qbConnectionId: good }).success, true, good);
     }
 });
+// 21 Dec test in Claude: get_started said "connected" for a company that needs
+// reconnecting, and a Xero company was listed as QuickBooks.
+test("get_started names the company and says when it needs reconnecting; connections show their software", async () => {
+    const { mock, mcpClient } = await connectWith(() => { });
+    mock.onGet("/qb-connections").reply(200, {
+        data: { connections: [
+                { _id: "qb-1", name: "Sandbox Co", status: "reconnect_required" },
+                { _id: "xe-1", name: "Demo Co", status: "active", provider: { id: "xero", name: "Xero" } },
+            ] },
+    });
+    const started = await mcpClient.callTool({ name: "savetrix_get_started", arguments: { qbConnectionId: "qb-1" } });
+    assert.match(started.content[0].text, /Sandbox Co\*\* \(QuickBooks\) needs reconnecting/);
+    const ok = await mcpClient.callTool({ name: "savetrix_get_started", arguments: { qbConnectionId: "xe-1" } });
+    assert.match(ok.content[0].text, /Demo Co\*\* \(Xero\) is connected/);
+    const list = await mcpClient.callTool({ name: "savetrix_qb_connections", arguments: {} });
+    assert.deepEqual(JSON.parse(list.content[0].text).map((c) => c.software), ["QuickBooks", "Xero"]);
+    mock.restore();
+});

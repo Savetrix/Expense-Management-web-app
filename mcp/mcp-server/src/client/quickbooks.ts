@@ -27,10 +27,14 @@ interface RawQbData {
 const toConnectionSummary = (raw: RawQbData) => ({
   id: raw._id,
   name: raw.name,
+  // Older connections carry no provider: those are QuickBooks (web: lib/accountingProvider.ts).
+  software: (raw.provider as { name?: string } | undefined)?.name ?? "QuickBooks",
   realmId: raw.realmId,
   role: raw.role,
   status: raw.status,
 });
+
+export type ConnectionSummary = ReturnType<typeof toConnectionSummary>;
 
 export const listConnections = async (client: SavetrixClient): Promise<unknown> => {
   const res = await client.api.get("/qb-connections");

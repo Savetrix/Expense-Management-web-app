@@ -15,6 +15,8 @@ import { unwrapList } from "./unwrap.js";
 const toConnectionSummary = (raw) => ({
     id: raw._id,
     name: raw.name,
+    // Older connections carry no provider: those are QuickBooks (web: lib/accountingProvider.ts).
+    software: raw.provider?.name ?? "QuickBooks",
     realmId: raw.realmId,
     role: raw.role,
     status: raw.status,

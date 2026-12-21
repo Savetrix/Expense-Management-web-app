@@ -8,6 +8,7 @@ import * as S from "./schemas.js";
 
 import * as invoicesClient from "../client/invoices.js";
 import * as quickbooksClient from "../client/quickbooks.js";
+import type { ConnectionSummary } from "../client/quickbooks.js";
 import * as subscriptionClient from "../client/subscription.js";
 import { callSharedTool } from "../client/agentTools.js";
 import { mcpName, SHARED_TOOLS, toShape, withMcpToolNames } from "./sharedTools.js";
@@ -248,20 +249,24 @@ export const registerSavetrixTools = (
   server.registerTool("savetrix_get_started", {
     ...meta("Get started", READ_QB),
     description:
-      "Show what ScanTrix can do here and whether a company (QuickBooks or Xero) is connected. Call it first if you are not sure what to do.",
-    inputSchema: S.confirmSchema.omit({ confirm: true }),
-  }, async () => {
+      "Show what ScanTrix can do here and whether the company (QuickBooks or Xero) is connected and up to date. Call it first if you are not sure what to do.",
+    inputSchema: S.qbScopedSchema,
+  }, async (a) => {
+    applyQbOverride(client, a);
     const web = client.webUrl;
-    let qbConnected = false;
-    let qbUrl: string | undefined;
+    let picked: ConnectionSummary | undefined;
     try {
-      qbConnected = Boolean(await client.resolveQbId());
+      const id = await client.resolveQbId();
+      if (id) picked = ((await quickbooksClient.listConnections(client)) as ConnectionSummary[]).find((c) => c.id === id);
     } catch { /* treated as not connected */ }
-    if (!qbConnected) {
+    let qbUrl: string | undefined;
+    if (!picked) {
       try { qbUrl = await quickbooksClient.getConnectUrl(client); } catch { /* generic step below */ }
     }
-    const company = qbConnected
-      ? "A company is connected."
+    const company = picked
+      ? picked.status === "active"
+        ? `**${picked.name}** (${picked.software}) is connected.`
+        : `**${picked.name}** (${picked.software}) needs reconnecting: open [ScanTrix](${web}/) and reconnect it. Until then, what ScanTrix shows may be out of date and nothing can be sent to ${picked.software}.`
       : qbUrl
         ? `No company is connected yet. Open **[Authorize QuickBooks](${qbUrl})**, or connect Xero in [ScanTrix](${web}/), then run **savetrix_qb_connections**.`
         : `No company is connected yet. Connect QuickBooks or Xero in [ScanTrix](${web}/), then run **savetrix_qb_connections**.`;
