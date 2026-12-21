@@ -192,7 +192,7 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
     description: lineName(line),
     bankText: line.description,
     amount: line.amountCents / 100,
-    currency: line.currency,
+    currency: line.currency ?? undefined,
     moneyIn: line.amountCents > 0,
     account: line.accountLabel,
     status: line.postingStatus === "posted" ? "posted" : line.status === "review" ? "to_review" : line.status,
@@ -355,8 +355,10 @@ async function findAssignee(ctx: Ctx, email: string) {
   if (!team) return { error: "ScanTrix couldn't load the team just now. Try again." };
   const wanted = email.trim().toLowerCase();
   const me = team.find((m) => m.userId === ctx.caller.userId);
-  const assignee = team.find((m) => (m.email ?? "").toLowerCase() === wanted);
-  if (!assignee) return { error: "Nobody with that email is on this team." };
+  // An email, or a name as people say it ("Ritika"): a name must match exactly one teammate.
+  const byName = wanted.includes("@") ? [] : team.filter((m) => (m.name ?? "").toLowerCase().split(/\s+/).includes(wanted) || (m.name ?? "").toLowerCase() === wanted);
+  const assignee = team.find((m) => (m.email ?? "").toLowerCase() === wanted) ?? (byName.length === 1 ? byName[0] : undefined);
+  if (!assignee) return { error: byName.length > 1 ? "More than one teammate has that name. Which one? Give their email." : "Nobody with that name or email is on this team." };
   if (assignee.userId === ctx.caller.userId) return { error: "That's you. Ask a teammate for the receipt." };
   if (!assignee.askable) return { error: "That person hasn't joined ScanTrix yet, so they can't be asked." };
   return { assignee, me };
@@ -427,6 +429,7 @@ export async function syncBankAccount(accessToken: string, qbConnectionId: strin
   const wanted = (args.accountName ?? "").trim().toLowerCase();
   const account = accounts.find((a) => a.id === args.accountId) ?? (wanted ? accounts.find((a) => a.name.toLowerCase().includes(wanted) || a.institutionName.toLowerCase().includes(wanted)) : accounts.length === 1 ? accounts[0] : undefined);
   if (!account) return no(accounts.length === 0 ? "No bank is connected on this company." : "Which bank account? Call list_bank_accounts.");
+  if (account.status === "needs_relogin") return no("The bank needs its sign-in again. Open the Bank screen's Connected accounts and choose Reconnect.");
   const found = await getItemForAccount(ctx.db, qbConnectionId, account.id);
   if (!found) return no("That bank account isn't connected.");
   const outcome = await syncItem(ctx.db, plaidGateway(ctx.config), ctx.config, found.item._id, ctx.caller.userId);

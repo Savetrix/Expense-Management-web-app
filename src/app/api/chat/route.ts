@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto";
 
 import { resolveChatUser } from "@/lib/chatHistory/identity";
 import { ConsumedOperations } from "@/lib/chatbot/consent";
-import { CONFIRM_MARKER, consentFrame, STEP_FRAME_PREFIX, STEP_FRAME_SUFFIX } from "@/lib/chatbot/confirmMarker";
+import { CONFIRM_MARKER, consentFrame, parsePendingCall, STEP_FRAME_PREFIX, STEP_FRAME_SUFFIX } from "@/lib/chatbot/confirmMarker";
 import { chatToolSchemas } from "@/lib/chatbot/toolSchemas";
 import { buildSystemPrompt, CHAT_MODEL } from "@/lib/chatbot/systemPrompt";
 import { callTool, TOOL_NAMES } from "@/lib/chatbot/tools";
@@ -69,6 +69,8 @@ interface ChatRequestBody {
    * requested, echoed back on the turn where the user accepted the dialog.
    */
   confirmationToken?: string;
+  /** The exact call the person said yes to (sent back from the consent frame). Untrusted: the ticket must still match. */
+  confirmedCall?: unknown;
 }
 
 // Best-effort, single-instance-only rate limit — see architecture doc §7.11.
@@ -91,6 +93,15 @@ function isRateLimited(key: string): boolean {
   timestamps.push(now);
   requestTimestamps.set(key, timestamps);
   return timestamps.length > RATE_LIMIT_MAX_REQUESTS;
+}
+
+function confirmedCallMessage(body: ChatRequestBody): ChatCompletionMessageParam[] {
+  const call = body.userConfirmed === true ? parsePendingCall(body.confirmedCall) : undefined;
+  if (!call || !TOOL_NAMES.includes(call.name as (typeof TOOL_NAMES)[number])) return [];
+  return [{
+    role: "system",
+    content: `The person clicked Yes for this change. Call ${call.name} now with exactly these arguments, unchanged, then say in one line what was done: ${JSON.stringify(call.args)}`,
+  }];
 }
 
 export async function POST(request: Request) {
@@ -158,6 +169,10 @@ export async function POST(request: Request) {
     },
     ...history.map((m): ChatCompletionMessageParam => ({ role: m.role, content: m.content })),
     { role: "user", content: body.message },
+    // History is text only, so after "Yes" the model no longer has the ids it
+    // used. Hand it the call the person confirmed; the ticket still has to
+    // match these exact arguments, so a forged call is refused, never run.
+    ...confirmedCallMessage(body),
   ];
 
   // Identifies this HTTP request for consent-ticket binding: a ticket minted
@@ -167,6 +182,7 @@ export async function POST(request: Request) {
   const consumed = new ConsumedOperations();
   const pendingTickets: string[] = [];
   const pendingPreviews: string[] = [];
+  const pendingCalls: { name: string; args: Record<string, unknown> }[] = [];
 
   // Every tool call closes over THIS request's accessToken/qbConnectionId —
   // never a shared/service credential (architecture doc §5, §7.3).
@@ -194,6 +210,7 @@ export async function POST(request: Request) {
           confirmedTicket: typeof body.confirmationToken === "string" ? body.confirmationToken : undefined,
           pendingTickets,
           pendingPreviews,
+          pendingCalls,
           channel: "chat",
           appUrl: new URL(request.url).origin,
           audit: makeChatAuditor(qbConnectionId, identity.userId, "chat"),
@@ -287,7 +304,7 @@ export async function POST(request: Request) {
           // the write that runs is provably the one the dialog described.
           if (pendingTickets.length > 0) {
             controller.enqueue(
-              encoder.encode(consentFrame(pendingTickets[0], pendingPreviews[0])),
+              encoder.encode(consentFrame(pendingTickets[0], pendingPreviews[0], pendingCalls[0])),
             );
           }
           controller.close();

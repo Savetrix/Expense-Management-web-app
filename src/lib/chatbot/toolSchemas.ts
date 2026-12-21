@@ -75,7 +75,7 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
     function: {
       name: "request_receipt",
       description: "Ask a teammate for the receipts of one or more bank lines, as the bank screen's Request paperwork does. They see the request in ScanTrix (and get an email when this server sends email) and upload the receipts there. Use list_team_members for the email. The person sees what will change and says yes first.",
-      parameters: {"type": "object", "properties": {"transactionIds": {"type": "array", "items": {"type": "string"}, "description": "Line ids from list_bank_lines."}, "email": {"type": "string", "description": "The teammate's email, from list_team_members."}, "note": {"type": "string", "description": "A short note for them (optional)."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionIds", "email", "confirm"]},
+      parameters: {"type": "object", "properties": {"transactionIds": {"type": "array", "items": {"type": "string"}, "description": "Line ids from list_bank_lines."}, "email": {"type": "string", "description": "The teammate's email or name, as in list_team_members."}, "note": {"type": "string", "description": "A short note for them (optional)."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionIds", "email", "confirm"]},
     },
   },
   {

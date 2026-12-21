@@ -3,7 +3,7 @@
 // conversation, save the conversation, and say whether the reply asks the
 // person to confirm an action. No React here, so a test can run a whole turn.
 // Moved from ChatPanel.sendText; the behaviour is unchanged.
-import { CONFIRM_MARKER, extractConsentPreview, extractConsentTicket, splitStepFrames, stripConsentFrame } from "@/lib/chatbot/confirmMarker";
+import { CONFIRM_MARKER, extractConsentCall, extractConsentPreview, extractConsentTicket, splitStepFrames, stripConsentFrame, type PendingCall } from "@/lib/chatbot/confirmMarker";
 import { saveCurrentConversation } from "@/store/chat/chatApi";
 import { appendAssistantChunk, sendMessage, startAssistantMessage, streamCompleted, streamFailed } from "@/store/chat/chatSlice";
 
@@ -32,7 +32,7 @@ export const CONFIRM_LOST_MESSAGE =
 
 export interface ChatTurnResult {
   /** Set when the reply asks the person to confirm an action. */
-  confirm: { description: string; ticket?: string; preview?: string } | null;
+  confirm: { description: string; ticket?: string; preview?: string; call?: PendingCall } | null;
   /** The turn ended in an error (not a Stop). */
   failed?: boolean;
 }
@@ -81,7 +81,7 @@ export async function runChatTurn(dispatch: Dispatch, input: ChatTurnInput): Pro
     }
     dispatch(streamCompleted());
     return assistantText.includes(CONFIRM_MARKER)
-      ? { confirm: { description: stripConsentFrame(splitStepFrames(assistantText).text), ticket: extractConsentTicket(assistantText), preview: extractConsentPreview(assistantText) } }
+      ? { confirm: { description: stripConsentFrame(splitStepFrames(assistantText).text), ticket: extractConsentTicket(assistantText), preview: extractConsentPreview(assistantText), call: extractConsentCall(assistantText) } }
       : { confirm: null };
   } catch (err) {
     if (input.signal?.aborted) {
