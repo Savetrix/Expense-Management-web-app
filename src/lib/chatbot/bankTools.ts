@@ -123,6 +123,8 @@ export function suggestionView(l: TxnDoc, gl: Map<string, string>, vendors: Map<
   if (!s || typeof s !== "object" || !("reason" in s)) return null;
   const kind = s.kind ?? (s.glAccountId ? "expense" : null);
   if (!kind) return null;
+  // An expense with no GL account, vendor or payee suggests nothing (item 4).
+  if (kind === "expense" && !s.glAccountId && !s.vendorId && !s.payee) return null;
   // The reason is written from the bank text; say so when the line shows another name.
   const about = lineName(l) !== l.description ? ` (about the bank text "${l.description}")` : "";
   return {

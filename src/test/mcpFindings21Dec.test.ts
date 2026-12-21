@@ -238,4 +238,11 @@ describe("21 Dec findings, on the database", { skip: DB_URL ? false : "BANK_TEST
     const plain = (await listBankLines(TOKEN, QB, {})) as { lines: ListLine[]; searched?: string };
     assert.equal(plain.lines.some((l) => l.id === ids.uber), false);
   });
+
+  it("item 4 (Phase 4): a stored expense suggestion with no GL account, vendor or payee is no suggestion", async () => {
+    const ids = await seed();
+    await db.txns.updateOne({ _id: ids.google }, { $set: { payee: "A. Person", suggestion: { kind: "expense", confidence: "low", reason: "Similar to GOOGLE *WORKSPACE GSUITE.", step: "similar" } } });
+    assert.equal((await list()).find((l) => l.id === ids.google)?.suggestion ?? null, null);
+    assert.equal((await detail(ids.google)).suggestion ?? null, null);
+  });
 });
