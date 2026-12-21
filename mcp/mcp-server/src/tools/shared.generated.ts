@@ -789,7 +789,7 @@ export const SHARED_TOOLS: SharedTool[] = [
   {
     "name": "update_invoice",
     "title": "Update invoice",
-    "description": "Patch extracted fields on a single invoice (vendor, amount, GL account, tax code, dates, description, line items). Does NOT post to the accounting software — use savetrix_post_invoice_to_qb for that. Pass only the fields you want to change. invoiceId comes from savetrix_list_invoices or savetrix_get_invoice_detail. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
+    "description": "Patch extracted fields on a single invoice (vendor, amount, GL account, tax code, dates, description, line items). Saves the changes on the invoice. If the invoice is already posted, its bill in the accounting software is changed too. Needs the user's confirmation in the app; to post a pending invoice use savetrix_post_invoice_to_qb. Pass only the fields you want to change. invoiceId comes from savetrix_list_invoices or savetrix_get_invoice_detail. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1032,7 +1032,7 @@ export const SHARED_TOOLS: SharedTool[] = [
   {
     "name": "create_vendor",
     "title": "Create vendor",
-    "description": "Create a new vendor in the connected accounting software. Requires display name, currency, AND a default GL account — the app's own 'add vendor' form enforces the same rule. Call savetrix_list_gl_accounts first and ask the user which account to use if they didn't already say. Tax code, email, phone, and address are optional. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
+    "description": "Create a new vendor in the connected accounting software. Requires display name, currency, AND a default GL account — the app's own 'add vendor' form enforces the same rule. Call savetrix_list_gl_accounts first and ask the user which account to use if they didn't already say. Tax code, email, phone, and address are optional. Writes to the accounting software and needs the user's confirmation in the app. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1077,7 +1077,7 @@ export const SHARED_TOOLS: SharedTool[] = [
   {
     "name": "update_vendor",
     "title": "Update vendor",
-    "description": "Update an existing vendor's email, phone, address, currency, default GL account, or default tax code. Pass only the fields you want to change. vendorId comes from savetrix_list_vendors. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
+    "description": "Update an existing vendor's email, phone, address, currency, default GL account, or default tax code. Pass only the fields you want to change. vendorId comes from savetrix_list_vendors. Writes to the accounting software and needs the user's confirmation in the app. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1166,7 +1166,7 @@ export const SHARED_TOOLS: SharedTool[] = [
   {
     "name": "create_gl_account",
     "title": "Create GL account",
-    "description": "Create a new GL (general ledger) account in the connected accounting software — e.g. a new expense category. Pass the account name and account type, and: for QuickBooks optionally an account sub-type; for Xero a unique account code (Xero requires one). First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
+    "description": "Create a new GL (general ledger) account in the connected accounting software — e.g. a new expense category. Pass the account name and account type, and: for QuickBooks optionally an account sub-type; for Xero a unique account code (Xero requires one). Writes to the accounting software and needs the user's confirmation in the app. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
     "parameters": {
       "type": "object",
       "properties": {

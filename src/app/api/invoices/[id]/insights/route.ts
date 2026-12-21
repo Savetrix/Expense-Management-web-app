@@ -1,7 +1,6 @@
-// GET /api/invoices/:id/insights — the period the invoice covers (and whether
-// it looks like a prepayment) and the bank line that paid it.
+// GET /api/invoices/:id/insights — the bank line that paid the invoice.
 import { errorResponse, fail, json, storeContext } from "@/lib/bankFeeds/http";
-import { bankInsight, fetchInvoice, periodInsight } from "@/lib/bankFeeds/invoiceInsights";
+import { bankInsight, fetchInvoice } from "@/lib/bankFeeds/invoiceInsights";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -19,11 +18,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         : fail(503, "ScanTrix couldn't read this invoice just now.");
   }
   try {
-    const [period, bank] = await Promise.all([
-      periodInsight(ctx.db, ctx.connection.id, found.invoice),
-      ctx.bankFeedsOn ? bankInsight(ctx.db, ctx.connection.id, found.invoice) : Promise.resolve(null),
-    ]);
-    return json({ ...period, bank });
+    return json({ bank: ctx.bankFeedsOn ? await bankInsight(ctx.db, ctx.connection.id, found.invoice) : null });
   } catch (error) {
     return errorResponse("invoice-insights", error);
   }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowUpDown, ChevronRight, FileX2, Mail } from "lucide-react";
+import { ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, FileX2, Mail } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
@@ -30,6 +30,7 @@ import { OutcomeMixCardV2 } from "@/components/v2/invoices/OutcomeMixCardV2";
 import { TopVendorsCardV2 } from "@/components/v2/invoices/TopVendorsCardV2";
 import { InvoiceTopRow } from "@/components/v2/invoices/InvoiceTopRow";
 import { useNewDashboard } from "@/components/v2/dashboard/useNewDashboard";
+import { OLDER_AFTER_DAYS, splitOlder } from "@/components/v2/invoices/olderInvoices";
 
 type ListType = "auto" | "manual" | "failed";
 type StatusFilter = "all" | "pending" | ListType;
@@ -186,6 +187,17 @@ export function InvoiceListContentV2() {
       return sort.dir === "asc" ? aValue - bValue : bValue - aValue;
     });
   }, [statusFilteredInvoices, vendorFilter, currencyFilter, searchText, sort]);
+
+  // Settled invoices (posted, failed, rejected) last changed over 30 days ago
+  // fold under "View older invoices"; pending ones always show (olderInvoices.ts).
+  // A search looks through everything, so nothing it finds is hidden.
+  const [showOlder, setShowOlder] = useState(false);
+  const [now] = useState(() => Date.now());
+  const { recent: recentInvoices, older: olderInvoices } = useMemo(
+    () => (searchText.trim() ? { recent: filteredInvoices, older: [] as InvoiceRecord[] } : splitOlder(filteredInvoices, invoiceTimestamp, now)),
+    [filteredInvoices, searchText, now],
+  );
+  const shownInvoices = showOlder ? [...recentInvoices, ...olderInvoices] : recentInvoices;
 
   const handleOpenFullDetails = (invoice: InvoiceRecord) => {
     // The pipeline can finish and auto-post a "processing" invoice at any
@@ -467,14 +479,33 @@ export function InvoiceListContentV2() {
                 </button>
               </div>
             ) : (
-              <DataTable
-                columns={columns}
-                rows={filteredInvoices}
-                getRowKey={(invoice) => invoice._id}
-                onRowClick={(invoice) => handleOpenFullDetails(invoice)}
-                bordered={false}
-                maxHeightClassName="max-h-[560px]"
-              />
+              <>
+                {shownInvoices.length > 0 ? (
+                  <DataTable
+                    columns={columns}
+                    rows={shownInvoices}
+                    getRowKey={(invoice) => invoice._id}
+                    onRowClick={(invoice) => handleOpenFullDetails(invoice)}
+                    bordered={false}
+                    maxHeightClassName="max-h-[560px]"
+                  />
+                ) : (
+                  <p className="px-[var(--space-md)] py-[var(--space-lg)] text-center text-body-sm text-content-secondary">
+                    Nothing in the last {OLDER_AFTER_DAYS} days.
+                  </p>
+                )}
+                {olderInvoices.length > 0 && (
+                  <button
+                    type="button"
+                    aria-expanded={showOlder}
+                    onClick={() => setShowOlder((v) => !v)}
+                    className="flex min-h-11 w-full items-center justify-center gap-[var(--space-xs)] border-t border-border px-[var(--space-md)] text-body-sm font-semibold text-accent hover:bg-surface-alt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                  >
+                    {showOlder ? <ChevronUp size={16} strokeWidth={2.25} /> : <ChevronDown size={16} strokeWidth={2.25} />}
+                    {showOlder ? "Hide older invoices" : `View older invoices (${olderInvoices.length})`}
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

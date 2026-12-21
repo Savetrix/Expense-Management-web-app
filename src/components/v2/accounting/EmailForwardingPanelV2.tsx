@@ -73,9 +73,13 @@ const REJECTION_COPY: Record<string, string> = {
   forwarding_access_lost:
     "ScanTrix no longer has access to this company, so the invoice couldn't be filed. Press Reconnect, then forward the email again.",
   ingestion_failed: "The invoice couldn't be processed.",
+  upload_outcome_unknown:
+    "The upload took too long to confirm, so it wasn't retried (to avoid a duplicate). Check Invoices — if it isn't there, forward the email again.",
   attachment_download_failed: "We couldn't retrieve the attachment from the mail provider.",
   invalid_payload: "The email couldn't be read.",
   usage_limit_exceeded: "Your plan's invoice limit was reached.",
+  alias_creator_not_manager:
+    "The person who set up this address is no longer an owner or admin of this company, so it no longer accepts invoices. An owner or admin can set up a new address.",
 };
 
 const GHOST_BUTTON_CLASS =
@@ -162,20 +166,25 @@ function ActivityRow({ entry }: { entry: InboundActivityEntry }) {
           "Duplicate invoice — '012345' already exists". Without it this panel
           shows generic copy for a failure the invoice dashboard explains. */}
       {entry.upstreamMessage && <p className="text-tiny text-content-secondary">{entry.upstreamMessage}</p>}
-      {/* The auth-header evidence. This is what turns "authentication_failed"
-          from a mystery into a five-minute fix — see authResults.ts. */}
-      {entry.authDiagnostics && entry.authDiagnostics.trust !== "verified" && (
+      {/* The auth-header evidence, shown for unverified mail and for any
+          "authentication_failed" refusal (pinned header present, but it did not
+          authenticate an allowed sender). Turns that refusal from a mystery into
+          a five-minute fix — see authResults.ts. */}
+      {entry.authDiagnostics &&
+        (entry.authDiagnostics.trust !== "verified" || entry.rejectionCode === "authentication_failed") && (
         <details className="text-tiny text-content-secondary">
           <summary className="cursor-pointer">Sender authentication details</summary>
           <dl className="mt-[var(--space-xs)] flex flex-col gap-[var(--space-xs)]">
             <div>
               <dt className="inline font-semibold">Trust: </dt>
               <dd className="inline">
-                {entry.authDiagnostics.trust === "absent"
-                  ? "no authentication header arrived"
-                  : entry.authDiagnostics.trust === "rejected"
-                    ? "header did not match the pinned server id"
-                    : "header present but unverified (no INBOUND_EXPECTED_AUTHSERV_ID set)"}
+                {entry.authDiagnostics.trust === "verified"
+                  ? "verified (from the pinned server), but it did not authenticate an allowed sender"
+                  : entry.authDiagnostics.trust === "absent"
+                    ? "no authentication header arrived"
+                    : entry.authDiagnostics.trust === "rejected"
+                      ? "header did not match the pinned server id"
+                      : "header present but unverified (no INBOUND_EXPECTED_AUTHSERV_ID set)"}
               </dd>
             </div>
             {entry.authDiagnostics.authservId && (

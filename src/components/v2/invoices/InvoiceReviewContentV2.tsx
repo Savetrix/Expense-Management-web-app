@@ -11,12 +11,9 @@ import {
   Copy,
   Download,
   GripVertical,
-  Maximize2,
-  Minimize2,
   Plus,
   Printer,
   RefreshCw,
-  RotateCcw,
   Save,
   StickyNote,
   Trash2,
@@ -37,6 +34,7 @@ import type { InlineEditFieldHandle } from "@/components/v2/ui";
 import { AddGlAccountModalV2 } from "@/components/v2/glTaxCode/AddGlAccountModalV2";
 import { AddVendorModalV2 } from "@/components/v2/vendors/AddVendorModalV2";
 import { VendorResolutionDialogV2 } from "@/components/v2/invoices/VendorResolutionDialogV2";
+import { FixedAssetFields, fixedAssetSwitchOn, useFixedAssetTags } from "@/components/v2/invoices/FixedAssetFields";
 import { PrepaymentFields, prepaymentError } from "@/components/v2/invoices/PrepaymentFields";
 import { InvoiceHeroCard } from "@/components/v2/invoices/InvoiceHeroCard";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
@@ -69,17 +67,18 @@ const SCAN_MIN_ZOOM = 1;
 const SCAN_MAX_ZOOM = 3;
 const SCAN_ZOOM_STEP = 0.5;
 
-// Drag-to-resize range for the Scanned Copy panel — "minimize" down to a
-// compact strip, "maximize" up to a near-full-height reading view.
-const SCAN_PANEL_DEFAULT_HEIGHT = 600;
-const SCAN_PANEL_MIN_HEIGHT = 280;
-const SCAN_PANEL_MAX_HEIGHT = 1000;
+const SCAN_PANEL_HEIGHT = 600;
 
-// Drag-to-resize range for the right-hand panel's width (Scanned Copy,
-// Vendor Details, Item Description Notes, Status History).
+// Drag-to-resize range for the Scanned Copy column's width.
 const ASIDE_DEFAULT_WIDTH = 400;
 const ASIDE_MIN_WIDTH = 300;
 const ASIDE_MAX_WIDTH = 680;
+
+// Line 2 of every line item / extra charge / discount: its fields under the
+// description, in shared columns so amounts line up across all three lists.
+export const ROW_FIELDS_CLASS =
+  "mt-[var(--space-xs)] grid grid-cols-2 items-end gap-[var(--space-sm)] pl-[calc(24px+var(--space-sm))] md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]";
+export const FIELD_LABEL_CLASS = "flex min-w-0 flex-col gap-[2px]";
 
 interface NormalizedInvoiceData {
   vendor: string;
@@ -441,13 +440,6 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
 
   const [scanLoading, setScanLoading] = useState(true);
   const [scanZoom, setScanZoom] = useState(1);
-  const [scanPanelHeight, setScanPanelHeight] = useState(SCAN_PANEL_DEFAULT_HEIGHT);
-  const scanResizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
-  // Remembers the height to restore to when un-maximizing — whatever the
-  // panel was at (default, or a manual drag) right before the maximize
-  // button was clicked, not always SCAN_PANEL_DEFAULT_HEIGHT.
-  const preMaximizeHeightRef = useRef(SCAN_PANEL_DEFAULT_HEIGHT);
-  const isScanPanelMaximized = scanPanelHeight >= SCAN_PANEL_MAX_HEIGHT;
   const [quickActionsOpen, setQuickActionsOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [vendorDialogOpen, setVendorDialogOpen] = useState(false);
@@ -457,62 +449,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const [addGlName, setAddGlName] = useState("");
   const quickActionsRef = useRef<HTMLDivElement>(null);
 
-  // Pointer capture (not document-level listeners) so the drag keeps
-  // tracking the handle even when the cursor passes over the PDF <iframe>
-  // inside the panel — an iframe has its own document and would otherwise
-  // swallow mousemove/pointermove once the cursor crosses into it.
-  const handleScanResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    scanResizeRef.current = { startY: event.clientY, startHeight: scanPanelHeight };
-  };
-
-  const handleScanResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!scanResizeRef.current) return;
-    const delta = event.clientY - scanResizeRef.current.startY;
-    const next = Math.min(
-      SCAN_PANEL_MAX_HEIGHT,
-      Math.max(SCAN_PANEL_MIN_HEIGHT, scanResizeRef.current.startHeight + delta),
-    );
-    setScanPanelHeight(next);
-  };
-
-  const handleScanResizeEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
-    scanResizeRef.current = null;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-  };
-
-  const handleToggleScanPanelMaximize = () => {
-    if (isScanPanelMaximized) {
-      setScanPanelHeight(preMaximizeHeightRef.current);
-    } else {
-      preMaximizeHeightRef.current = scanPanelHeight;
-      setScanPanelHeight(SCAN_PANEL_MAX_HEIGHT);
-    }
-  };
-
-  // Sticky header's real rendered height (varies with wrapping at narrow
-  // widths) — the aside panel sticks right below it instead of at a fixed
-  // token offset, so the header can never cover the top of the panel as the
-  // page scrolls.
-  const headerRef = useRef<HTMLDivElement>(null);
-  const [headerHeight, setHeaderHeight] = useState(0);
-  useEffect(() => {
-    const node = headerRef.current;
-    if (!node || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (entry) setHeaderHeight(entry.contentRect.height);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-
-  // Drag-to-resize width for the right-hand panel (Scanned Copy, Vendor
-  // Details, Item Description Notes, Status History all live in this one
-  // column, so widening it widens/aligns all of them together).
+  // Drag-to-resize width for the Scanned Copy column.
   const [asideWidth, setAsideWidth] = useState(ASIDE_DEFAULT_WIDTH);
   const asideResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
@@ -661,6 +598,13 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const userEditedRef = useRef(false);
   // Service period + whether it posts as a prepayment (on: null = undecided).
   const [prepayment, setPrepayment] = useState<{ start: string; end: string; on: boolean | null }>({ start: "", end: "", on: null });
+  // "Treat as fixed asset" as the user set it on this visit; null = follow the GL (fixedAssetSwitchOn).
+  const [fixedAssetChoice, setFixedAssetChoice] = useState<boolean | null>(null);
+  // The prepayment / fixed-asset sections show only when one is detected, on or
+  // asked for (feedback 2026-12-19: "only when detected").
+  const [showTreatments, setShowTreatments] = useState(false);
+  // The GL before "Book as fixed asset" switched it to a fixed-asset account (put back on undo).
+  const glBeforeAssetRef = useRef<string | null>(null);
 
   // Full reset only when the underlying invoice itself changes — see
   // InvoiceReviewContent.tsx (v1) for why this deliberately does NOT re-run
@@ -695,6 +639,9 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
       end: toDateInputValue(invoiceObject?.extractedData?.servicePeriodEnd ?? ""),
       on: invoiceObject?.extractedData?.isPrepayment ?? null,
     });
+    setFixedAssetChoice(null);
+    setShowTreatments(false);
+    glBeforeAssetRef.current = null;
     hadLineItemsRef.current = (invoiceObject?.extractedData?.lineItems?.length ?? 0) > 0;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [invoiceObject]);
@@ -740,6 +687,8 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const editPrepayment = (patch: Partial<{ start: string; end: string; on: boolean }>) => {
     userEditedRef.current = true;
     setPrepayment((prev) => ({ ...prev, ...patch }));
+    // A prepayment and a fixed asset exclude each other.
+    if (patch.on === true) setFixedAssetChoice(false);
     setFieldErrors((prev) => {
       if (!prev.servicePeriod) return prev;
       const updated = { ...prev };
@@ -911,6 +860,51 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   // doesn't cut the claim by it. A line coded 0%/exempt is "taxed" there, so
   // it isn't here either.
   const isClaimReceipt = Boolean(invoiceObject?.expenseClaimId || invoiceObject?.claimReceipt);
+  // Fixed asset: driven by the GL account's month-end tags. Claim receipts are
+  // billed through their claim and never are one; without the tags (loading,
+  // or a contributor the month-end API refuses) there's no switch, and the
+  // API's own GL rule decides at post.
+  const faTags = useFixedAssetTags(!isClaimReceipt);
+  const glFaCost = faTags.faCostIds.has(cleanValue(invoice.glAccountId));
+  const fixedAssetOn =
+    faTags.ready &&
+    !isClaimReceipt &&
+    fixedAssetSwitchOn({
+      choice: fixedAssetChoice,
+      stored: invoiceObject?.extractedData?.isFixedAsset,
+      storedGlFaCost: faTags.faCostIds.has(cleanValue(invoiceObject?.extractedData?.glAccountId)),
+      glFaCost,
+      detection: faTags.detection,
+      posted: !isPendingReview,
+      mixed: [...lineItems, ...extraCharges, ...discounts].some(
+        (l) => cleanValue(l.glAccountId) && cleanValue(l.glAccountId) !== cleanValue(invoice.glAccountId)
+      ),
+    });
+  // A fixed asset is never also a prepayment.
+  const prepaymentOn = fixedAssetOn ? false : prepayment.on;
+  const prepaymentRelevant = showTreatments || prepaymentOn === true || !!invoiceObject?.prepaymentDetected;
+  const faRelevant = showTreatments || fixedAssetOn || glFaCost || !!invoiceObject?.fixedAssetDetected || !!invoiceObject?.fixedAssetSuggested;
+  const editFixedAsset = (on: boolean) => {
+    userEditedRef.current = true;
+    setFixedAssetChoice(on);
+    if (on) setPrepayment((prev) => ({ ...prev, on: false }));
+    // Auto-fill: an asset's bill goes to a fixed-asset account — pick one when
+    // the GL isn't (the user can change it above); undo puts the old GL back.
+    const firstFaCost = [...faTags.faCostIds][0];
+    if (on && !glFaCost && firstFaCost) {
+      glBeforeAssetRef.current = cleanValue(invoice.glAccountId) || null;
+      applyGlAccount({ qbAccountId: firstFaCost });
+    } else if (!on && glBeforeAssetRef.current) {
+      applyGlAccount({ qbAccountId: glBeforeAssetRef.current });
+      glBeforeAssetRef.current = null;
+    }
+    setFieldErrors((prev) => {
+      if (!prev.glAccountId) return prev;
+      const updated = { ...prev };
+      delete updated.glAccountId;
+      return updated;
+    });
+  };
   const scannedTax = Number(invoiceObject?.extractedData?.taxAmount) || 0;
   const anyTaxCode = !!cleanValue(invoice.taxCodeId) || lineItems.some((item) => !!item.taxCodeId);
   // Tax-inclusive line items (e.g. VAT receipts) already add up to the total —
@@ -1141,8 +1135,10 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     // the GL account (approving refuses until every receipt has one).
     if (!cleanValue(invoice.glAccountId) && !everyRowHasGl && !isClaimReceipt) errors.glAccountId = "GL account is required";
     // A prepayment's whole release schedule hangs on its service period.
-    const periodError = isClaimReceipt ? "" : prepaymentError(prepayment.on === true, prepayment.start, prepayment.end);
+    const periodError = isClaimReceipt ? "" : prepaymentError(prepaymentOn === true, prepayment.start, prepayment.end);
     if (periodError) errors.servicePeriod = periodError;
+    // The API refuses a fixed asset on any other GL (WRONG_ACCOUNT_TYPE).
+    if (fixedAssetOn && !glFaCost) errors.glAccountId = "A fixed asset must be coded to a fixed-asset account.";
     return errors;
   };
 
@@ -1178,7 +1174,10 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     servicePeriodStart: prepayment.start || null,
     servicePeriodEnd: prepayment.end || null,
     // Claim receipts are billed to the employee on the claim, never prepaid.
-    isPrepayment: isClaimReceipt ? null : prepayment.on,
+    isPrepayment: isClaimReceipt ? null : prepaymentOn,
+    // Always a real boolean when the switch is shown, so the API follows it
+    // rather than its GL rule; omitted (GL rule) when it isn't.
+    ...(isClaimReceipt ? { isFixedAsset: false } : faTags.ready ? { isFixedAsset: fixedAssetOn } : {}),
   });
 
   const handleReject = async () => {
@@ -1452,7 +1451,6 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
           of the screen uses) so it reads as a slim action bar rather than
           eating vertical space above the fold. */}
       <div
-        ref={headerRef}
         className="sticky top-0 z-40 flex flex-wrap items-center justify-between gap-[var(--space-sm)] border-b border-border bg-page px-[var(--space-md)] py-[var(--space-xs)] sm:px-[var(--space-lg)] sm:py-[var(--space-sm)]"
       >
         <div className="flex items-center gap-[var(--space-sm)]">
@@ -1590,8 +1588,15 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
         </div>
       </div>
 
-      <div className="flex flex-col gap-[var(--space-md)] p-[var(--space-md)] sm:gap-[var(--space-lg)] sm:p-[var(--space-lg)] lg:flex-row lg:items-start">
-        <div className="flex min-w-0 flex-1 flex-col gap-[var(--space-md)]">
+      {/* Three blocks: (1) fields up to Financial Summary beside the scanned
+          copy, (2) line items / extra charges / discounts at full width,
+          (3) vendor details, notes and history. The scan column fills row 1's
+          height but never sets it — the fields on the left do. */}
+      <div
+        style={{ "--v2-aside-w": `${asideWidth}px` } as CSSProperties}
+        className="flex flex-col gap-[var(--space-md)] p-[var(--space-md)] sm:gap-[var(--space-lg)] sm:p-[var(--space-lg)] lg:grid lg:grid-cols-[minmax(0,1fr)_auto_var(--v2-aside-w)]"
+      >
+        <div className="flex min-w-0 flex-col gap-[var(--space-md)]">
           {onExpenseClaim && (
             <div className="rounded-md border border-status-info-border bg-status-info-bg px-[var(--space-md)] py-[var(--space-sm)] text-body-sm text-status-info-text">
               <span className="font-semibold">Reimbursement receipt.</span> Fix anything the scan got wrong — vendor, date, amounts, GL account —
@@ -1657,6 +1662,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                     <>
                       <div className="flex justify-end">
                         <CreatableCombobox
+                          floating
                           options={vendors.map((v) => ({ id: v._id, label: v.displayName }))}
                           noun="vendor"
                           ariaLabel="Vendor Name"
@@ -1770,7 +1776,9 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
             <FieldRow id="field-glAccountId" label="GL Code / Category (vendor default)" required>
               <div className="flex justify-end">
                 <CreatableCombobox
-                  options={glAccounts.map((a) => ({ id: a.qbAccountId, label: a.name }))}
+                  floating
+                  // A fixed asset posts to a fixed-asset account only.
+                  options={glAccounts.filter((a) => !fixedAssetOn || faTags.faCostIds.has(a.qbAccountId)).map((a) => ({ id: a.qbAccountId, label: a.name }))}
                   noun="GL account"
                   ariaLabel="GL Code / Category"
                   // Mixed: no single account applies, so nothing is selected
@@ -1820,6 +1828,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
             <FieldRow label="Tax Code (vendor default)">
               <div className="flex justify-end">
                 <CreatableCombobox
+                  floating
                   options={taxCodes.map((code) => ({ id: getTaxCodeId(code), label: getTaxCodeLabel(code) }))}
                   noun="tax code"
                   ariaLabel="Tax Code"
@@ -1861,27 +1870,57 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
             </div>
           </SectionCard>
 
+          {/* Prepayment and fixed asset: shown only when detected, switched on or asked for. */}
+          {!isClaimReceipt && !prepaymentRelevant && !(faTags.ready && faRelevant) && (
+            <button
+              type="button"
+              onClick={() => setShowTreatments(true)}
+              className="self-start text-caption font-semibold text-accent hover:underline"
+            >
+              Prepayment or fixed asset? Set it up
+            </button>
+          )}
+
           {/* Prepayment — service period and the prepaid-account switch */}
-          {!isClaimReceipt && (
+          {!isClaimReceipt && prepaymentRelevant && (
             <div id="field-servicePeriod">
               <SectionCard
                 title="Service Period & Prepayment"
-                defaultOpen={prepayment.on === true || !!prepayment.start || !!invoiceObject?.prepaymentDetected}
-                // defaultOpen is read before the invoice has loaded — this opens
-                // it once it turns out to be (or is switched to) a prepayment.
-                forceOpen={!!fieldErrors.servicePeriod || prepayment.on === true}
-                badge={prepayment.on === true ? <Badge variant="warning">Prepayment</Badge> : undefined}
+                defaultOpen
+                forceOpen={!!fieldErrors.servicePeriod || prepaymentOn === true}
+                badge={prepaymentOn === true ? <Badge variant="warning">Prepayment</Badge> : undefined}
               >
                 <PrepaymentFields
                   start={prepayment.start}
                   end={prepayment.end}
-                  on={prepayment.on}
+                  on={prepaymentOn}
                   detected={!!invoiceObject?.prepaymentDetected}
                   expenseAccountName={resolvedGlAccountName}
                   onChange={editPrepayment}
                 />
               </SectionCard>
             </div>
+          )}
+
+          {/* Fixed asset — the GL's fixed-asset tag (or the scan's suggestion) drives the banner and the switch */}
+          {!isClaimReceipt && faTags.ready && faRelevant && (
+            <SectionCard
+              title="Fixed Asset"
+              defaultOpen
+              forceOpen={fixedAssetOn}
+              badge={fixedAssetOn ? <Badge variant="warning">Fixed asset</Badge> : undefined}
+            >
+              <FixedAssetFields
+                on={fixedAssetOn}
+                glFaCost={glFaCost}
+                detected={!!invoiceObject?.fixedAssetDetected}
+                suggested={!!invoiceObject?.fixedAssetSuggested}
+                hasFaAccount={faTags.faCostIds.size > 0}
+                detection={faTags.detection}
+                glAccountName={resolvedGlAccountName}
+                onChange={editFixedAsset}
+              />
+            </SectionCard>
           )}
 
           {/* Financial Summary */}
@@ -1981,7 +2020,209 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
               </div>
             )}
           </SectionCard>
+        </div>
 
+        {/* Column-width drag handle — only the grip pill is draggable (the
+            thin track around it is just a visual divider). */}
+        <div className="hidden shrink-0 items-start justify-center self-stretch rounded-md bg-surface-alt lg:flex lg:w-2">
+          {/* Sticky so the grip stays at mid-screen however tall the page is. */}
+          <div
+            onPointerDown={handleAsideResizeStart}
+            onPointerMove={handleAsideResizeMove}
+            onPointerUp={handleAsideResizeEnd}
+            onPointerCancel={handleAsideResizeEnd}
+            onDoubleClick={() => setAsideWidth(ASIDE_DEFAULT_WIDTH)}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize panel"
+            title="Drag to resize · double-click to reset"
+            className="sticky top-[45vh] z-10 flex h-10 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-full border border-border-strong bg-surface text-content-secondary shadow-sm hover:border-accent hover:text-accent active:cursor-grabbing"
+          >
+            <GripVertical size={14} strokeWidth={2.25} />
+          </div>
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-[var(--space-md)]">
+          {/* Scanned copy — fixed height (no vertical resize, 2026-12-19);
+              vendor details, notes and history sit under it. */}
+          <div className="flex flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-sm">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-[var(--space-md)] gap-y-[var(--space-xs)] border-b border-border bg-page px-[var(--space-md)] py-[var(--space-sm)]">
+              <span className="text-caption font-bold uppercase tracking-wide text-content-secondary">Scanned Copy</span>
+              <div className="flex flex-wrap items-center gap-[var(--space-sm)]">
+                {!isPdf && previewUrl && (
+                  <div className="flex items-center gap-[var(--space-xs)]">
+                    <button
+                      type="button"
+                      onClick={() => setScanZoom((z) => Math.max(SCAN_MIN_ZOOM, z - SCAN_ZOOM_STEP))}
+                      disabled={scanZoom <= SCAN_MIN_ZOOM}
+                      aria-label="Zoom out"
+                      className="text-content-secondary disabled:opacity-40"
+                    >
+                      <ZoomOut size={16} strokeWidth={2} />
+                    </button>
+                    <span className="w-9 text-center text-caption font-semibold text-content-secondary">
+                      {Math.round(scanZoom * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setScanZoom((z) => Math.min(SCAN_MAX_ZOOM, z + SCAN_ZOOM_STEP))}
+                      disabled={scanZoom >= SCAN_MAX_ZOOM}
+                      aria-label="Zoom in"
+                      className="text-content-secondary disabled:opacity-40"
+                    >
+                      <ZoomIn size={16} strokeWidth={2} />
+                    </button>
+                  </div>
+                )}
+                {previewUrl && (
+                  <a href={previewUrl} download target="_blank" rel="noopener noreferrer" aria-label="Download scanned copy" className="text-content-secondary hover:text-accent">
+                    <Download size={16} strokeWidth={2} />
+                  </a>
+                )}
+                {previewUrl && (
+                  <button type="button" onClick={handlePrint} aria-label="Print scanned copy" className="text-content-secondary hover:text-accent">
+                    <Printer size={16} strokeWidth={2} />
+                  </button>
+                )}
+                {driveFileUrl && (
+                  <a href={driveFileUrl} target="_blank" rel="noopener noreferrer" aria-label="View in Google Drive">
+                    <BrandIcon name="google-drive" size={16} />
+                  </a>
+                )}
+                {oneDriveFileUrl && (
+                  <a href={oneDriveFileUrl} target="_blank" rel="noopener noreferrer" aria-label="View in OneDrive">
+                    <BrandIcon name="onedrive" size={16} />
+                  </a>
+                )}
+                {previewHref && (
+                  <Link href={previewHref} className="text-caption font-bold text-accent">
+                    Open
+                  </Link>
+                )}
+              </div>
+            </div>
+
+            <div
+              style={{ height: SCAN_PANEL_HEIGHT }}
+              className={`relative min-h-0 bg-page ${scanZoom > 1 ? "overflow-auto" : "overflow-hidden"}`}
+            >
+              {scanLoading && previewUrl && (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <Spinner size="md" />
+                </div>
+              )}
+              {previewUrl ? (
+                isPdf ? (
+                  <iframe src={previewUrl} title="Invoice scan" className="h-full w-full border-none" onLoad={() => setScanLoading(false)} />
+                ) : scanZoom > 1 ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- arbitrary remote S3 URL, not a static local asset next/image can optimize.
+                  <img
+                    src={previewUrl}
+                    alt="Invoice scan"
+                    style={{ width: `${scanZoom * 100}%`, maxWidth: "none" }}
+                    onLoad={() => setScanLoading(false)}
+                    onError={() => setScanLoading(false)}
+                  />
+                ) : (
+                  // eslint-disable-next-line @next/next/no-img-element -- arbitrary remote S3 URL, not a static local asset next/image can optimize.
+                  <img
+                    src={previewUrl}
+                    alt="Invoice scan"
+                    className="h-full w-full object-contain"
+                    onLoad={() => setScanLoading(false)}
+                    onError={() => setScanLoading(false)}
+                  />
+                )
+              ) : (
+                <div className="flex h-full items-center justify-center px-[var(--space-md)] text-center">
+                  <p className="text-body-sm text-content-secondary">No scanned copy available for this invoice.</p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Vendor Details */}
+          <SectionCard
+            title="Vendor Details"
+            defaultOpen={false}
+          >
+            <FieldRow label="Vendor Address" stacked>
+              <InlineEditField
+                ariaLabel="Vendor Address"
+                value={invoice.vendorAddress}
+                onCommit={(v) => updateField("vendorAddress", v)}
+                multiline
+                align="left"
+                placeholder="Enter Vendor Address"
+              />
+            </FieldRow>
+            <FieldRow label="Bank & Wire Details" stacked>
+              <InlineEditField
+                ariaLabel="Vendor Bank Details"
+                value={invoice.vendorBankDetails}
+                onCommit={(v) => updateField("vendorBankDetails", v)}
+                multiline
+                align="left"
+                placeholder="Enter Vendor Bank Details"
+              />
+            </FieldRow>
+          </SectionCard>
+
+          {/* Item Description Notes */}
+          <SectionCard
+            title="Item Description Notes"
+            badge={<StickyNote size={14} strokeWidth={2} className="text-content-muted" />}
+            defaultOpen={false}
+          >
+            <div className="px-[var(--space-md)] py-[var(--space-md)]">
+              <InlineEditField
+                ariaLabel="Item Description Notes"
+                value={invoice.itemDescriptionsText}
+                onCommit={(v) => updateField("itemDescriptionsText", v)}
+                multiline
+                align="left"
+                placeholder="Enter item description notes"
+              />
+            </div>
+          </SectionCard>
+
+          {/* Status History */}
+          {statusHistory.length > 0 && (
+            <SectionCard title="Status History" defaultOpen={false}>
+              <div className="flex flex-col gap-[var(--space-md)] px-[var(--space-md)] py-[var(--space-md)]">
+                {statusHistory.map((entry, index) => {
+                  const isLast = index === statusHistory.length - 1;
+                  const entryReason = translateInvoiceReason(entry.reason);
+                  const changedByName = getUserDisplayName(entry.changedBy);
+                  return (
+                    <div key={index} className="flex gap-[var(--space-sm)]">
+                      <span
+                        className={`mt-1 h-3.5 w-3.5 shrink-0 rounded-full border-2 ${
+                          isLast ? "border-accent bg-accent" : "border-border-strong bg-border"
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-content-primary">
+                          {entry.postedStatus ? entry.postedStatus.charAt(0).toUpperCase() + entry.postedStatus.slice(1) : "—"}
+                        </p>
+                        {(changedByName || entry.changedAt) && (
+                          <p className="text-caption text-content-secondary">
+                            {changedByName && `By ${changedByName}`}
+                            {changedByName && entry.changedAt && "  ·  "}
+                            {entry.changedAt && formatDetailDateTime(entry.changedAt)}
+                          </p>
+                        )}
+                        {entryReason && <p className="text-caption font-semibold text-accent">{entryReason.message}</p>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </SectionCard>
+          )}
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-[var(--space-md)] lg:col-span-3">
           {/* Line Items */}
           <SectionCard
             title={`Line Items (${lineItems.length})`}
@@ -2003,54 +2244,93 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                       align="left"
                       className="min-w-0 flex-1 font-semibold"
                     />
-                    <SelectDropdown
-                      uiSize="sm"
-                      value={item.glAccountId || ""}
-                      onChange={(e) => updateLineItemGlAccount(index, e.target.value)}
-                      // Fixed width, same as the tax dropdown — a long name
-                      // ellipsizes (full name on hover and in the open list).
-                      title={glAccounts.find((a) => a.qbAccountId === item.glAccountId)?.name || "Select GL"}
-                      className="w-40 shrink-0 text-tiny"
-                    >
-                      {/* Placeholder only — a line always carries an explicit GL
-                          (filled from the vendor on load, or picked here). */}
-                      <option value="" disabled>
-                        Select GL
-                      </option>
-                      {glAccounts.map((account) => (
-                        <option key={account._id} value={account.qbAccountId}>
-                          {account.name}
+                  </div>
+                  <div className={ROW_FIELDS_CLASS}>
+                    <label className={FIELD_LABEL_CLASS}>
+                      <span className="text-tiny text-content-muted">GL account</span>
+                      <SelectDropdown
+                        uiSize="sm"
+                        value={item.glAccountId || ""}
+                        onChange={(e) => updateLineItemGlAccount(index, e.target.value)}
+                        // A long name ellipsizes (full name on hover and in the open list).
+                        title={glAccounts.find((a) => a.qbAccountId === item.glAccountId)?.name || "Select GL"}
+                        className="w-full text-tiny"
+                      >
+                        {/* Placeholder only — a line always carries an explicit GL
+                            (filled from the vendor on load, or picked here). */}
+                        <option value="" disabled>
+                          Select GL
                         </option>
-                      ))}
-                    </SelectDropdown>
+                        {glAccounts.map((account) => (
+                          <option key={account._id} value={account.qbAccountId}>
+                            {account.name}
+                          </option>
+                        ))}
+                      </SelectDropdown>
+                    </label>
                     {/* Editable regardless of postedStatus, same as the GL
                         dropdown above — editing an already-posted invoice
                         re-syncs its QuickBooks bill via updateBillInQB, which
                         reads this same per-line taxCodeId. Empty only when
                         neither the line nor the vendor has a code (computed
                         as 0%) — shows the "Select Tax" placeholder. */}
-                    <SelectDropdown
-                      uiSize="sm"
-                      value={item.taxCodeId || ""}
-                      onChange={(e) => updateLineItemTaxCode(index, e.target.value)}
-                      title={(() => {
-                        const code = taxCodeById.get(item.taxCodeId || cleanValue(invoice.taxCodeId));
-                        return code ? getTaxCodeLabel(code) : "None (0%)";
-                      })()}
-                      className="w-40 shrink-0 text-tiny"
-                    >
-                      {/* Placeholder only — for no tax, pick a 0% code
-                          (Exempt / Zero-rated / Out of Scope). */}
-                      <option value="" disabled>
-                        {taxCodesLoading ? "Loading…" : "Select Tax"}
-                      </option>
-                      {taxCodes.map((code) => (
-                        <option key={getTaxCodeId(code)} value={getTaxCodeId(code)}>
-                          {getTaxCodeLabel(code)}
+                    <label className={FIELD_LABEL_CLASS}>
+                      <span className="text-tiny text-content-muted">Tax</span>
+                      <SelectDropdown
+                        uiSize="sm"
+                        value={item.taxCodeId || ""}
+                        onChange={(e) => updateLineItemTaxCode(index, e.target.value)}
+                        title={(() => {
+                          const code = taxCodeById.get(item.taxCodeId || cleanValue(invoice.taxCodeId));
+                          return code ? getTaxCodeLabel(code) : "None (0%)";
+                        })()}
+                        className="w-full text-tiny"
+                      >
+                        {/* Placeholder only — for no tax, pick a 0% code
+                            (Exempt / Zero-rated / Out of Scope). */}
+                        <option value="" disabled>
+                          {taxCodesLoading ? "Loading…" : "Select Tax"}
                         </option>
-                      ))}
-                    </SelectDropdown>
-                    <div className="flex shrink-0 items-center gap-[var(--space-xs)]">
+                        {taxCodes.map((code) => (
+                          <option key={getTaxCodeId(code)} value={getTaxCodeId(code)}>
+                            {getTaxCodeLabel(code)}
+                          </option>
+                        ))}
+                      </SelectDropdown>
+                    </label>
+                    <label className={FIELD_LABEL_CLASS}>
+                      <span className="text-tiny text-content-muted">Qty</span>
+                      <InlineEditField
+                        ariaLabel={`Line item ${index + 1} quantity`}
+                        value={String(item.quantity)}
+                        onCommit={(v) => updateLineItem(index, "quantity", v)}
+                        inputMode="decimal"
+                        className="rounded-md bg-surface-alt"
+                      />
+                    </label>
+                    <label className={FIELD_LABEL_CLASS}>
+                      <span className="text-tiny text-content-muted">Unit price</span>
+                      <InlineEditField
+                        ref={(handle) => {
+                          unitPriceFieldRefs.current[index] = handle;
+                        }}
+                        ariaLabel={`Line item ${index + 1} unit price`}
+                        value={String(item.unitPrice)}
+                        onCommit={(v) => updateLineItem(index, "unitPrice", v)}
+                        inputMode="decimal"
+                        formatDisplay={(v) => formatDetailAmount(v || null, currencyForAmount)}
+                        className="rounded-md bg-surface-alt"
+                      />
+                    </label>
+                    <label className={FIELD_LABEL_CLASS}>
+                      <span className="text-tiny text-content-muted">Amount</span>
+                      {/* Not independently editable — always quantity ×
+                          unit price. Change one of those to change this. */}
+                      <span className="rounded-md bg-surface-alt px-[var(--space-xs)] py-1 text-right font-bold text-content-primary">
+                        {formatDetailAmount(item.amount, currencyForAmount)}
+                      </span>
+                    </label>
+                    <div className="col-span-2 flex items-center justify-end gap-[var(--space-xs)] pb-[var(--space-xs)] md:col-span-1">
                       <button
                         type="button"
                         onClick={() => duplicateLineItem(index)}
@@ -2068,40 +2348,6 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                         <Trash2 size={14} strokeWidth={2} />
                       </button>
                     </div>
-                  </div>
-                  <div className="mt-[var(--space-xs)] grid grid-cols-3 gap-[var(--space-sm)] pl-[calc(24px+var(--space-sm))]">
-                    <label className="flex flex-col gap-[2px]">
-                      <span className="text-tiny text-content-muted">Qty</span>
-                      <InlineEditField
-                        ariaLabel={`Line item ${index + 1} quantity`}
-                        value={String(item.quantity)}
-                        onCommit={(v) => updateLineItem(index, "quantity", v)}
-                        inputMode="decimal"
-                        className="rounded-md bg-surface-alt"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-[2px]">
-                      <span className="text-tiny text-content-muted">Unit price</span>
-                      <InlineEditField
-                        ref={(handle) => {
-                          unitPriceFieldRefs.current[index] = handle;
-                        }}
-                        ariaLabel={`Line item ${index + 1} unit price`}
-                        value={String(item.unitPrice)}
-                        onCommit={(v) => updateLineItem(index, "unitPrice", v)}
-                        inputMode="decimal"
-                        formatDisplay={(v) => formatDetailAmount(v || null, currencyForAmount)}
-                        className="rounded-md bg-surface-alt"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-[2px]">
-                      <span className="text-tiny text-content-muted">Amount</span>
-                      {/* Not independently editable — always quantity ×
-                          unit price. Change one of those to change this. */}
-                      <span className="rounded-md bg-surface-alt px-[var(--space-xs)] py-1 text-right font-bold text-content-primary">
-                        {formatDetailAmount(item.amount, currencyForAmount)}
-                      </span>
-                    </label>
                   </div>
                 </div>
               ))}
@@ -2138,35 +2384,42 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                       align="left"
                       className="min-w-0 flex-1 font-semibold"
                     />
-                    <SelectDropdown
-                      uiSize="sm"
-                      value={charge.glAccountId || ""}
-                      onChange={(e) => updateExtraChargeGlAccount(index, e.target.value)}
-                      title={glAccounts.find((a) => a.qbAccountId === charge.glAccountId)?.name || "Select GL"}
-                      className="w-40 shrink-0 text-tiny"
-                    >
-                      <option value="" disabled>
-                        Select GL
-                      </option>
-                      {glAccounts.map((account) => (
-                        <option key={account._id} value={account.qbAccountId}>
-                          {account.name}
+                  </div>
+                  <div className={ROW_FIELDS_CLASS}>
+                    <label className={FIELD_LABEL_CLASS}>
+                      <span className="text-tiny text-content-muted">GL account</span>
+                      <SelectDropdown
+                        uiSize="sm"
+                        value={charge.glAccountId || ""}
+                        onChange={(e) => updateExtraChargeGlAccount(index, e.target.value)}
+                        title={glAccounts.find((a) => a.qbAccountId === charge.glAccountId)?.name || "Select GL"}
+                        className="w-full text-tiny"
+                      >
+                        <option value="" disabled>
+                          Select GL
                         </option>
-                      ))}
-                    </SelectDropdown>
-                    {/* Inline, right before copy/delete — same single row as the description. */}
-                    <InlineEditField
-                      ref={(handle) => {
-                        extraChargeAmountFieldRefs.current[index] = handle;
-                      }}
-                      ariaLabel={`Extra charge ${index + 1} amount`}
-                      value={String(charge.amount)}
-                      onCommit={(v) => updateExtraChargeAmount(index, v)}
-                      inputMode="decimal"
-                      formatDisplay={(v) => formatDetailAmount(v || null, currencyForAmount)}
-                      className={`w-32 shrink-0 rounded-md bg-surface-alt font-bold ${TIER_CLASSES[tier].text}`}
-                    />
-                    <div className="flex shrink-0 items-center gap-[var(--space-xs)]">
+                        {glAccounts.map((account) => (
+                          <option key={account._id} value={account.qbAccountId}>
+                            {account.name}
+                          </option>
+                        ))}
+                      </SelectDropdown>
+                    </label>
+                    <label className={`${FIELD_LABEL_CLASS} md:col-start-5`}>
+                      <span className="text-tiny text-content-muted">Amount</span>
+                      <InlineEditField
+                        ref={(handle) => {
+                          extraChargeAmountFieldRefs.current[index] = handle;
+                        }}
+                        ariaLabel={`Extra charge ${index + 1} amount`}
+                        value={String(charge.amount)}
+                        onCommit={(v) => updateExtraChargeAmount(index, v)}
+                        inputMode="decimal"
+                        formatDisplay={(v) => formatDetailAmount(v || null, currencyForAmount)}
+                        className={`rounded-md bg-surface-alt font-bold ${TIER_CLASSES[tier].text}`}
+                      />
+                    </label>
+                    <div className="col-span-2 flex items-center justify-end gap-[var(--space-xs)] pb-[var(--space-xs)] md:col-span-1">
                       <button
                         type="button"
                         onClick={() => duplicateExtraCharge(index)}
@@ -2220,52 +2473,63 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                       align="left"
                       className="min-w-0 flex-1 font-semibold"
                     />
-                    <SelectDropdown
-                      uiSize="sm"
-                      value={discount.glAccountId || ""}
-                      onChange={(e) => updateDiscountGlAccount(index, e.target.value)}
-                      title={glAccounts.find((a) => a.qbAccountId === discount.glAccountId)?.name || "Select GL"}
-                      className="w-40 shrink-0 text-tiny"
-                    >
-                      <option value="" disabled>
-                        Select GL
-                      </option>
-                      {glAccounts.map((account) => (
-                        <option key={account._id} value={account.qbAccountId}>
-                          {account.name}
+                  </div>
+                  <div className={ROW_FIELDS_CLASS}>
+                    <label className={FIELD_LABEL_CLASS}>
+                      <span className="text-tiny text-content-muted">GL account</span>
+                      <SelectDropdown
+                        uiSize="sm"
+                        value={discount.glAccountId || ""}
+                        onChange={(e) => updateDiscountGlAccount(index, e.target.value)}
+                        title={glAccounts.find((a) => a.qbAccountId === discount.glAccountId)?.name || "Select GL"}
+                        className="w-full text-tiny"
+                      >
+                        <option value="" disabled>
+                          Select GL
                         </option>
-                      ))}
-                    </SelectDropdown>
-                    <SelectDropdown
-                      uiSize="sm"
-                      value={discount.taxCodeId || ""}
-                      onChange={(e) => updateDiscountTaxCode(index, e.target.value)}
-                      title={(() => {
-                        const code = taxCodeById.get(discount.taxCodeId || "");
-                        return code ? getTaxCodeLabel(code) : "No tax adjustment";
-                      })()}
-                      className="w-40 shrink-0 text-tiny"
-                    >
-                      {/* Optional — a discount with no code leaves tax unchanged. */}
-                      <option value="">{taxCodesLoading ? "Loading…" : "Select Tax"}</option>
-                      {taxCodes.map((code) => (
-                        <option key={getTaxCodeId(code)} value={getTaxCodeId(code)}>
-                          {getTaxCodeLabel(code)}
-                        </option>
-                      ))}
-                    </SelectDropdown>
-                    <InlineEditField
-                      ref={(handle) => {
-                        discountAmountFieldRefs.current[index] = handle;
-                      }}
-                      ariaLabel={`Discount ${index + 1} amount`}
-                      value={String(discount.amount)}
-                      onCommit={(v) => updateDiscountAmount(index, v)}
-                      inputMode="decimal"
-                      formatDisplay={(v) => formatDetailAmount(v || null, currencyForAmount)}
-                      className="w-32 shrink-0 rounded-md bg-surface-alt font-bold text-status-success-text"
-                    />
-                    <div className="flex shrink-0 items-center gap-[var(--space-xs)]">
+                        {glAccounts.map((account) => (
+                          <option key={account._id} value={account.qbAccountId}>
+                            {account.name}
+                          </option>
+                        ))}
+                      </SelectDropdown>
+                    </label>
+                    <label className={FIELD_LABEL_CLASS}>
+                      <span className="text-tiny text-content-muted">Tax</span>
+                      <SelectDropdown
+                        uiSize="sm"
+                        value={discount.taxCodeId || ""}
+                        onChange={(e) => updateDiscountTaxCode(index, e.target.value)}
+                        title={(() => {
+                          const code = taxCodeById.get(discount.taxCodeId || "");
+                          return code ? getTaxCodeLabel(code) : "No tax adjustment";
+                        })()}
+                        className="w-full text-tiny"
+                      >
+                        {/* Optional — a discount with no code leaves tax unchanged. */}
+                        <option value="">{taxCodesLoading ? "Loading…" : "Select Tax"}</option>
+                        {taxCodes.map((code) => (
+                          <option key={getTaxCodeId(code)} value={getTaxCodeId(code)}>
+                            {getTaxCodeLabel(code)}
+                          </option>
+                        ))}
+                      </SelectDropdown>
+                    </label>
+                    <label className={`${FIELD_LABEL_CLASS} md:col-start-5`}>
+                      <span className="text-tiny text-content-muted">Amount</span>
+                      <InlineEditField
+                        ref={(handle) => {
+                          discountAmountFieldRefs.current[index] = handle;
+                        }}
+                        ariaLabel={`Discount ${index + 1} amount`}
+                        value={String(discount.amount)}
+                        onCommit={(v) => updateDiscountAmount(index, v)}
+                        inputMode="decimal"
+                        formatDisplay={(v) => formatDetailAmount(v || null, currencyForAmount)}
+                        className="rounded-md bg-surface-alt font-bold text-status-success-text"
+                      />
+                    </label>
+                    <div className="col-span-2 flex items-center justify-end gap-[var(--space-xs)] pb-[var(--space-xs)] md:col-span-1">
                       <button
                         type="button"
                         onClick={() => duplicateDiscount(index)}
@@ -2298,271 +2562,6 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
           </SectionCard>
         </div>
 
-        {/* Column-width drag handle — only the grip pill is draggable (the
-            thin track around it is just a visual divider). Widening/narrowing
-            the panel here resizes Scanned Copy, Vendor Details, Item
-            Description Notes and Status History together, since they all
-            share this one column. */}
-        <div className="hidden shrink-0 items-start justify-center self-stretch rounded-md bg-surface-alt lg:flex lg:w-2">
-          {/* Sticky so the grip stays at mid-screen however tall the page is. */}
-          <div
-            onPointerDown={handleAsideResizeStart}
-            onPointerMove={handleAsideResizeMove}
-            onPointerUp={handleAsideResizeEnd}
-            onPointerCancel={handleAsideResizeEnd}
-            onDoubleClick={() => setAsideWidth(ASIDE_DEFAULT_WIDTH)}
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize panel"
-            title="Drag to resize · double-click to reset"
-            className="sticky top-[45vh] z-10 flex h-10 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-full border border-border-strong bg-surface text-content-secondary shadow-sm hover:border-accent hover:text-accent active:cursor-grabbing"
-          >
-            <GripVertical size={14} strokeWidth={2.25} />
-          </div>
-        </div>
-
-        <aside
-          style={
-            {
-              "--v2-header-h": `${headerHeight}px`,
-              "--v2-aside-w": `${asideWidth}px`,
-            } as CSSProperties
-          }
-          // No max-h/overflow-y-auto here on purpose — that clipped this
-          // column's own internal scrollbar right at the viewport edge, so a
-          // field sitting exactly on that boundary (e.g. Item Description
-          // Notes, once Vendor Details/Status History were also open) was
-          // visibly rendered but NOT clickable, since its position was past
-          // the clipped hit-test area. Sticky alone degrades gracefully —
-          // once this column's content is taller than the viewport, it just
-          // scrolls normally with the page instead of fighting an inner
-          // scrollbar for space.
-          className="flex w-full min-w-0 flex-col gap-[var(--space-md)] lg:sticky lg:top-[var(--v2-header-h)] lg:w-[var(--v2-aside-w)] lg:shrink-0"
-        >
-          {/* Scanned copy */}
-          <div className="overflow-hidden rounded-lg border border-border bg-surface shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-x-[var(--space-md)] gap-y-[var(--space-xs)] border-b border-border bg-page px-[var(--space-md)] py-[var(--space-sm)]">
-              <span className="text-caption font-bold uppercase tracking-wide text-content-secondary">Scanned Copy</span>
-              <div className="flex flex-wrap items-center gap-[var(--space-sm)]">
-                {!isPdf && previewUrl && (
-                  <div className="flex items-center gap-[var(--space-xs)]">
-                    <button
-                      type="button"
-                      onClick={() => setScanZoom((z) => Math.max(SCAN_MIN_ZOOM, z - SCAN_ZOOM_STEP))}
-                      disabled={scanZoom <= SCAN_MIN_ZOOM}
-                      aria-label="Zoom out"
-                      className="text-content-secondary disabled:opacity-40"
-                    >
-                      <ZoomOut size={16} strokeWidth={2} />
-                    </button>
-                    <span className="w-9 text-center text-caption font-semibold text-content-secondary">
-                      {Math.round(scanZoom * 100)}%
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setScanZoom((z) => Math.min(SCAN_MAX_ZOOM, z + SCAN_ZOOM_STEP))}
-                      disabled={scanZoom >= SCAN_MAX_ZOOM}
-                      aria-label="Zoom in"
-                      className="text-content-secondary disabled:opacity-40"
-                    >
-                      <ZoomIn size={16} strokeWidth={2} />
-                    </button>
-                  </div>
-                )}
-                {previewUrl && (
-                  <a href={previewUrl} download target="_blank" rel="noopener noreferrer" aria-label="Download scanned copy" className="text-content-secondary hover:text-accent">
-                    <Download size={16} strokeWidth={2} />
-                  </a>
-                )}
-                {previewUrl && (
-                  <button type="button" onClick={handlePrint} aria-label="Print scanned copy" className="text-content-secondary hover:text-accent">
-                    <Printer size={16} strokeWidth={2} />
-                  </button>
-                )}
-                {driveFileUrl && (
-                  <a href={driveFileUrl} target="_blank" rel="noopener noreferrer" aria-label="View in Google Drive">
-                    <BrandIcon name="google-drive" size={16} />
-                  </a>
-                )}
-                {oneDriveFileUrl && (
-                  <a href={oneDriveFileUrl} target="_blank" rel="noopener noreferrer" aria-label="View in OneDrive">
-                    <BrandIcon name="onedrive" size={16} />
-                  </a>
-                )}
-                {previewHref && (
-                  <Link href={previewHref} className="text-caption font-bold text-accent">
-                    Open
-                  </Link>
-                )}
-                {/* Always in the header (not the resizable box below), so
-                    they stay reachable even after dragging/maximizing the
-                    panel pushes the drag handle itself below the fold of the
-                    aside's own scroll area. */}
-                <button
-                  type="button"
-                  onClick={handleToggleScanPanelMaximize}
-                  aria-label={isScanPanelMaximized ? "Restore scanned copy size" : "Maximize scanned copy"}
-                  title={isScanPanelMaximized ? "Restore size" : "Maximize"}
-                  className="text-content-secondary hover:text-accent"
-                >
-                  {isScanPanelMaximized ? <Minimize2 size={14} strokeWidth={2} /> : <Maximize2 size={14} strokeWidth={2} />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    preMaximizeHeightRef.current = SCAN_PANEL_DEFAULT_HEIGHT;
-                    setScanPanelHeight(SCAN_PANEL_DEFAULT_HEIGHT);
-                  }}
-                  aria-label="Reset scanned copy size"
-                  title="Reset size"
-                  className="text-content-secondary hover:text-accent"
-                >
-                  <RotateCcw size={14} strokeWidth={2} />
-                </button>
-              </div>
-            </div>
-
-            <div
-              style={{ height: scanPanelHeight }}
-              className={`relative bg-page ${scanZoom > 1 ? "overflow-auto" : "overflow-hidden"}`}
-            >
-              {scanLoading && previewUrl && (
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <Spinner size="md" />
-                </div>
-              )}
-              {previewUrl ? (
-                isPdf ? (
-                  <iframe src={previewUrl} title="Invoice scan" className="h-full w-full border-none" onLoad={() => setScanLoading(false)} />
-                ) : scanZoom > 1 ? (
-                  // eslint-disable-next-line @next/next/no-img-element -- arbitrary remote S3 URL, not a static local asset next/image can optimize.
-                  <img
-                    src={previewUrl}
-                    alt="Invoice scan"
-                    style={{ width: `${scanZoom * 100}%`, maxWidth: "none" }}
-                    onLoad={() => setScanLoading(false)}
-                    onError={() => setScanLoading(false)}
-                  />
-                ) : (
-                  // eslint-disable-next-line @next/next/no-img-element -- arbitrary remote S3 URL, not a static local asset next/image can optimize.
-                  <img
-                    src={previewUrl}
-                    alt="Invoice scan"
-                    className="h-full w-full object-contain"
-                    onLoad={() => setScanLoading(false)}
-                    onError={() => setScanLoading(false)}
-                  />
-                )
-              ) : (
-                <div className="flex h-full items-center justify-center px-[var(--space-md)] text-center">
-                  <p className="text-body-sm text-content-secondary">No scanned copy available for this invoice.</p>
-                </div>
-              )}
-            </div>
-
-            {/* Drag to minimize/maximize the scanned copy, clamped between
-                SCAN_PANEL_MIN_HEIGHT and SCAN_PANEL_MAX_HEIGHT. */}
-            <div
-              onPointerDown={handleScanResizeStart}
-              onPointerMove={handleScanResizeMove}
-              onPointerUp={handleScanResizeEnd}
-              onPointerCancel={handleScanResizeEnd}
-              onDoubleClick={() => {
-                preMaximizeHeightRef.current = SCAN_PANEL_DEFAULT_HEIGHT;
-                setScanPanelHeight(SCAN_PANEL_DEFAULT_HEIGHT);
-              }}
-              role="separator"
-              aria-orientation="horizontal"
-              aria-label="Resize scanned copy"
-              title="Drag to resize · double-click to reset"
-              className="flex h-3 shrink-0 cursor-ns-resize touch-none items-center justify-center border-t border-border bg-page hover:bg-surface-alt"
-            >
-              <span className="h-1 w-10 rounded-full bg-border-strong" />
-            </div>
-          </div>
-
-
-          {/* Vendor Details */}
-          <SectionCard
-            title="Vendor Details"
-            defaultOpen={false}
-          >
-            <FieldRow label="Vendor Address" stacked>
-              <InlineEditField
-                ariaLabel="Vendor Address"
-                value={invoice.vendorAddress}
-                onCommit={(v) => updateField("vendorAddress", v)}
-                multiline
-                align="left"
-                placeholder="Enter Vendor Address"
-              />
-            </FieldRow>
-            <FieldRow label="Bank & Wire Details" stacked>
-              <InlineEditField
-                ariaLabel="Vendor Bank Details"
-                value={invoice.vendorBankDetails}
-                onCommit={(v) => updateField("vendorBankDetails", v)}
-                multiline
-                align="left"
-                placeholder="Enter Vendor Bank Details"
-              />
-            </FieldRow>
-          </SectionCard>
-
-          {/* Item Description Notes */}
-          <SectionCard
-            title="Item Description Notes"
-            badge={<StickyNote size={14} strokeWidth={2} className="text-content-muted" />}
-            defaultOpen={false}
-          >
-            <div className="px-[var(--space-md)] py-[var(--space-md)]">
-              <InlineEditField
-                ariaLabel="Item Description Notes"
-                value={invoice.itemDescriptionsText}
-                onCommit={(v) => updateField("itemDescriptionsText", v)}
-                multiline
-                align="left"
-                placeholder="Enter item description notes"
-              />
-            </div>
-          </SectionCard>
-
-                    {/* Status History */}
-          {statusHistory.length > 0 && (
-            <SectionCard title="Status History" defaultOpen={false}>
-              <div className="flex flex-col gap-[var(--space-md)] px-[var(--space-md)] py-[var(--space-md)]">
-                {statusHistory.map((entry, index) => {
-                  const isLast = index === statusHistory.length - 1;
-                  const entryReason = translateInvoiceReason(entry.reason);
-                  const changedByName = getUserDisplayName(entry.changedBy);
-                  return (
-                    <div key={index} className="flex gap-[var(--space-sm)]">
-                      <span
-                        className={`mt-1 h-3.5 w-3.5 shrink-0 rounded-full border-2 ${
-                          isLast ? "border-accent bg-accent" : "border-border-strong bg-border"
-                        }`}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="font-bold text-content-primary">
-                          {entry.postedStatus ? entry.postedStatus.charAt(0).toUpperCase() + entry.postedStatus.slice(1) : "—"}
-                        </p>
-                        {(changedByName || entry.changedAt) && (
-                          <p className="text-caption text-content-secondary">
-                            {changedByName && `By ${changedByName}`}
-                            {changedByName && entry.changedAt && "  ·  "}
-                            {entry.changedAt && formatDetailDateTime(entry.changedAt)}
-                          </p>
-                        )}
-                        {entryReason && <p className="text-caption font-semibold text-accent">{entryReason.message}</p>}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </SectionCard>
-          )}
-
-        </aside>
       </div>
 
       <AddVendorModalV2

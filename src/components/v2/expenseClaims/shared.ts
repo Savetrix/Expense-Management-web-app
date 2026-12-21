@@ -41,6 +41,13 @@ export const CLAIM_STATUS_META: Record<ClaimStatus, { label: string; variant: "s
 // only. Hiding a button is convenience — the backend checks every action.
 export type CompanyRole = "owner" | "admin" | "accountant" | "contributor" | "";
 export const isApprover = (role: CompanyRole) => role === "owner" || role === "admin" || role === "accountant";
+/**
+ * Recording your OWN reimbursement (you're the claimant / driver) is blocked
+ * unless you're the owner or self-approval is on — mirrors the API's 403
+ * SELF_PAYMENT_BLOCKED. Whoever merely sent it isn't the payee.
+ */
+export const selfPaymentBlocked = (payeeUserId: string | null | undefined, selfId: string | null | undefined, role: CompanyRole, allowSelfApproval: boolean) =>
+  !!payeeUserId && payeeUserId === selfId && !allowSelfApproval && role !== "owner";
 /** Expense settings (mileage rate, mileage account, self-approval) are owner/admin decisions. */
 export const canEditSettings = (role: CompanyRole) => role === "owner" || role === "admin";
 

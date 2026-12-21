@@ -15,10 +15,11 @@ describe("service period", () => {
     assert.equal(servicePeriodDays("", "2027-03-31"), null);
   });
 
-  it("uses the backend's threshold: more than 31 days is a prepayment", () => {
-    assert.equal(PREPAYMENT_MIN_DAYS, 32);
-    assert.ok((servicePeriodDays("2027-01-01", "2027-01-31") ?? 0) < PREPAYMENT_MIN_DAYS);
-    assert.ok((servicePeriodDays("2027-01-01", "2027-02-01") ?? 0) >= PREPAYMENT_MIN_DAYS);
+  it("uses the backend's rule: 30+ days and into another month", () => {
+    assert.equal(PREPAYMENT_MIN_DAYS, 30);
+    assert.equal(prepaymentError(true, "2026-11-15", "2026-12-14"), ""); // 30 days, two months
+    assert.match(prepaymentError(true, "2027-02-15", "2027-03-14"), /under 30 days/); // 28 days
+    assert.match(prepaymentError(true, "2027-01-01", "2027-01-31"), /one calendar month/); // 31 days, one month
   });
 
   it("only blocks posting when the invoice is a prepayment without a usable period", () => {
@@ -26,8 +27,8 @@ describe("service period", () => {
     assert.match(prepaymentError(true, "", "2027-01-01"), /start and end/);
     assert.match(prepaymentError(true, "2027-02-01", "2027-01-01"), /ends before/);
     assert.equal(prepaymentError(true, "2026-11-13", "2027-11-12"), "");
-    // Same rule as the backend (PERIOD_TOO_SHORT): a month or less isn't a prepayment.
-    assert.match(prepaymentError(true, "2027-01-01", "2027-01-31"), /month or less/);
+    // Same rule as the backend (PERIOD_TOO_SHORT).
+    assert.match(prepaymentError(true, "2027-01-01", "2027-01-31"), /isn't a prepayment/);
   });
 });
 

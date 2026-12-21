@@ -33,8 +33,7 @@ Save it as a contact in your mail client. You will paste it a lot.
 the system knows which books an invoice belongs to, so you never pick at the
 moment of forwarding.
 
-> **The first person to turn it on for a company must be its owner or admin.**
-> After that, anyone with access can create their own address for it.
+> **Only an owner or admin of a company can set up its forwarding address.**
 
 ---
 
@@ -141,8 +140,8 @@ bounce. Then check **Recent email imports**: if the message isn't listed, it
 never reached us; if it is, the reason is there.
 
 **"Only an owner or admin can turn on email forwarding."**
-You're a contributor or accountant on this company and nobody has set it up yet.
-Ask an owner to enable it once; after that you can create your own address.
+You're a contributor or accountant on this company. Ask an owner or admin to set
+up the address; anyone they add as a sender can forward to it.
 
 **"Reconnect this company to QuickBooks first."**
 The QuickBooks connection is broken or needs re-authorising. Fix that on the same

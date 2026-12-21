@@ -17,6 +17,7 @@ import {
   normalizeUsername,
 } from "@/lib/inboundEmail/alias";
 import { readAliasConfig } from "@/lib/inboundEmail/config";
+import { findOwnedConnection } from "@/lib/inboundEmail/connections";
 import { normalizeEmailAddress } from "@/lib/inboundEmail/address";
 import { authorizeAliasRequest, publicAlias, storeFailure } from "@/lib/inboundEmail/apiAuth";
 import {
@@ -122,6 +123,27 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     return Response.json({ error: "not_configured", missing: config.missing }, { status: 503 });
   }
 
+  // Managing an address needs the caller to be an owner or admin of the company
+  // TODAY: a removed or demoted admin keeps their stored alias, not the right
+  // to change it (H-05/H-06). `not_connected` passes, since the role check runs
+  // first and fixing a broken company is exactly what "reconnect" is for.
+  const access = await findOwnedConnection(owned.accessToken, owned.alias.qbConnectionId);
+  if (!access.ok && access.reason !== "not_connected") {
+    if (access.reason === "unauthenticated") {
+      return Response.json({ error: "Session expired. Please sign in again." }, { status: 401 });
+    }
+    if (access.reason === "unavailable") {
+      return Response.json(
+        { error: "Couldn't reach the accounting software. Please try again." },
+        { status: 503 },
+      );
+    }
+    return Response.json(
+      { error: "Only an owner or admin of this company can change its email forwarding." },
+      { status: 403 },
+    );
+  }
+
   const declaredLength = Number(request.headers.get("content-length") ?? 0);
   if (declaredLength > MAX_BODY_BYTES) {
     return Response.json({ error: "Request body is too large." }, { status: 413 });
@@ -224,11 +246,9 @@ async function regenerate(
  * is also the safer behaviour — leaving the previous address alive would keep a
  * second door open that nobody is watching.
  *
- * Any team member may do this for THEIR OWN address. Roles are not consulted:
- * each person's alias is their own record (loadOwned already refuses someone
- * else's), so an Owner, Contributor and Accountant on one company each hold a
- * separate address and can name their own. Nothing here can rename anybody
- * else's.
+ * Only a current owner or admin of the company may do this, for their own
+ * address: PATCH checks the role (findOwnedConnection) and loadOwned refuses
+ * someone else's alias. Nothing here can rename anybody else's.
  *
  * Uniqueness is global and is enforced by the create-only write below — never
  * by the availability check, which is only ever a hint. Between checking and

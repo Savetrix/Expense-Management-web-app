@@ -8,6 +8,7 @@ import { afterEach, describe, it } from "node:test";
 import { configureStore } from "@reduxjs/toolkit";
 
 import api from "../lib/api";
+import { selfPaymentBlocked } from "../components/v2/expenseClaims/shared";
 import { logoutUser } from "../store/auth/authApi";
 import {
   approveExpenseClaim,
@@ -399,5 +400,22 @@ describe("contributor page access", () => {
     assert.equal(canOpenPage("accountant", ["expense-claims"], "invoices"), true);
     assert.equal(canOpenPage("contributor", ["dashboard"], pageKeyOf("/subscription")), true);
     assert.equal(ALL_PAGE_KEYS.length, 8);
+  });
+});
+
+describe("selfPaymentBlocked (L-01)", () => {
+  it("blocks only the payee recording their own reimbursement, unless owner or self-approval", () => {
+    const rows: [string | null | undefined, string, "owner" | "admin" | "accountant" | "contributor", boolean, boolean][] = [
+      ["u1", "u1", "accountant", false, true],
+      ["u1", "u1", "admin", false, true],
+      ["u1", "u1", "owner", false, false],
+      ["u1", "u1", "accountant", true, false],
+      ["u2", "u1", "accountant", false, false],
+      [null, "u1", "accountant", false, false],
+      [undefined, "u1", "admin", false, false],
+    ];
+    for (const [payee, self, role, allow, expected] of rows) {
+      assert.equal(selfPaymentBlocked(payee, self, role, allow), expected, `${payee} ${self} ${role} ${allow}`);
+    }
   });
 });

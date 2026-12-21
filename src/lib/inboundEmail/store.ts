@@ -113,11 +113,8 @@ export interface AliasRecord {
   /**
    * Did `ownerEmail` come from the backend, or from the browser?
    *
-   * This backend exposes no /users/me and its tokens carry no email claim, so in
-   * practice it is usually the browser — accepted deliberately (see
-   * identity.ts's ABOUT THE EMAIL note). Recorded rather than assumed so the
-   * distinction stays visible in audit, and so a later backend that CAN answer
-   * lets us tell the two populations apart.
+   * New aliases always take it from the backend (true). Older records may hold
+   * false, from when the create route accepted a browser-supplied address.
    */
   ownerEmailVerified?: boolean;
   /**

@@ -128,12 +128,11 @@ export const getQuickBooksStatus = createAsyncThunk(
 );
 
 // ================================
-// UPDATE SETTINGS (auto-post / line-item-wise entry)
+// UPDATE SETTINGS (auto-post / attach invoice copy)
 // ================================
 interface UpdateQuickBooksSettingsPayload {
   accessToken: string;
   autoPostEnabled?: boolean;
-  lineItemWiseEnabled?: boolean;
   attachInvoiceCopyEnabled?: boolean;
 }
 
@@ -144,7 +143,6 @@ export const updateQuickBooksSettings = createAsyncThunk(
     const qbConnectionId = state.quickBooks.qbConnectionId;
     const body: Record<string, boolean> = {};
     if (data.autoPostEnabled !== undefined) body.autoPostEnabled = data.autoPostEnabled;
-    if (data.lineItemWiseEnabled !== undefined) body.lineItemWiseEnabled = data.lineItemWiseEnabled;
     if (data.attachInvoiceCopyEnabled !== undefined) body.attachInvoiceCopyEnabled = data.attachInvoiceCopyEnabled;
     try {
       console.log("========== UPDATE QB SETTINGS REQUEST ==========");

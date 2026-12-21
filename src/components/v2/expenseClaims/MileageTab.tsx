@@ -35,6 +35,7 @@ import {
   errorMessage,
   isApprover,
   money,
+  selfPaymentBlocked,
   shortDate,
   todayIso,
   type CompanyRole,
@@ -445,6 +446,7 @@ export function MileageTab({ journeys, loading, error, onRetry, drivers, drivers
               approver={approver}
               canAct={canAct(detail)}
               selfBlocked={selfBlocked(detail)}
+              payBlocked={selfPaymentBlocked(detail.driver.userId, selfId, role, allowSelfApproval)}
               canDelete={canDelete(detail)}
               rejecting={rejectReason !== null}
               busy={busy}
@@ -534,6 +536,11 @@ export function MileageTab({ journeys, loading, error, onRetry, drivers, drivers
                 This trip is yours or you logged it, so someone else has to approve it. An owner or admin can allow self-approval in Settings.
               </p>
             )}
+            {detail.status === "awaiting_reimbursement" && approver && selfPaymentBlocked(detail.driver.userId, selfId, role, allowSelfApproval) && (
+              <p className="text-caption text-content-secondary">
+                This trip is yours, so someone else on the team records its payment. An owner or admin can allow self-approval in Settings.
+              </p>
+            )}
           </div>
         )}
       </Modal>
@@ -559,6 +566,8 @@ interface TripFooterProps {
   /** The approver it was sent to, or an owner/admin: may approve or reject it. */
   canAct: boolean;
   selfBlocked: boolean;
+  /** The trip is this user's own reimbursement: someone else records its payment. */
+  payBlocked: boolean;
   canDelete: boolean;
   rejecting: boolean;
   busy: Busy | null;
@@ -578,6 +587,7 @@ function TripFooter({
   approver,
   canAct,
   selfBlocked,
+  payBlocked,
   canDelete,
   rejecting,
   busy,
@@ -629,10 +639,10 @@ function TripFooter({
   if (journey.status === "awaiting_reimbursement" && approver) {
     return (
       <div className={row}>
-        <Button variant="outline" size="sm" onClick={onPay} disabled={disabled}>
+        <Button variant="outline" size="sm" onClick={onPay} disabled={disabled || payBlocked}>
           Pay employee
         </Button>
-        <Button size="sm" onClick={onMarkPaid} loading={busy === "markPaid"} disabled={disabled}>
+        <Button size="sm" onClick={onMarkPaid} loading={busy === "markPaid"} disabled={disabled || payBlocked}>
           Mark as paid
         </Button>
       </div>

@@ -1,12 +1,13 @@
 "use client";
 
-import { ArrowUp, Building2, RotateCcw, Square } from "lucide-react";
+import { ArrowUp, Building2, RotateCcw, Sparkles, Square } from "lucide-react";
 import { KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import { useChatConversation } from "@/components/chatbot/useChatConversation";
 import type { PendingCard } from "@/lib/dashboard/cards";
 
 import { ChatMarkdown } from "./ChatMarkdown";
+import { SectionHeading } from "./SectionHeading";
 import { AssistantMark, ChatThinking } from "./ChatThinking";
 import { SUGGESTIONS, WHAT_CAN_YOU_DO, pickSuggestions, shuffled } from "./chatSuggestions";
 
@@ -235,7 +236,8 @@ export function DashboardChatBox({ companyName, waitingWork = null, onChanged }:
                   disabled={!input.trim() || !chat.ready}
                   aria-label="Send"
                   title="Send (Enter)"
-                  className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-content-primary text-surface transition-[transform,opacity] hover:scale-[1.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-25 disabled:hover:scale-100"
+                  // The brand green, with the dark text the primary Button uses (white fails contrast on it).
+                  className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-accent text-accent-ink shadow-sm transition-[transform,opacity,background-color] hover:scale-[1.04] hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none disabled:hover:scale-100 disabled:hover:bg-accent"
                 >
                   <ArrowUp size={20} strokeWidth={2.25} />
                 </button>
@@ -245,20 +247,25 @@ export function DashboardChatBox({ companyName, waitingWork = null, onChanged }:
         </section>
       </div>
 
-      <div className="flex flex-wrap gap-[var(--space-sm)]" aria-label="Example questions">
-        {prompts.map(({ text, icon: Icon }) => (
-          <button
-            key={text}
-            type="button"
-            onClick={() => submit(text)}
-            disabled={chat.streaming || !chat.ready}
-            className="inline-flex min-h-11 cursor-pointer items-center gap-[var(--space-xs)] rounded-pill border border-border bg-surface px-[var(--space-sm)] text-body-sm text-content-primary transition-colors hover:border-border-strong hover:bg-surface-alt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <Icon size={16} strokeWidth={2} className="text-accent-text-on-bg" aria-hidden />
-            {text}
-          </button>
-        ))}
-      </div>
+      <section aria-labelledby="suggested-heading" className="flex flex-col gap-[var(--space-sm)]">
+        <SectionHeading id="suggested-heading" icon={Sparkles}>
+          Suggested
+        </SectionHeading>
+        <div className="flex flex-wrap gap-[var(--space-sm)]">
+          {prompts.map(({ text, icon: Icon }) => (
+            <button
+              key={text}
+              type="button"
+              onClick={() => submit(text)}
+              disabled={chat.streaming || !chat.ready}
+              className="inline-flex min-h-11 cursor-pointer items-center gap-[var(--space-xs)] rounded-pill border border-border bg-surface px-[var(--space-sm)] text-body-sm text-content-primary transition-colors hover:border-border-strong hover:bg-surface-alt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Icon size={16} strokeWidth={2} className="text-accent-text-on-bg" aria-hidden />
+              {text}
+            </button>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }
