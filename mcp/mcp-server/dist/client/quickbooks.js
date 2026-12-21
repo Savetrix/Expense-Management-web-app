@@ -17,7 +17,6 @@ const toConnectionSummary = (raw) => ({
     name: raw.name,
     // Older connections carry no provider: those are QuickBooks (web: lib/accountingProvider.ts).
     software: raw.provider?.name ?? "QuickBooks",
-    realmId: raw.realmId,
     role: raw.role,
     status: raw.status,
 });
@@ -27,16 +26,6 @@ export const listConnections = async (client) => {
     // carrying {success:false,...} became "you have no QuickBooks companies".
     const connections = unwrapList(res, ["connections"], "QuickBooks connections");
     return connections.map(toConnectionSummary);
-};
-export const getStatus = async (client, qbConnectionId) => {
-    const res = await client.api.get("/quickbooks/status", {
-        headers: { "X-QB-Id": qbConnectionId },
-    });
-    const data = (res.data?.data ?? res.data ?? {});
-    return {
-        connected: Boolean(data.connected),
-        realmId: data.realmId ?? null,
-    };
 };
 export const getConnectUrl = async (client, redirectAfter) => {
     const res = await client.api.get("/quickbooks/connect", {

@@ -52,10 +52,11 @@ const TAB_FILTERS: Record<string, Record<string, unknown>> = {
 export async function listBankLines(accessToken: string, qbConnectionId: string, args: { search?: string; tab?: string; account?: string }): Promise<unknown> {
   const ctx = await bankContext(asRequest(accessToken, qbConnectionId), "view");
   if (ctx instanceof Response) return refusal(ctx);
-  const tab = typeof args.tab === "string" && args.tab in TAB_FILTERS ? args.tab : "to_review";
+  const search = typeof args.search === "string" ? args.search.trim().slice(0, 60) : "";
+  // A search with no tab looks in every tab (21 Dec, item 17): excluded lines were missed.
+  const tab = typeof args.tab === "string" && args.tab in TAB_FILTERS ? args.tab : search ? "all" : "to_review";
   const filter: Record<string, unknown> = { qbConnectionId, removedAt: null, ...TAB_FILTERS[tab] };
   if (typeof args.account === "string" && args.account.trim()) filter.accountLabel = { $regex: escapeRegex(args.account.trim().slice(0, 80)), $options: "i" };
-  const search = typeof args.search === "string" ? args.search.trim().slice(0, 60) : "";
   if (search) {
     const re = { $regex: escapeRegex(search), $options: "i" };
     filter.$and = [{ $or: [{ description: re }, { payee: re }, { merchantName: re }, { counterpartyName: re }] }];
@@ -69,6 +70,7 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
   const vendorName = new Map((lists?.vendors ?? []).map((v) => [v.id, v.name]));
   const currencyOf = await shownCurrencies(ctx.db, qbConnectionId, lines);
   return {
+    searched: tab === "all" ? "every tab (each line's status says where it is)" : tab,
     total,
     shown: lines.length,
     lines: lines.map((l) => {

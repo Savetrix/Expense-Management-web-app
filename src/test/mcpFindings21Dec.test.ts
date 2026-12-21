@@ -10,7 +10,7 @@ import { __resetBankDoorForTests } from "../lib/bankFeeds/door";
 import { looksLikeTransfer, refreshSuggestions } from "../lib/bankFeeds/suggest";
 import { importCsv } from "../lib/bankFeeds/transactions";
 import { getBankLine, syncBankAccount } from "../lib/chatbot/bankTools";
-import { getMyProfile, summarizeSpend } from "../lib/chatbot/tools";
+import { getMyProfile, listVendors, summarizeSpend } from "../lib/chatbot/tools";
 import { listBankLines } from "../lib/chatbot/workTools";
 import { BANK_TEST_DB_NAME, clearBankTestData, openTestDb, resetBankTestDatabase } from "./helpers/bankTestDb";
 
@@ -44,6 +44,25 @@ describe("item 7b: spend never sums a missing currency or a missing total silent
     assert.deepEqual(result.groups.find((g) => g.key === "2026-10")?.totals, [{ currency: "CAD", total: 89.4, count: 1 }]);
     assert.deepEqual(result.groups.find((g) => g.key === "2026-11")?.totals, [{ currency: "CAD", total: 10, count: 1 }]);
     assert.equal(result.notCounted?.count, 1);
+  });
+});
+
+describe("item 15: vendors name their GL account and tax code", () => {
+  const originalGet = axios.get;
+  afterEach(() => {
+    axios.get = originalGet;
+  });
+
+  it("list_vendors adds the GL account and tax code names next to their ids", async () => {
+    axios.get = (async (url: string) => {
+      if (url.endsWith("/quickbooks/vendors")) return { data: { data: { vendors: [{ _id: "v1", displayName: "Office Co", currency: "CAD", glAccountId: "gl-7", taxCodeId: "tx-3" }] } } };
+      if (url.endsWith("/quickbooks/accounts")) return { data: { data: { accounts: [{ _id: "a1", qbAccountId: "gl-7", name: "Office expenses", accountType: "Expense" }] } } };
+      if (url.endsWith("/quickbooks/taxcodes")) return { data: { data: { items: [{ _id: "t1", qbTaxCodeId: "tx-3", name: "HST ON", totalRate: 13 }] } } };
+      throw new Error(`unexpected ${url}`);
+    }) as typeof axios.get;
+    const { vendors } = await listVendors("t", "qb", {});
+    assert.equal(vendors[0].glAccount, "Office expenses");
+    assert.equal(vendors[0].taxCode, "HST ON");
   });
 });
 
@@ -192,5 +211,31 @@ describe("21 Dec findings, on the database", { skip: DB_URL ? false : "BANK_TEST
     } finally {
       axios.get = originalGet;
     }
+  });
+
+  it("item 15: a bank line names its tax code", async () => {
+    const ids = await seed();
+    await db.txns.updateOne({ _id: ids.google }, { $set: { taxCodeId: "tx-3" } });
+    const originalGet = axios.get;
+    axios.get = (async (url: string) => {
+      if (url.endsWith("/quickbooks/taxcodes")) return { data: { data: { items: [{ _id: "t1", qbTaxCodeId: "tx-3", name: "HST ON", totalRate: 13 }] } } };
+      throw new Error(`unexpected ${url}`);
+    }) as typeof axios.get;
+    try {
+      assert.equal((await detail(ids.google)).taxCode, "HST ON");
+    } finally {
+      axios.get = originalGet;
+    }
+  });
+
+  it("item 17: a search with no tab looks in every tab and says so", async () => {
+    const ids = await seed();
+    await db.txns.updateOne({ _id: ids.uber }, { $set: { status: "excluded" } });
+    const out = (await listBankLines(TOKEN, QB, { search: "uber" })) as { lines: ListLine[]; searched?: string };
+    assert.deepEqual(out.lines.map((l) => l.id), [ids.uber]);
+    assert.match(String(out.searched), /every tab/);
+    // Without a search, the default stays To review.
+    const plain = (await listBankLines(TOKEN, QB, {})) as { lines: ListLine[]; searched?: string };
+    assert.equal(plain.lines.some((l) => l.id === ids.uber), false);
   });
 });

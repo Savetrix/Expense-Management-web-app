@@ -442,7 +442,7 @@ export async function listVendors(
   accessToken: string,
   qbConnectionId: string,
   args: { status?: "active" | "inactive" },
-): Promise<{ vendors: VendorChatContext[]; totalMatched: number }> {
+): Promise<{ vendors: (VendorChatContext & { glAccount?: string; taxCode?: string })[]; totalMatched: number }> {
   const res = await savetrixGet<{ data?: { vendors?: Vendor[] } }>(
     "/quickbooks/vendors",
     accessToken,
@@ -450,9 +450,20 @@ export async function listVendors(
     args.status === "inactive" ? { status: "inactive" } : undefined,
   );
   const vendors = res.data?.data?.vendors || [];
+  const shown = vendors.slice(0, MAX_RESULTS_RETURNED).map(toVendorChatContext);
+  // Names next to the ids (21 Dec, item 15). A list that can't be read only leaves the name out.
+  const [gl, tax] = await Promise.all([
+    shown.some((v) => v.glAccountId) ? listGLAccounts(accessToken, qbConnectionId).catch(() => null) : null,
+    shown.some((v) => v.taxCodeId) ? listTaxCodes(accessToken, qbConnectionId).catch(() => null) : null,
+  ]);
+  const glName = new Map((gl?.accounts ?? []).map((a) => [a.id, a.name]));
+  const taxName = new Map((tax?.taxCodes ?? []).map((t) => [t.id, t.name]));
   // totalMatched carries the real count: only the first 20 rows are sent, and
   // without it "how many vendors do I have?" was answered with 20.
-  return { vendors: vendors.slice(0, MAX_RESULTS_RETURNED).map(toVendorChatContext), totalMatched: vendors.length };
+  return {
+    vendors: shown.map((v) => ({ ...v, glAccount: v.glAccountId ? glName.get(v.glAccountId) : undefined, taxCode: v.taxCodeId ? taxName.get(v.taxCodeId) : undefined })),
+    totalMatched: vendors.length,
+  };
 }
 
 // A chart can have hundreds of accounts: the model searches by name, so the

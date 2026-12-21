@@ -29,6 +29,7 @@ import { decide, importCsv, readPatch, refuseTransferPair, toView, type CsvRowIn
 import { sendEmail } from "@/lib/email/send";
 import { billsFor, closedBills, isExactAmount, isStrongMatch, rankInvoices, toCandidates, withLedgerBills } from "@/components/v2/bankTransactions/matching";
 import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
+import { listTaxCodes } from "./tools";
 
 export const LINE_ID = /^[0-9a-f-]{36}$/i;
 
@@ -216,6 +217,8 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
     glAccount: line.glAccountId ? (gl.get(line.glAccountId) ?? "an account not in the saved chart") : null,
     vendor: line.vendorId ? (vendors.get(line.vendorId) ?? null) : null,
     taxCodeId: line.taxCodeId ?? null,
+    // The name next to the id (21 Dec, item 15); left out when the tax codes can't be read.
+    taxCode: line.taxCodeId ? (await listTaxCodes(accessToken, qbConnectionId).catch(() => null))?.taxCodes.find((t) => t.id === line.taxCodeId)?.name : undefined,
     payee: line.payee ?? null,
     transferTo: line.transferLabel ?? null,
     suggestion: suggestionView(line, gl, vendors),
