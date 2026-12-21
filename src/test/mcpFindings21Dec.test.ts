@@ -12,6 +12,7 @@ import { importCsv } from "../lib/bankFeeds/transactions";
 import { getBankLine, syncBankAccount } from "../lib/chatbot/bankTools";
 import { getMyProfile, listVendors, summarizeSpend } from "../lib/chatbot/tools";
 import { listBankLines } from "../lib/chatbot/workTools";
+import { pendingForChat } from "../lib/dashboard/pending";
 import { BANK_TEST_DB_NAME, clearBankTestData, openTestDb, resetBankTestDatabase } from "./helpers/bankTestDb";
 
 describe("item 5: transfers are read from the bank text", () => {
@@ -32,6 +33,7 @@ describe("item 7b: spend never sums a missing currency or a missing total silent
       { _id: "a", postedStatus: "pending", vendor: { vendorDbId: "v1" }, extractedData: { vendorName: "Office Co", totalAmount: 89.4, invoiceDate: "2026-10-03" } },
       { _id: "b", postedStatus: "failed", extractedData: { vendorName: "Blank", invoiceDate: "2026-11-02" } },
       { _id: "c", postedStatus: "pending", extractedData: { vendorName: "Paid Co", totalAmount: 10, currency: "CAD", invoiceDate: "2026-11-05" } },
+      { _id: "d", postedStatus: "failed", createdAt: "2026-11-27T10:00:00Z", extractedData: { vendorName: "Undated" } },
     ];
     axios.get = (async (url: string) => {
       if (url.endsWith("/quickbooks/vendors")) return { data: { data: { vendors: [{ _id: "v1", displayName: "Office Co", currency: "CAD" }] } } };
@@ -43,9 +45,12 @@ describe("item 7b: spend never sums a missing currency or a missing total silent
     assert.equal(currencies.includes("Unknown"), false);
     assert.deepEqual(result.groups.find((g) => g.key === "2026-10")?.totals, [{ currency: "CAD", total: 89.4, count: 1 }]);
     assert.deepEqual(result.groups.find((g) => g.key === "2026-11")?.totals, [{ currency: "CAD", total: 10, count: 1 }]);
-    assert.equal(result.notCounted?.count, 1);
-    // Live test, 21 Dec: a failed copy of an invoice read like the one that was counted. Status and date tell them apart.
-    assert.match(String((result.notCounted as unknown as { invoices: string[] }).invoices[0]), /failed.*2026-11-02/);
+    assert.equal(result.notCounted?.count, 2);
+    // Live test, 21 Dec: a failed copy of an invoice read like the one that was counted. Status and date tell them apart,
+    // and the date says whether it is the invoice's own date or the upload date.
+    const listed = (result.notCounted as unknown as { invoices: string[] }).invoices;
+    assert.ok(listed.some((s) => /failed, invoice date 2026-11-02/.test(s)), listed.join(" | "));
+    assert.ok(listed.some((s) => /failed, uploaded 2026-11-27/.test(s)), listed.join(" | "));
   });
 });
 
@@ -261,5 +266,23 @@ describe("21 Dec findings, on the database", { skip: DB_URL ? false : "BANK_TEST
     const out = (await listBankLines(TOKEN, QB, {})) as { lines: ListLine[]; currencyNote?: string };
     assert.equal(out.lines[0].currency ?? null, null);
     assert.match(String(out.currencyNote), /Imported file/);
+  });
+
+  it("live retest: while the company needs reconnecting, the bank line list says its data may be out of date", async () => {
+    await seed();
+    assert.equal(((await listBankLines(TOKEN, QB, {})) as { staleNote?: string }).staleNote, undefined);
+    stubBackend("reconnect_required");
+    const out = (await listBankLines(TOKEN, QB, {})) as { staleNote?: string };
+    assert.match(String(out.staleNote), /Findings Co needs reconnecting.*out of date/);
+  });
+
+  it("live retest: the pending summary warns when the company needs reconnecting and when a currency is unknown", async () => {
+    await seed();
+    await db.companyLists.updateOne({ _id: QB }, { $unset: { homeCurrency: "" } });
+    stubBackend("reconnect_required");
+    const out = (await pendingForChat(TOKEN, QB)) as { items: { newest: { currency: string | null }[] }[]; staleNote?: string; currencyNote?: string };
+    assert.ok(out.items.some((i) => i.newest.some((n) => n.currency === null)), "a line with no currency is listed");
+    assert.match(String(out.staleNote), /needs reconnecting.*out of date/);
+    assert.match(String(out.currencyNote), /currency/);
   });
 });

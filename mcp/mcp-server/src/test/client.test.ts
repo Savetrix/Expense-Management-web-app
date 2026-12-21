@@ -468,6 +468,14 @@ test("item 14: subscription_my slots name the company, with no realmId or connec
   mock.restore();
 });
 
+test("live retest: subscription_my says its add-on prices carry no currency code", async () => {
+  const { client, mock } = await subClient();
+  mock.onGet("/subscription").reply(200, { success: true, data: { planName: "Enterprise", addOn: { monthly: 10, yearly: 100 }, slots: [] } });
+  const out = (await getMySubscription(client)) as { pricesNote?: string };
+  assert.match(out.pricesNote ?? "", /no currency code/);
+  mock.restore();
+});
+
 test("item 16: subscription_plans says the prices carry no currency code", async () => {
   const { client, mock } = await subClient();
   mock.onGet("/subscription/plans").reply(200, { success: true, data: { plans: [{ key: "standard", name: "Standard", prices: { monthly: 14.99, yearly: 149.99 } }] } });

@@ -11,8 +11,10 @@ export const getMySubscription = async (client) => {
     const body = res.data;
     const sub = body?.data;
     // The plan itself, without the backend's wrapper (success flag, message, status code).
-    if (!sub || !Array.isArray(sub.slots))
-        return sub ?? body;
+    if (!sub)
+        return body;
+    if (!Array.isArray(sub.slots))
+        return { pricesNote: PRICES_NOTE, ...sub };
     const slots = sub.slots.map(({ name, locked, lockedAt, unlockAt }) => ({ name, locked, lockedAt, unlockAt }));
-    return { ...sub, slots };
+    return { pricesNote: PRICES_NOTE, ...sub, slots };
 };
