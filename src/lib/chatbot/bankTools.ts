@@ -192,7 +192,7 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
     description: lineName(line),
     bankText: line.description,
     amount: line.amountCents / 100,
-    currency: line.currency,
+    currency: line.currency ?? undefined,
     moneyIn: line.amountCents > 0,
     account: line.accountLabel,
     status: line.postingStatus === "posted" ? "posted" : line.status === "review" ? "to_review" : line.status,

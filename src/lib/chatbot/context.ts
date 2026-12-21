@@ -112,6 +112,8 @@ export interface TaxCodeChatContext {
   id: string;
   name: string;
   description?: string;
+  /** Combined purchase rate in %; null when unknown or compound. */
+  ratePercent?: number | null;
 }
 
 export function toTaxCodeChatContext(code: TaxCode): TaxCodeChatContext {
@@ -119,5 +121,6 @@ export function toTaxCodeChatContext(code: TaxCode): TaxCodeChatContext {
     id: taxCodeId(code),
     name: taxCodeName(code),
     description: code.description,
+    ratePercent: typeof code.totalRate === "number" ? code.totalRate : null,
   };
 }

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { authFetch } from "@/lib/authFetch";
-import { CONFIRM_MARKER } from "@/lib/chatbot/confirmMarker";
+import { CONFIRM_MARKER, type PendingCall } from "@/lib/chatbot/confirmMarker";
 import { confirmDialog } from "@/lib/dialogManager";
 import { startNewConversation } from "@/store/chat/chatSlice";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
@@ -45,7 +45,7 @@ export function useChatConversation(companyName?: string, onChanged?: () => void
   // `opts.userConfirmed` is set ONLY by confirmPending, i.e. only when the
   // human actually accepted the dialog. The server treats it as the
   // authorization for a destructive tool (src/lib/chatbot/tools.ts).
-  const send = async (text: string, opts: { userConfirmed?: boolean; confirmationToken?: string } = {}) => {
+  const send = async (text: string, opts: { userConfirmed?: boolean; confirmationToken?: string; confirmedCall?: PendingCall } = {}) => {
     if (!text || streamingRef.current || !accessToken || !qbConnectionId) return;
     streamingRef.current = true;
     setStep(null);
@@ -61,6 +61,7 @@ export function useChatConversation(companyName?: string, onChanged?: () => void
         providerName: provider.name,
         ...(opts.userConfirmed ? { userConfirmed: true } : {}),
         ...(opts.confirmationToken ? { confirmationToken: opts.confirmationToken } : {}),
+        ...(opts.confirmedCall ? { confirmedCall: opts.confirmedCall } : {}),
       },
       // authFetch refreshes an expired token and re-sends once (safe: the
       // route refuses a token before starting any work).
@@ -73,14 +74,14 @@ export function useChatConversation(companyName?: string, onChanged?: () => void
     streamingRef.current = false;
     stopRef.current = null;
     setStep(null);
-    if (confirm) void confirmPending(confirm.description, confirm.ticket, confirm.preview);
+    if (confirm) void confirmPending(confirm.description, confirm.ticket, confirm.preview, confirm.call);
     else if (opts.userConfirmed) onChanged?.();
   };
 
   // The model always ends a pending destructive action's explanation with
   // CONFIRM_MARKER (systemPrompt.ts); showing it as a real dialog means a tap
   // the person can trust, not a typed "yes".
-  const confirmPending = async (assistantText: string, confirmationToken?: string, preview?: string) => {
+  const confirmPending = async (assistantText: string, confirmationToken?: string, preview?: string, confirmedCall?: PendingCall) => {
     // ScanTrix's own "what will change" (preview.ts) when the server sent it;
     // else the model's words. Split/join: the stream sometimes repeats the sentence.
     const description = preview ?? assistantText.split(CONFIRM_MARKER).join("").replace(/\n{3,}/g, "\n\n").trim();
@@ -93,7 +94,7 @@ export function useChatConversation(companyName?: string, onChanged?: () => void
     });
     // Strict === true: this is the human click the server treats as the
     // authorization for a destructive tool. Never widen it to a truthy check.
-    if (confirmed === true) void send("Yes, proceed.", { userConfirmed: true, confirmationToken });
+    if (confirmed === true) void send("Yes, proceed.", { userConfirmed: true, confirmationToken, confirmedCall });
   };
 
   return {

@@ -1095,6 +1095,8 @@ export interface CallToolOptions {
   channel?: ClaudeChannel;
   /** Previews minted with the tickets, for the chat route to show in the Confirm dialog. */
   pendingPreviews?: string[];
+  /** The exact calls the tickets were minted for, so the chat can repeat them after "Yes". */
+  pendingCalls?: { name: string; args: Record<string, unknown> }[];
   /** The web app's own address, for links in answers (receipt uploads, emails). */
   appUrl?: string;
 }
@@ -1206,6 +1208,7 @@ export async function callTool(
         if (ticket) {
           options.pendingTickets?.push(ticket);
           options.pendingPreviews?.push(preview);
+          options.pendingCalls?.push({ name, args });
         }
         return {
           success: false,
@@ -1230,7 +1233,10 @@ export async function callTool(
       );
       if (!verdict.ok) {
         const ticket = requestId ? mintConsentTicket(name, args, accessToken, requestId) : undefined;
-        if (ticket) options.pendingTickets?.push(ticket);
+        if (ticket) {
+          options.pendingTickets?.push(ticket);
+          options.pendingCalls?.push({ name, args });
+        }
         return {
           success: false,
           confirmationRequired: true,
