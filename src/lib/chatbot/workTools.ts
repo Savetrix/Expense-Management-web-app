@@ -8,7 +8,7 @@
 // Ids go to the model only so it can pass them to its next call; the system
 // prompt forbids showing them to the person.
 import { SAVETRIX_API_BASE_URL } from "@/lib/bankFeeds/config";
-import { accountNames, readLists } from "@/lib/bankFeeds/companyLists";
+import { accountNames, readLists, shownCurrencies } from "@/lib/bankFeeds/companyLists";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { bankContext } from "@/lib/bankFeeds/http";
 import { postingServices } from "@/lib/bankFeeds/ledger";
@@ -52,10 +52,11 @@ const TAB_FILTERS: Record<string, Record<string, unknown>> = {
 export async function listBankLines(accessToken: string, qbConnectionId: string, args: { search?: string; tab?: string; account?: string }): Promise<unknown> {
   const ctx = await bankContext(asRequest(accessToken, qbConnectionId), "view");
   if (ctx instanceof Response) return refusal(ctx);
-  const tab = typeof args.tab === "string" && args.tab in TAB_FILTERS ? args.tab : "to_review";
+  const search = typeof args.search === "string" ? args.search.trim().slice(0, 60) : "";
+  // A search with no tab looks in every tab (21 Dec, item 17): excluded lines were missed.
+  const tab = typeof args.tab === "string" && args.tab in TAB_FILTERS ? args.tab : search ? "all" : "to_review";
   const filter: Record<string, unknown> = { qbConnectionId, removedAt: null, ...TAB_FILTERS[tab] };
   if (typeof args.account === "string" && args.account.trim()) filter.accountLabel = { $regex: escapeRegex(args.account.trim().slice(0, 80)), $options: "i" };
-  const search = typeof args.search === "string" ? args.search.trim().slice(0, 60) : "";
   if (search) {
     const re = { $regex: escapeRegex(search), $options: "i" };
     filter.$and = [{ $or: [{ description: re }, { payee: re }, { merchantName: re }, { counterpartyName: re }] }];
@@ -67,23 +68,26 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
     readLists(ctx.db, qbConnectionId),
   ]);
   const vendorName = new Map((lists?.vendors ?? []).map((v) => [v.id, v.name]));
+  const currencyOf = await shownCurrencies(ctx.db, qbConnectionId, lines);
   return {
+    searched: tab === "all" ? "every tab (each line's status says where it is)" : tab,
     total,
     shown: lines.length,
     lines: lines.map((l) => {
-      const s = tab === "to_review" ? suggestionView(l, names, vendorName) : null;
+      const s = suggestionView(l, names, vendorName);
       return {
         id: l._id,
         date: l.date,
         description: lineName(l),
+        bankText: l.description,
         amount: l.amountCents / 100,
-        currency: l.currency ?? undefined,
+        currency: currencyOf(l) ?? undefined,
         moneyIn: l.amountCents > 0,
         account: l.accountLabel,
         status: l.postingStatus === "posted" ? "posted" : l.status === "review" ? "to_review" : l.status,
         glAccount: l.glAccountId ? (names.get(l.glAccountId) ?? "an account not in the saved chart") : null,
         vendor: l.vendorId ? (vendorName.get(l.vendorId) ?? null) : null,
-        suggestion: s ? { kind: s.kind, glAccount: s.glAccount, vendor: s.vendor, transferTo: s.transferTo, confidence: s.confidence, reason: s.reason } : null,
+        suggestion: s,
         postFailed: l.postingStatus === "failed",
       };
     }),

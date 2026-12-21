@@ -14,7 +14,8 @@ import {
   UpstreamPayloadError,
 } from "../client/unwrap.js";
 import { uploadInvoice, resolveUploadSource } from "../client/invoices.js";
-import { getStatus, listConnections } from "../client/quickbooks.js";
+import { listConnections } from "../client/quickbooks.js";
+import { getMySubscription, listPlans } from "../client/subscription.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { invoiceUploadSchema } from "../tools/schemas.js";
 
@@ -184,29 +185,6 @@ test("client attaches Bearer token and X-QB-Id headers", async () => {
 // backend's raw response straight through, so token/expiry fields never
 // reach the model in the first place, regardless of what shape the backend
 // actually returns them in.
-test("getStatus strips token/expiry fields, keeping only connected + realmId", async () => {
-  const instance = axios.create();
-  const mock = new MockAdapter(instance as never);
-  const client = new SavetrixClient({
-    baseURL: "https://api.test",
-    session: await makeSession(),
-    axiosInstance: instance as never,
-  });
-  client.setTokens("at", "rt");
-  mock.onGet("/quickbooks/status").reply(200, {
-    data: {
-      connected: true,
-      realmId: "9341457544400313",
-      accessTokenExpiresAt: "2026-08-02T00:00:00Z",
-      refreshTokenExpiresAt: "2026-11-10T00:00:00Z",
-      accessToken: "super-secret-intuit-token",
-    },
-  });
-  const status = await getStatus(client, "qb-1");
-  assert.deepEqual(status, { connected: true, realmId: "9341457544400313" });
-  mock.restore();
-});
-
 test("listConnections strips token/expiry fields from each connection", async () => {
   const instance = axios.create();
   const mock = new MockAdapter(instance as never);
@@ -234,7 +212,7 @@ test("listConnections strips token/expiry fields from each connection", async ()
   });
   const connections = (await listConnections(client)) as unknown[];
   assert.deepEqual(connections, [
-    { id: "conn-1", name: "Ontario Inc.", software: "QuickBooks", realmId: "9341457544400313", role: "admin", status: "active" },
+    { id: "conn-1", name: "Ontario Inc.", software: "QuickBooks", role: "admin", status: "active" },
   ]);
   mock.restore();
 });
@@ -463,4 +441,36 @@ test("resolveUploadSource downloads fileUrl and infers name and type", async () 
   assert.equal(resolved.mimeType, "application/pdf");
   assert.ok(resolved.bytes.length > 0);
   scope.restore();
+});
+
+// 21 Dec findings, items 14 and 16.
+const subClient = async () => {
+  const instance = axios.create();
+  const mock = new MockAdapter(instance as never);
+  const client = new SavetrixClient({ baseURL: "https://api.test", session: await makeSession(), axiosInstance: instance as never });
+  client.setTokens("at", "rt");
+  return { client, mock };
+};
+
+test("item 14: subscription_my slots name the company, with no realmId or connection id", async () => {
+  const { client, mock } = await subClient();
+  mock.onGet("/subscription").reply(200, { success: true, data: {
+    planName: "Enterprise", status: "active",
+    slots: [{ qbConnectionId: "qb-1", name: "Sandbox Co", realmId: "9341", locked: true, lockedAt: "2026-11-22", unlockAt: "2026-12-22" }],
+  } });
+  const out = JSON.stringify(await getMySubscription(client));
+  assert.equal(out.includes("realmId"), false);
+  assert.equal(out.includes("qbConnectionId"), false);
+  assert.match(out, /"name":"Sandbox Co"/);
+  assert.match(out, /"unlockAt":"2026-12-22"/);
+  mock.restore();
+});
+
+test("item 16: subscription_plans says the prices carry no currency code", async () => {
+  const { client, mock } = await subClient();
+  mock.onGet("/subscription/plans").reply(200, { success: true, data: { plans: [{ key: "standard", name: "Standard", prices: { monthly: 14.99, yearly: 149.99 } }] } });
+  const out = (await listPlans(client)) as { pricesNote?: string };
+  assert.match(out.pricesNote ?? "", /\$/);
+  assert.match(out.pricesNote ?? "", /no currency code/);
+  mock.restore();
 });

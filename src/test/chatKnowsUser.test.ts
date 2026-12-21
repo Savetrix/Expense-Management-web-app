@@ -64,7 +64,7 @@ describe("Chat: knows the signed-in person and the team", () => {
     assert.equal(me.email, "priya@example.com");
     assert.equal(me.company, "Sandbox Co");
     assert.equal(me.roleOnThisCompany, "accountant");
-    assert.deepEqual(me.plan, { name: "Standard", status: "active", trialEndsAt: null });
+    assert.deepEqual(me.plan, { name: "Standard", status: "active" }, "a paid plan shows no trial date (21 Dec)");
     assert.ok(!JSON.stringify(me).includes(ME), "no user id goes to the model");
   });
 

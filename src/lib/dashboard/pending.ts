@@ -11,6 +11,7 @@
 //   monthEnd        — prepayment schedules shown as "review" on the Month-End screen
 import { SAVETRIX_API_BASE_URL, readBankConfig, readStoreConfig } from "@/lib/bankFeeds/config";
 import { readyDb, type Db } from "@/lib/bankFeeds/db";
+import { shownCurrencies } from "@/lib/bankFeeds/companyLists";
 import { authorizeBank, can, type CallerConnection } from "@/lib/bankFeeds/door";
 import { canOpenPage } from "@/lib/pageAccess";
 
@@ -146,11 +147,12 @@ async function pendingBank(db: Db, qbConnectionId: string): Promise<Counted> {
     countBankToReview(db, qbConnectionId),
     db.txns
       .find({ qbConnectionId, removedAt: null, $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }] })
-      .project<{ _id: string; payee: string | null; merchantName: string | null; counterpartyName: string | null; description: string; amountCents: number; currency: string | null; date: string }>({ payee: 1, merchantName: 1, counterpartyName: 1, description: 1, amountCents: 1, currency: 1, date: 1 })
+      .project<{ _id: string; payee: string | null; merchantName: string | null; counterpartyName: string | null; description: string; amountCents: number; currency: string | null; accountLabel: string; date: string }>({ payee: 1, merchantName: 1, counterpartyName: 1, description: 1, amountCents: 1, currency: 1, accountLabel: 1, date: 1 })
       .sort({ date: -1, _id: 1 })
       .limit(PENDING_ITEMS)
       .toArray(),
   ]);
+  const currencyOf = await shownCurrencies(db, qbConnectionId, lines);
   return {
     count,
     items: lines.map((l) => ({
@@ -159,7 +161,7 @@ async function pendingBank(db: Db, qbConnectionId: string): Promise<Counted> {
       ref: null,
       date: l.date,
       amount: l.amountCents / 100,
-      currency: l.currency,
+      currency: currencyOf(l),
       href: PENDING_HREF.bank,
     })),
   };

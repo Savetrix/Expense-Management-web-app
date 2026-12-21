@@ -15,7 +15,7 @@ import axios from "axios";
 
 import type { ExtractedData, InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import type { GLAccount, TaxCode, Vendor } from "@/store/quickBooks/quickBooksSlice";
-import { getInvoiceStatus } from "@/lib/invoiceDisplay";
+import { getInvoiceStatus, getInvoiceTitle } from "@/lib/invoiceDisplay";
 import { ConsumedOperations, mintConsentTicket, verifyConsentTicket } from "./consent";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { pendingForChat } from "@/lib/dashboard/pending";
@@ -364,14 +364,32 @@ export async function summarizeSpend(
   accessToken: string,
   qbConnectionId: string,
   args: SummarizeSpendArgs,
-): Promise<{ groups: SpendGroup[] }> {
+): Promise<{ groups: SpendGroup[]; notCounted?: { count: number; invoices: string[]; reason: string } }> {
   const invoices = await fetchAllInvoices(accessToken, qbConnectionId);
   const from = parseRangeStart(args.fromDate);
   const to = parseRangeEnd(args.toDate);
 
-  const filtered = invoices.filter((invoice) =>
+  const inRange = invoices.filter((invoice) =>
     withinRange(invoice.extractedData?.invoiceDate || invoice.createdAt, from, to),
   );
+  // 21 Dec: an invoice the scan gave no total is listed, never added as 0; one
+  // with no currency takes its vendor's (an "Unknown" currency total helps nobody).
+  const hasTotal = (i: InvoiceRecord) => Number.isFinite(i.extractedData?.totalAmount) && i.extractedData?.totalAmount !== 0;
+  const vendorCurrency = new Map<string, string>();
+  if (inRange.some((i) => hasTotal(i) && !i.extractedData?.currency)) {
+    const res = await savetrixGet<{ data?: { vendors?: Vendor[] } }>("/quickbooks/vendors", accessToken, qbConnectionId).catch(() => null);
+    for (const v of res?.data?.data?.vendors ?? []) {
+      if (!v.currency) continue;
+      vendorCurrency.set(`id:${v._id}`, v.currency);
+      if (v.displayName) vendorCurrency.set(`name:${v.displayName.trim().toLowerCase()}`, v.currency);
+    }
+  }
+  const currencyOf = (i: InvoiceRecord) =>
+    i.extractedData?.currency ||
+    (i.vendor?.vendorDbId ? vendorCurrency.get(`id:${i.vendor.vendorDbId}`) : undefined) ||
+    vendorCurrency.get(`name:${(i.extractedData?.vendorName ?? "").trim().toLowerCase()}`);
+  const skipped = inRange.filter((i) => !hasTotal(i) || !currencyOf(i));
+  const filtered = inRange.filter((i) => hasTotal(i) && currencyOf(i));
 
   const groups = new Map<string, Map<string, { total: number; count: number }>>();
 
@@ -390,8 +408,8 @@ export async function summarizeSpend(
           : "Unknown month";
     }
 
-    const currency = invoice.extractedData?.currency || "Unknown";
-    const amount = invoice.extractedData?.totalAmount || 0;
+    const currency = currencyOf(invoice) as string;
+    const amount = invoice.extractedData?.totalAmount as number;
 
     if (!groups.has(key)) groups.set(key, new Map());
     const currencyTotals = groups.get(key)!;
@@ -406,6 +424,15 @@ export async function summarizeSpend(
       key,
       totals: [...currencyTotals.entries()].map(([currency, data]) => ({ currency, ...data })),
     })),
+    ...(skipped.length > 0
+      ? {
+          notCounted: {
+            count: skipped.length,
+            invoices: skipped.slice(0, 10).map(getInvoiceTitle),
+            reason: "The scan found no total or no currency on these, so they aren't in the totals. Check them on the Invoices screen.",
+          },
+        }
+      : {}),
   };
 }
 
@@ -415,7 +442,7 @@ export async function listVendors(
   accessToken: string,
   qbConnectionId: string,
   args: { status?: "active" | "inactive" },
-): Promise<{ vendors: VendorChatContext[]; totalMatched: number }> {
+): Promise<{ vendors: (VendorChatContext & { glAccount?: string; taxCode?: string })[]; totalMatched: number }> {
   const res = await savetrixGet<{ data?: { vendors?: Vendor[] } }>(
     "/quickbooks/vendors",
     accessToken,
@@ -423,9 +450,20 @@ export async function listVendors(
     args.status === "inactive" ? { status: "inactive" } : undefined,
   );
   const vendors = res.data?.data?.vendors || [];
+  const shown = vendors.slice(0, MAX_RESULTS_RETURNED).map(toVendorChatContext);
+  // Names next to the ids (21 Dec, item 15). A list that can't be read only leaves the name out.
+  const [gl, tax] = await Promise.all([
+    shown.some((v) => v.glAccountId) ? listGLAccounts(accessToken, qbConnectionId).catch(() => null) : null,
+    shown.some((v) => v.taxCodeId) ? listTaxCodes(accessToken, qbConnectionId).catch(() => null) : null,
+  ]);
+  const glName = new Map((gl?.accounts ?? []).map((a) => [a.id, a.name]));
+  const taxName = new Map((tax?.taxCodes ?? []).map((t) => [t.id, t.name]));
   // totalMatched carries the real count: only the first 20 rows are sent, and
   // without it "how many vendors do I have?" was answered with 20.
-  return { vendors: vendors.slice(0, MAX_RESULTS_RETURNED).map(toVendorChatContext), totalMatched: vendors.length };
+  return {
+    vendors: shown.map((v) => ({ ...v, glAccount: v.glAccountId ? glName.get(v.glAccountId) : undefined, taxCode: v.taxCodeId ? taxName.get(v.taxCodeId) : undefined })),
+    totalMatched: vendors.length,
+  };
 }
 
 // A chart can have hundreds of accounts: the model searches by name, so the
@@ -860,6 +898,8 @@ async function readMembers(accessToken: string, qbConnectionId: string) {
   ];
 }
 
+const isTrial = (p: { planName?: string; status?: string }) => /trial/i.test(p.planName ?? "") || /trial/i.test(p.status ?? "");
+
 export async function getMyProfile(accessToken: string, qbConnectionId: string): Promise<unknown> {
   const door = await authorizeBank(new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } }), "paperwork");
   if (!door.ok) return { error: door.error };
@@ -876,7 +916,8 @@ export async function getMyProfile(accessToken: string, qbConnectionId: string):
     company: door.connection.name,
     roleOnThisCompany: door.connection.role,
     accountingSoftware: door.connection.providerName,
-    plan: plan ? { name: plan.planName ?? null, status: plan.status ?? null, trialEndsAt: plan.trialEndsAt ?? null } : null,
+    // A trial date only on a trial: a paid plan keeps its old trial date in the data (21 Dec).
+    plan: plan ? { name: plan.planName ?? null, status: plan.status ?? null, ...(isTrial(plan) ? { trialEndsAt: plan.trialEndsAt ?? null } : {}) } : null,
     note: "To change your name, email or password, open your Profile page. Plans are changed on the Plans page, not in the chat.",
   };
 }

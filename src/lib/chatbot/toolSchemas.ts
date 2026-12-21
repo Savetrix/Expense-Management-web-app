@@ -106,8 +106,8 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
     type: "function",
     function: {
       name: "list_bank_lines",
-      description: "Bank lines on one tab of the Bank Transactions screen (newest 25; default To review), with their GL account and vendor if picked and, on To review, ScanTrix's suggestion (GL account, vendor, or transfer / exclude), how sure it is and why. Search by payee or description, or filter by bank account. Use it before any other bank line tool.",
-      parameters: {"type": "object", "properties": {"search": {"type": "string", "description": "Part of the payee or description, e.g. 'uber'."}, "tab": {"type": "string", "enum": ["to_review", "posted", "matched", "transfer", "excluded", "all"], "description": "Which tab. Default to_review."}, "account": {"type": "string", "description": "Part of the bank account's name, to see only its lines."}}},
+      description: "Bank lines on one tab of the Bank Transactions screen (newest 25; default To review, or every tab when you search), with their GL account and vendor if picked and, on lines still to review, ScanTrix's suggestion (kind expense, income, transfer, exclude or bill; GL account; vendor), how sure it is and why; null when it has nothing to suggest. description is the name shown (the payee when there is one); bankText is what the bank wrote, and a suggestion's reason is about the bank text. Search by payee or description, or filter by bank account. Use it before any other bank line tool.",
+      parameters: {"type": "object", "properties": {"search": {"type": "string", "description": "Part of the payee or description, e.g. 'uber'."}, "tab": {"type": "string", "enum": ["to_review", "posted", "matched", "transfer", "excluded", "all"], "description": "Which lines. Default to_review, or all when search is given. transfer and excluded are both on the screen's one 'Transfers / Excluded' tab. A line's status ready means a person pressed Post and it isn't sent yet; coding a line alone keeps it to_review."}, "account": {"type": "string", "description": "Part of the bank account's name, to see only its lines."}}},
     },
   },
   {

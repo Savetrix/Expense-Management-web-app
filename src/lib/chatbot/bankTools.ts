@@ -9,7 +9,7 @@
 // prompt forbids showing them to the person.
 import { after } from "next/server";
 
-import { accountCurrency, accountNames, ensureVendorKnown, readLists } from "@/lib/bankFeeds/companyLists";
+import { accountCurrency, accountNames, ensureVendorKnown, readLists, shownCurrencies } from "@/lib/bankFeeds/companyLists";
 import { can } from "@/lib/bankFeeds/door";
 import { linkFoundEntry } from "@/lib/bankFeeds/foundInLedger";
 import { bankContext } from "@/lib/bankFeeds/http";
@@ -29,6 +29,7 @@ import { decide, importCsv, readPatch, refuseTransferPair, toView, type CsvRowIn
 import { sendEmail } from "@/lib/email/send";
 import { billsFor, closedBills, isExactAmount, isStrongMatch, rankInvoices, toCandidates, withLedgerBills } from "@/components/v2/bankTransactions/matching";
 import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
+import { listTaxCodes } from "./tools";
 
 export const LINE_ID = /^[0-9a-f-]{36}$/i;
 
@@ -110,12 +111,24 @@ async function send(ctx: Ctx, ids: string[], savedAs: string): Promise<Record<st
 
 type Suggestion = { kind?: string | null; glAccountId?: string; vendorId?: string; taxCodeId?: string; payee?: string; transferLabel?: string; confidence?: string; reason?: string; step?: string };
 
-/** ScanTrix's suggestion for a line, in names (lineCoding.ts LineSuggestion). */
+/**
+ * ScanTrix's suggestion for a line, in names (lineCoding.ts LineSuggestion).
+ * The one place list_bank_lines and get_bank_line both ask (21 Dec): only a
+ * line still to review has one (a line a person posted is decided), nothing
+ * learned is no suggestion, and money in is never an expense.
+ */
 export function suggestionView(l: TxnDoc, gl: Map<string, string>, vendors: Map<string, string>): Record<string, unknown> | null {
+  if (l.status !== "review" || l.postingStatus) return null;
   const s = l.suggestion as Suggestion | null;
   if (!s || typeof s !== "object" || !("reason" in s)) return null;
+  const kind = s.kind ?? (s.glAccountId ? "expense" : null);
+  if (!kind) return null;
+  // An expense with no GL account, vendor or payee suggests nothing (item 4).
+  if (kind === "expense" && !s.glAccountId && !s.vendorId && !s.payee) return null;
+  // The reason is written from the bank text; say so when the line shows another name.
+  const about = lineName(l) !== l.description ? ` (about the bank text "${l.description}")` : "";
   return {
-    kind: s.kind ?? "expense",
+    kind: kind === "expense" && l.amountCents > 0 ? "income" : kind,
     glAccount: s.glAccountId ? (gl.get(s.glAccountId) ?? null) : null,
     glAccountId: s.glAccountId ?? null,
     vendor: s.vendorId ? (vendors.get(s.vendorId) ?? s.payee ?? null) : (s.payee ?? null),
@@ -123,7 +136,7 @@ export function suggestionView(l: TxnDoc, gl: Map<string, string>, vendors: Map<
     taxCodeId: s.taxCodeId ?? null,
     transferTo: s.transferLabel ?? null,
     confidence: s.confidence ?? null,
-    reason: s.reason ?? null,
+    reason: s.reason ? `${s.reason}${about}` : null,
   };
 }
 
@@ -145,7 +158,13 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
   // Bills this line may pay: the screen's Match list (matching.ts), money out only.
   let bills: Record<string, unknown>[] | null = null;
   let billsNote: string | undefined;
-  if (reviewing && line.amountCents < 0 && can(ctx.connection.role, "code")) {
+  const provider = ctx.connection.providerName;
+  // Every null says why (21 Dec): an unexplained null read as "no bills".
+  if (!reviewing) billsNote = "Only lines still to review are matched to bills.";
+  else if (line.amountCents >= 0) billsNote = "Only money going out pays a bill.";
+  else if (!can(ctx.connection.role, "code")) billsNote = "Your role can't match lines to bills.";
+  else if (ctx.connection.status === "reconnect_required") billsNote = `${ctx.connection.name} needs reconnecting to ${provider}, so its bills can't be read. Reconnect it in ScanTrix.`;
+  else {
     try {
       const [invoices, ledgerBills, matched] = await Promise.all([
         loadInvoices().then((all) => all.filter((i) => ["pending", "auto", "manual"].includes(String(i.postedStatus)))),
@@ -168,7 +187,7 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
         inAccountingSoftware: Boolean(c.billId),
       }));
     } catch {
-      billsNote = `The bills couldn't be read from ${ctx.connection.providerName} just now.`;
+      billsNote = `The bills couldn't be read from ${provider}. Try again in a few minutes.`;
     }
   }
 
@@ -192,7 +211,7 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
     description: lineName(line),
     bankText: line.description,
     amount: line.amountCents / 100,
-    currency: line.currency ?? undefined,
+    currency: (await shownCurrencies(ctx.db, qbConnectionId, [line]))(line) ?? undefined,
     moneyIn: line.amountCents > 0,
     account: line.accountLabel,
     status: line.postingStatus === "posted" ? "posted" : line.status === "review" ? "to_review" : line.status,
@@ -200,13 +219,22 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
     glAccount: line.glAccountId ? (gl.get(line.glAccountId) ?? "an account not in the saved chart") : null,
     vendor: line.vendorId ? (vendors.get(line.vendorId) ?? null) : null,
     taxCodeId: line.taxCodeId ?? null,
+    // The name next to the id (21 Dec, item 15); left out when the tax codes can't be read.
+    taxCode: line.taxCodeId ? (await listTaxCodes(accessToken, qbConnectionId).catch(() => null))?.taxCodes.find((t) => t.id === line.taxCodeId)?.name : undefined,
     payee: line.payee ?? null,
     transferTo: line.transferLabel ?? null,
-    suggestion: reviewing ? suggestionView(line, gl, vendors) : null,
+    suggestion: suggestionView(line, gl, vendors),
     billsItMayPay: bills,
     billsNote,
     possibleTransferPartners: transferPartners,
-    entriesAlreadyInBooks: (line.ledgerCandidates ?? []).map((e) => ({ entryKey: e.key, label: e.label, name: e.name, date: e.date, amount: e.amountCents / 100 })),
+    // Null = never checked (an empty list would read as "none found").
+    entriesAlreadyInBooks: line.ledgerCandidates == null ? null : line.ledgerCandidates.map((e) => ({ entryKey: e.key, label: e.label, name: e.name, date: e.date, amount: e.amountCents / 100 })),
+    entriesNote:
+      line.ledgerCandidates != null
+        ? undefined
+        : ctx.connection.status === "reconnect_required"
+          ? `${ctx.connection.name} needs reconnecting to ${ctx.connection.providerName}, so entries already there couldn't be checked.`
+          : `This line has not been checked against ${ctx.connection.providerName} yet.`,
     receipts: (line.attachments ?? []).map((a) => a.name),
     hasPaperwork: hasPaperwork(line),
     receiptRequests: requests.map((r) => ({ askedOf: r.assignee.name, status: r.status, askedOn: r.createdAt.toISOString().slice(0, 10) })),

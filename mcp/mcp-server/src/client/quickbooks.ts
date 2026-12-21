@@ -4,7 +4,6 @@ import { unwrapList } from "./unwrap.js";
 interface RawQbData {
   _id?: string;
   name?: string;
-  realmId?: string;
   role?: string;
   createdAt?: string;
   status?: string;
@@ -29,7 +28,6 @@ const toConnectionSummary = (raw: RawQbData) => ({
   name: raw.name,
   // Older connections carry no provider: those are QuickBooks (web: lib/accountingProvider.ts).
   software: (raw.provider as { name?: string } | undefined)?.name ?? "QuickBooks",
-  realmId: raw.realmId,
   role: raw.role,
   status: raw.status,
 });
@@ -42,20 +40,6 @@ export const listConnections = async (client: SavetrixClient): Promise<unknown> 
   // carrying {success:false,...} became "you have no QuickBooks companies".
   const connections = unwrapList<RawQbData>(res, ["connections"], "QuickBooks connections");
   return connections.map(toConnectionSummary);
-};
-
-export const getStatus = async (
-  client: SavetrixClient,
-  qbConnectionId: string,
-): Promise<unknown> => {
-  const res = await client.api.get("/quickbooks/status", {
-    headers: { "X-QB-Id": qbConnectionId },
-  });
-  const data = (res.data?.data ?? res.data ?? {}) as RawQbData;
-  return {
-    connected: Boolean(data.connected),
-    realmId: data.realmId ?? null,
-  };
 };
 
 export const getConnectUrl = async (
