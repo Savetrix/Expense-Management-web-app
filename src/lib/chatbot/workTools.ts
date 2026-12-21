@@ -10,7 +10,7 @@
 import { SAVETRIX_API_BASE_URL } from "@/lib/bankFeeds/config";
 import { accountNames, readLists, shownCurrencies } from "@/lib/bankFeeds/companyLists";
 import { refreshSuggestions, scoredUnderOldRules } from "@/lib/bankFeeds/suggest";
-import { authorizeBank } from "@/lib/bankFeeds/door";
+import { authorizeBank, staleNote } from "@/lib/bankFeeds/door";
 import { bankContext } from "@/lib/bankFeeds/http";
 import { postingServices } from "@/lib/bankFeeds/ledger";
 import { LedgerError } from "@/lib/bankFeeds/ledger/types";
@@ -98,6 +98,7 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
     currencyNote: noCurrency.length
       ? `No currency is known for lines from ${noCurrency.map((a) => `"${a}"`).join(", ")}: the account isn't linked to a ${ctx.connection.providerName} account, and the company's home currency isn't saved yet (it is read when ${ctx.connection.providerName} is connected). Don't guess one.`
       : undefined,
+    staleNote: staleNote(ctx.connection),
     note: total > LIST_MAX ? `Only the newest ${LIST_MAX} are listed; search narrows it, and the Bank Transactions screen shows them all.` : undefined,
   };
 }

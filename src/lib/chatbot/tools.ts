@@ -429,7 +429,10 @@ export async function summarizeSpend(
           notCounted: {
             count: skipped.length,
             // Status and date: a failed copy of a re-uploaded invoice otherwise reads like the counted one.
-            invoices: skipped.slice(0, 10).map((i) => `${getInvoiceTitle(i)} (${i.postedStatus ?? "unknown"}, ${i.extractedData?.invoiceDate || String(i.createdAt ?? "").slice(0, 10) || "no date"})`),
+            invoices: skipped.slice(0, 10).map((i) => {
+              const date = i.extractedData?.invoiceDate ? `invoice date ${i.extractedData.invoiceDate}` : i.createdAt ? `uploaded ${String(i.createdAt).slice(0, 10)}` : "no date";
+              return `${getInvoiceTitle(i)} (${i.postedStatus ?? "unknown"}, ${date})`;
+            }),
             reason: "The scan found no total or no currency on these, so they aren't in the totals. Check them on the Invoices screen.",
           },
         }

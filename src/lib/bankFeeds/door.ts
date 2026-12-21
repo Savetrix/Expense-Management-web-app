@@ -52,6 +52,12 @@ export interface CallerConnection {
   pageAccess: string[] | null;
 }
 
+/** While a company needs reconnecting, the chat reads ScanTrix's saved copies (live retest, 21 Dec). */
+export const staleNote = (c: Pick<CallerConnection, "name" | "status" | "providerName">): string | undefined =>
+  c.status === "reconnect_required"
+    ? `${c.name} needs reconnecting to ${c.providerName}. Until it is reconnected in ScanTrix, this is ScanTrix's saved copy and may be out of date, and nothing can be posted to ${c.providerName}.`
+    : undefined;
+
 export interface Caller {
   userId: string;
   accessToken: string;

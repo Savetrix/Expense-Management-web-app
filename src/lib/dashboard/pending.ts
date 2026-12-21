@@ -12,7 +12,7 @@
 import { SAVETRIX_API_BASE_URL, readBankConfig, readStoreConfig } from "@/lib/bankFeeds/config";
 import { readyDb, type Db } from "@/lib/bankFeeds/db";
 import { shownCurrencies } from "@/lib/bankFeeds/companyLists";
-import { authorizeBank, can, type CallerConnection } from "@/lib/bankFeeds/door";
+import { authorizeBank, can, staleNote, type CallerConnection } from "@/lib/bankFeeds/door";
 import { canOpenPage } from "@/lib/pageAccess";
 
 import { PENDING_ITEMS, type PendingCard, type PendingItem, type PendingKey } from "./cards";
@@ -267,7 +267,7 @@ export async function computePending(args: {
  */
 type ChatPendingItem = { title: string; ref: string | null; date: string | null; amount: number | null; currency: string | null };
 
-export async function pendingForChat(accessToken: string, qbConnectionId: string): Promise<{ items: { what: string; count: number | null; error: string | null; link: string; newest: ChatPendingItem[] }[] } | { error: string }> {
+export async function pendingForChat(accessToken: string, qbConnectionId: string): Promise<{ items: { what: string; count: number | null; error: string | null; link: string; newest: ChatPendingItem[] }[]; staleNote?: string; currencyNote?: string } | { error: string }> {
   const door = await authorizeBank(new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } }), "paperwork");
   if (!door.ok) return { error: door.error };
   const store = readStoreConfig();
@@ -279,7 +279,10 @@ export async function pendingForChat(accessToken: string, qbConnectionId: string
   }
   const bank = readBankConfig();
   const summary = await computePending({ db, accessToken, connection: door.connection, bankFeedsOn: bank.ok && bank.config.enabled, userId: door.caller.userId });
+  const noCurrency = summary.cards.some((c) => c.items.some((i) => i.amount != null && !i.currency));
   return {
+    staleNote: staleNote(door.connection),
+    currencyNote: noCurrency ? "Some items have no known currency (currency: null). Show the amount without a currency; don't guess one." : undefined,
     items: summary.cards.map((c) => ({
       what: PENDING_LABEL[c.key],
       count: c.count,
