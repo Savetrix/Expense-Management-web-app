@@ -165,6 +165,15 @@ test("a shared tool runs in the web app with the person's token and company, and
   mock.restore();
 });
 
+test("live test 21 Dec: a link to a ScanTrix screen is a full address, not an app path", async () => {
+  const { mock, mcpClient } = await connectWith((m) =>
+    m.onPost(`${ROUTE}get_pending_summary`).reply(200, { result: { items: [{ what: "Invoices to review", count: 7, link: "/invoices?type=pending" }] } }),
+  );
+  const result: any = await mcpClient.callTool({ name: "savetrix_get_pending_summary", arguments: {} });
+  assert.match(result.content[0].text, /"link": ?"https:\/\/web\.test\/invoices\?type=pending"/);
+  mock.restore();
+});
+
 test("a change answers with the preview and a token first, and runs only when called again with it", async () => {
   const { mock, mcpClient } = await connectWith((m) =>
     m.onPost(`${ROUTE}exclude_bank_line`).reply((config) => {

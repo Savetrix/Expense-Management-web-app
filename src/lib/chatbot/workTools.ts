@@ -9,6 +9,7 @@
 // prompt forbids showing them to the person.
 import { SAVETRIX_API_BASE_URL } from "@/lib/bankFeeds/config";
 import { accountNames, readLists, shownCurrencies } from "@/lib/bankFeeds/companyLists";
+import { refreshSuggestions, scoredUnderOldRules } from "@/lib/bankFeeds/suggest";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { bankContext } from "@/lib/bankFeeds/http";
 import { postingServices } from "@/lib/bankFeeds/ledger";
@@ -61,6 +62,8 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
     const re = { $regex: escapeRegex(search), $options: "i" };
     filter.$and = [{ $or: [{ description: re }, { payee: re }, { merchantName: re }, { counterpartyName: re }] }];
   }
+  // After a release the Bank screen scores old suggestions again on open; a chat or Claude list does the same.
+  if (await scoredUnderOldRules(ctx.db, qbConnectionId)) await refreshSuggestions(ctx.db, qbConnectionId);
   const [total, lines, names, lists] = await Promise.all([
     ctx.db.txns.countDocuments(filter),
     ctx.db.txns.find(filter).sort({ date: -1, _id: 1 }).limit(LIST_MAX).toArray(),
@@ -69,6 +72,7 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
   ]);
   const vendorName = new Map((lists?.vendors ?? []).map((v) => [v.id, v.name]));
   const currencyOf = await shownCurrencies(ctx.db, qbConnectionId, lines);
+  const noCurrency = [...new Set(lines.filter((l) => !currencyOf(l)).map((l) => l.accountLabel ?? "an account"))];
   return {
     searched: tab === "all" ? "every tab (each line's status says where it is)" : tab,
     total,
@@ -91,6 +95,9 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
         postFailed: l.postingStatus === "failed",
       };
     }),
+    currencyNote: noCurrency.length
+      ? `No currency is known for lines from ${noCurrency.map((a) => `"${a}"`).join(", ")}: the account isn't linked to a ${ctx.connection.providerName} account, and the company's home currency isn't saved yet (it is read when ${ctx.connection.providerName} is connected). Don't guess one.`
+      : undefined,
     note: total > LIST_MAX ? `Only the newest ${LIST_MAX} are listed; search narrows it, and the Bank Transactions screen shows them all.` : undefined,
   };
 }

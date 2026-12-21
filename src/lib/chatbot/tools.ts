@@ -428,7 +428,8 @@ export async function summarizeSpend(
       ? {
           notCounted: {
             count: skipped.length,
-            invoices: skipped.slice(0, 10).map(getInvoiceTitle),
+            // Status and date: a failed copy of a re-uploaded invoice otherwise reads like the counted one.
+            invoices: skipped.slice(0, 10).map((i) => `${getInvoiceTitle(i)} (${i.postedStatus ?? "unknown"}, ${i.extractedData?.invoiceDate || String(i.createdAt ?? "").slice(0, 10) || "no date"})`),
             reason: "The scan found no total or no currency on these, so they aren't in the totals. Check them on the Invoices screen.",
           },
         }

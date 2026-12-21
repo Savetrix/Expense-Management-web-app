@@ -192,7 +192,8 @@ export const registerSavetrixTools = (server, client, host = {}) => {
             }
             if (answer && answer.success === false)
                 throw new SharedToolRefusal(answer);
-            return JSON.parse(withMcpToolNames(JSON.stringify(result)));
+            // Links to ScanTrix screens are app paths in the web chat; here they need the full address.
+            return JSON.parse(withMcpToolNames(JSON.stringify(result)).replace(/"link":"\//g, `"link":"${c.webUrl}/`));
         }));
     }
     // ── Onboarding ────────────────────────────────────────────────────────
