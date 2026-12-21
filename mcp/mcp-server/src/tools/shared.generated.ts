@@ -236,7 +236,7 @@ export const SHARED_TOOLS: SharedTool[] = [
         },
         "email": {
           "type": "string",
-          "description": "The teammate's email, from savetrix_list_team_members."
+          "description": "The teammate's email or name, as in savetrix_list_team_members."
         },
         "note": {
           "type": "string",
