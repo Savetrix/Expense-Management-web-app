@@ -344,13 +344,13 @@ export const SHARED_TOOLS: SharedTool[] = [
   {
     "name": "list_bank_lines",
     "title": "List bank lines",
-    "description": "Bank lines on one tab of the Bank Transactions screen (newest 25; default To review, or every tab when you search), with their GL account and vendor if picked and, on lines still to review, ScanTrix's suggestion (kind expense, income, transfer, exclude or bill; GL account; vendor), how sure it is and why; null when it has nothing to suggest. description is the name shown (the payee when there is one); bankText is what the bank wrote, and a suggestion's reason is about the bank text. Search by payee or description, or filter by bank account. Use it before any other bank line tool.",
+    "description": "Bank lines on one tab of the Bank Transactions screen (newest 25; default To review, or every tab when you search), with their GL account and vendor if picked and, on lines still to review, ScanTrix's suggestion (kind expense, income, transfer, exclude or bill; GL account; vendor), how sure it is and why; null when it has nothing to suggest. description is the name shown (the payee, else the bank's merchant name, else the bank text); bankText is what the bank wrote, and a suggestion's reason is about the bank text. Search by payee or description, or filter by bank account. Use it before any other bank line tool.",
     "parameters": {
       "type": "object",
       "properties": {
         "search": {
           "type": "string",
-          "description": "Part of the payee or description, e.g. 'uber'."
+          "description": "Part of the name shown or the bank text, e.g. 'uber'."
         },
         "tab": {
           "type": "string",

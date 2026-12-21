@@ -396,6 +396,8 @@ test("item 14: subscription_my slots name the company, with no realmId or connec
     assert.equal(out.includes("qbConnectionId"), false);
     assert.match(out, /"name":"Sandbox Co"/);
     assert.match(out, /"unlockAt":"2026-12-22"/);
+    // Live test, 21 Dec: the backend's wrapper (success flag, message, status code) is left out.
+    assert.equal(out.includes("success"), false);
     mock.restore();
 });
 test("item 16: subscription_plans says the prices carry no currency code", async () => {

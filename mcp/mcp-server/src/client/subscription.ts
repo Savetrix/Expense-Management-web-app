@@ -5,7 +5,8 @@ const PRICES_NOTE = "ScanTrix's Plans page shows these prices with \"$\". The pl
 
 export const listPlans = async (client: SavetrixClient): Promise<unknown> => {
   const res = await client.api.get("/subscription/plans");
-  return { pricesNote: PRICES_NOTE, ...(res.data as object) };
+  const body = res.data as { data?: object };
+  return { pricesNote: PRICES_NOTE, ...(body?.data ?? body) };
 };
 
 type Slot = { name?: string; locked?: boolean; lockedAt?: string | null; unlockAt?: string | null };
@@ -15,7 +16,8 @@ export const getMySubscription = async (client: SavetrixClient): Promise<unknown
   const res = await client.api.get("/subscription");
   const body = res.data as { data?: { slots?: Slot[] } };
   const sub = body?.data;
-  if (!sub || !Array.isArray(sub.slots)) return body;
+  // The plan itself, without the backend's wrapper (success flag, message, status code).
+  if (!sub || !Array.isArray(sub.slots)) return sub ?? body;
   const slots = sub.slots.map(({ name, locked, lockedAt, unlockAt }) => ({ name, locked, lockedAt, unlockAt }));
-  return { ...body, data: { ...sub, slots } };
+  return { ...sub, slots };
 };

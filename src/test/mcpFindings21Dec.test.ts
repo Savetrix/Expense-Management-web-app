@@ -7,7 +7,7 @@ import axios from "axios";
 
 import { __closeBankDbForTests, type Db } from "../lib/bankFeeds/db";
 import { __resetBankDoorForTests } from "../lib/bankFeeds/door";
-import { looksLikeTransfer, refreshSuggestions } from "../lib/bankFeeds/suggest";
+import { looksLikeTransfer, refreshSuggestions, SCORING_RULES } from "../lib/bankFeeds/suggest";
 import { importCsv } from "../lib/bankFeeds/transactions";
 import { getBankLine, syncBankAccount } from "../lib/chatbot/bankTools";
 import { getMyProfile, listVendors, summarizeSpend } from "../lib/chatbot/tools";
@@ -44,6 +44,8 @@ describe("item 7b: spend never sums a missing currency or a missing total silent
     assert.deepEqual(result.groups.find((g) => g.key === "2026-10")?.totals, [{ currency: "CAD", total: 89.4, count: 1 }]);
     assert.deepEqual(result.groups.find((g) => g.key === "2026-11")?.totals, [{ currency: "CAD", total: 10, count: 1 }]);
     assert.equal(result.notCounted?.count, 1);
+    // Live test, 21 Dec: a failed copy of an invoice read like the one that was counted. Status and date tell them apart.
+    assert.match(String((result.notCounted as unknown as { invoices: string[] }).invoices[0]), /failed.*2026-11-02/);
   });
 });
 
@@ -143,7 +145,7 @@ describe("21 Dec findings, on the database", { skip: DB_URL ? false : "BANK_TEST
 
   it("item 2: the list shows the bank text next to the payee; the reason says it is about the bank text", async () => {
     const ids = await seed();
-    await db.txns.updateOne({ _id: ids.google }, { $set: { payee: "Andrew Haberbosch", suggestion: { kind: "expense", glAccountId: "gl-2", confidence: "low", reason: "Similar to GOOGLE *WORKSPACE GSUITE.", step: "similar" } } });
+    await db.txns.updateOne({ _id: ids.google }, { $set: { payee: "Andrew Haberbosch", suggestion: { kind: "expense", glAccountId: "gl-2", confidence: "low", reason: "Similar to GOOGLE *WORKSPACE GSUITE.", step: "similar", rules: SCORING_RULES } } });
     const row = (await list()).find((l) => l.id === ids.google)!;
     assert.equal(row.description, "Andrew Haberbosch");
     assert.equal(row.bankText, "GOOGLE *WORKSPACE GSUITE");
@@ -244,5 +246,20 @@ describe("21 Dec findings, on the database", { skip: DB_URL ? false : "BANK_TEST
     await db.txns.updateOne({ _id: ids.google }, { $set: { payee: "A. Person", suggestion: { kind: "expense", confidence: "low", reason: "Similar to GOOGLE *WORKSPACE GSUITE.", step: "similar" } } });
     assert.equal((await list()).find((l) => l.id === ids.google)?.suggestion ?? null, null);
     assert.equal((await detail(ids.google)).suggestion ?? null, null);
+  });
+
+  it("live test: lines scored under older rules are scored again before the list is read", async () => {
+    const ids = await seed();
+    await db.txns.updateOne({ _id: ids.transfer }, { $set: { suggestion: { kind: null, confidence: "low", reason: "New payee.", step: "history", rules: 3 } } });
+    const row = (await list()).find((l) => l.id === ids.transfer);
+    assert.equal(row?.suggestion?.kind, "transfer");
+  });
+
+  it("live test: when a line's currency can't be known, the list says why", async () => {
+    await seed();
+    await db.companyLists.updateOne({ _id: QB }, { $unset: { homeCurrency: "" } });
+    const out = (await listBankLines(TOKEN, QB, {})) as { lines: ListLine[]; currencyNote?: string };
+    assert.equal(out.lines[0].currency ?? null, null);
+    assert.match(String(out.currencyNote), /Imported file/);
   });
 });
