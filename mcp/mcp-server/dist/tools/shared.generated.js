@@ -351,7 +351,7 @@ export const SHARED_TOOLS = [
                         "excluded",
                         "all"
                     ],
-                    "description": "Which tab. Default to_review."
+                    "description": "Which lines. Default to_review. transfer and excluded are both on the screen's one 'Transfers / Excluded' tab. A line's status ready means a person pressed Post and it isn't sent yet; coding a line alone keeps it to_review."
                 },
                 "account": {
                     "type": "string",

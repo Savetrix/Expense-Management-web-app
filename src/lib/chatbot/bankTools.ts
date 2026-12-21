@@ -155,7 +155,13 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
   // Bills this line may pay: the screen's Match list (matching.ts), money out only.
   let bills: Record<string, unknown>[] | null = null;
   let billsNote: string | undefined;
-  if (reviewing && line.amountCents < 0 && can(ctx.connection.role, "code")) {
+  const provider = ctx.connection.providerName;
+  // Every null says why (21 Dec): an unexplained null read as "no bills".
+  if (!reviewing) billsNote = "Only lines still to review are matched to bills.";
+  else if (line.amountCents >= 0) billsNote = "Only money going out pays a bill.";
+  else if (!can(ctx.connection.role, "code")) billsNote = "Your role can't match lines to bills.";
+  else if (ctx.connection.status === "reconnect_required") billsNote = `${ctx.connection.name} needs reconnecting to ${provider}, so its bills can't be read. Reconnect it in ScanTrix.`;
+  else {
     try {
       const [invoices, ledgerBills, matched] = await Promise.all([
         loadInvoices().then((all) => all.filter((i) => ["pending", "auto", "manual"].includes(String(i.postedStatus)))),
@@ -178,7 +184,7 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
         inAccountingSoftware: Boolean(c.billId),
       }));
     } catch {
-      billsNote = `The bills couldn't be read from ${ctx.connection.providerName} just now.`;
+      billsNote = `The bills couldn't be read from ${provider}. Try again in a few minutes.`;
     }
   }
 

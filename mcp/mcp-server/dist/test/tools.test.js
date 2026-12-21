@@ -248,3 +248,15 @@ test("get_started names the company and says when it needs reconnecting; connect
     assert.deepEqual(JSON.parse(list.content[0].text).map((c) => c.software), ["QuickBooks", "Xero"]);
     mock.restore();
 });
+test("qb_status names the company, its status and what to do, without the realm id", async () => {
+    const { mock, mcpClient } = await connectWith(() => { });
+    mock.onGet("/qb-connections").reply(200, { data: { connections: [{ _id: "qb-1", name: "Sandbox Co", status: "reconnect_required", realmId: "9341" }] } });
+    mock.onGet("/quickbooks/status").reply(200, { data: { connected: false, realmId: null } });
+    const r = await mcpClient.callTool({ name: "savetrix_qb_status", arguments: { qbConnectionId: "qb-1" } });
+    const body = JSON.parse(r.content[0].text);
+    assert.equal(body.company, "Sandbox Co");
+    assert.equal(body.status, "reconnect_required");
+    assert.match(body.whatToDo, /reconnect/i);
+    assert.equal("realmId" in body, false);
+    mock.restore();
+});

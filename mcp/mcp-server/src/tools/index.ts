@@ -347,12 +347,23 @@ export const registerSavetrixTools = (
   // ── Companies ─────────────────────────────────────────────────────────
   server.registerTool("savetrix_qb_status", {
     ...meta("QuickBooks status", READ_QB),
-    description: "Show the connection status for the active QuickBooks company.",
+    description: "Show the company's connection status: its name, its accounting software, whether it needs reconnecting, and what to do.",
     inputSchema: S.qbScopedSchema,
   }, run(async (c) => {
     const id = await c.resolveQbId();
-    if (!id) return { connected: false, message: "No active QuickBooks connection." };
-    return quickbooksClient.getStatus(c, id);
+    if (!id) return { connected: false, message: "No company is connected yet. Connect QuickBooks or Xero in ScanTrix." };
+    // The company's own status (qb_connections), not /quickbooks/status, which
+    // says only connected:false for a company that needs reconnecting (21 Dec).
+    const company = ((await quickbooksClient.listConnections(c)) as ConnectionSummary[]).find((x) => x.id === id);
+    if (!company) return { connected: false, message: "That company isn't on this account. Run savetrix_qb_connections." };
+    const connected = company.status === "active";
+    return {
+      company: company.name,
+      software: company.software,
+      status: company.status,
+      connected,
+      whatToDo: connected ? "Nothing: it is connected." : `Open ScanTrix and reconnect ${company.name} to ${company.software}. Until then, what ScanTrix shows may be out of date and nothing can be sent to ${company.software}.`,
+    };
   }));
 
   server.registerTool("savetrix_qb_connections", {

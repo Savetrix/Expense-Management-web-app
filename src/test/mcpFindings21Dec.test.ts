@@ -9,8 +9,8 @@ import { __closeBankDbForTests, type Db } from "../lib/bankFeeds/db";
 import { __resetBankDoorForTests } from "../lib/bankFeeds/door";
 import { looksLikeTransfer, refreshSuggestions } from "../lib/bankFeeds/suggest";
 import { importCsv } from "../lib/bankFeeds/transactions";
-import { getBankLine } from "../lib/chatbot/bankTools";
-import { summarizeSpend } from "../lib/chatbot/tools";
+import { getBankLine, syncBankAccount } from "../lib/chatbot/bankTools";
+import { getMyProfile, summarizeSpend } from "../lib/chatbot/tools";
 import { listBankLines } from "../lib/chatbot/workTools";
 import { BANK_TEST_DB_NAME, clearBankTestData, openTestDb, resetBankTestDatabase } from "./helpers/bankTestDb";
 
@@ -54,11 +54,12 @@ const ME = "user-findings";
 const TOKEN = `h.${Buffer.from(JSON.stringify({ sub: ME })).toString("base64url")}.s`;
 const QB = "qb-findings";
 
-function stubBackend() {
+function stubBackend(status = "active") {
+  __resetBankDoorForTests();
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     if (url.pathname.endsWith("/qb-connections")) {
-      return new Response(JSON.stringify({ success: true, data: { connections: [{ _id: QB, name: "Findings Co", status: "active", role: "accountant" }] } }), { status: 200, headers: { "Content-Type": "application/json" } });
+      return new Response(JSON.stringify({ success: true, data: { connections: [{ _id: QB, name: "Findings Co", status, role: "accountant" }] } }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
@@ -152,5 +153,44 @@ describe("21 Dec findings, on the database", { skip: DB_URL ? false : "BANK_TEST
     const ids = await seed();
     assert.equal((await list()).find((l) => l.id === ids.uber)?.currency, "CAD");
     assert.equal((await detail(ids.uber)).currency, "CAD");
+  });
+
+  // ── Phase 2 ──
+
+  it("item 8: Sync now on a bank that needs its sign-in says so, without asking the bank", async () => {
+    await db.items.insertOne({ _id: "item-r", qbConnectionId: QB, institutionName: "Capital One", status: "login_required", removedAt: null, syncLeaseUntil: null, lastSyncedAt: null, historicalUpdateComplete: true } as never);
+    await db.accounts.insertOne({ _id: "acc-r", qbConnectionId: QB, itemId: "item-r", plaidAccountId: "p-r", name: "Plaid Checking", mask: "0000", type: "depository", subtype: "checking", currency: "usd", removedAt: null } as never);
+    const r = (await syncBankAccount(TOKEN, QB, { accountName: "Plaid Checking" })) as Record<string, unknown>;
+    assert.equal(r.success, false);
+    assert.match(String(r.message), /sign-in again/);
+  });
+
+  it("item 9: a company that needs reconnecting says so for bills; a line not checked for bills says why", async () => {
+    const ids = await seed();
+    stubBackend("reconnect_required");
+    const out = await detail(ids.uber);
+    assert.equal(out.billsItMayPay, null);
+    assert.match(String(out.billsNote), /needs reconnecting/);
+    assert.doesNotMatch(String(out.billsNote), /just now/);
+    const moneyIn = await detail(ids.refund);
+    assert.equal(moneyIn.billsItMayPay, null);
+    assert.match(String(moneyIn.billsNote), /money going out/i);
+    await db.txns.updateOne({ _id: ids.google }, { $set: { status: "ready", glAccountId: "gl-1" } });
+    assert.match(String((await detail(ids.google)).billsNote), /still to review/i);
+  });
+
+  it("item 13: a paid plan shows no trial date; a trial does", async () => {
+    const originalGet = axios.get;
+    const plan = { planName: "Enterprise", status: "active", trialEndsAt: "2026-08-04T00:00:00.000Z" };
+    axios.get = (async (url: string) => (url.endsWith("/subscription") ? { data: { data: plan } } : { data: { data: { members: [] } } })) as typeof axios.get;
+    try {
+      const paid = (await getMyProfile(TOKEN, QB)) as { plan: Record<string, unknown> };
+      assert.equal("trialEndsAt" in paid.plan, false);
+      Object.assign(plan, { planName: "Trial", status: "trialing" });
+      const trial = (await getMyProfile(TOKEN, QB)) as { plan: Record<string, unknown> };
+      assert.equal(trial.plan.trialEndsAt, "2026-08-04T00:00:00.000Z");
+    } finally {
+      axios.get = originalGet;
+    }
   });
 });

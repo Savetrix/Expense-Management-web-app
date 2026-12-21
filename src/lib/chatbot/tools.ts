@@ -887,6 +887,8 @@ async function readMembers(accessToken: string, qbConnectionId: string) {
   ];
 }
 
+const isTrial = (p: { planName?: string; status?: string }) => /trial/i.test(p.planName ?? "") || /trial/i.test(p.status ?? "");
+
 export async function getMyProfile(accessToken: string, qbConnectionId: string): Promise<unknown> {
   const door = await authorizeBank(new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } }), "paperwork");
   if (!door.ok) return { error: door.error };
@@ -903,7 +905,8 @@ export async function getMyProfile(accessToken: string, qbConnectionId: string):
     company: door.connection.name,
     roleOnThisCompany: door.connection.role,
     accountingSoftware: door.connection.providerName,
-    plan: plan ? { name: plan.planName ?? null, status: plan.status ?? null, trialEndsAt: plan.trialEndsAt ?? null } : null,
+    // A trial date only on a trial: a paid plan keeps its old trial date in the data (21 Dec).
+    plan: plan ? { name: plan.planName ?? null, status: plan.status ?? null, ...(isTrial(plan) ? { trialEndsAt: plan.trialEndsAt ?? null } : {}) } : null,
     note: "To change your name, email or password, open your Profile page. Plans are changed on the Plans page, not in the chat.",
   };
 }
