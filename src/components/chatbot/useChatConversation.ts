@@ -73,16 +73,17 @@ export function useChatConversation(companyName?: string, onChanged?: () => void
     streamingRef.current = false;
     stopRef.current = null;
     setStep(null);
-    if (confirm) void confirmPending(confirm.description, confirm.ticket);
+    if (confirm) void confirmPending(confirm.description, confirm.ticket, confirm.preview);
     else if (opts.userConfirmed) onChanged?.();
   };
 
   // The model always ends a pending destructive action's explanation with
   // CONFIRM_MARKER (systemPrompt.ts); showing it as a real dialog means a tap
   // the person can trust, not a typed "yes".
-  const confirmPending = async (assistantText: string, confirmationToken?: string) => {
-    // Split/join: the multi-round stream sometimes repeats the sentence.
-    const description = assistantText.split(CONFIRM_MARKER).join("").replace(/\n{3,}/g, "\n\n").trim();
+  const confirmPending = async (assistantText: string, confirmationToken?: string, preview?: string) => {
+    // ScanTrix's own "what will change" (preview.ts) when the server sent it;
+    // else the model's words. Split/join: the stream sometimes repeats the sentence.
+    const description = preview ?? assistantText.split(CONFIRM_MARKER).join("").replace(/\n{3,}/g, "\n\n").trim();
     const confirmed = await confirmDialog({
       title: "Confirm this action",
       message: description || "This action can't be undone.",

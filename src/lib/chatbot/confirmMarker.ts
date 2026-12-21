@@ -17,9 +17,33 @@ export const CONSENT_FRAME_SUFFIX = "\u001f";
 
 const CONSENT_FRAME_RE = new RegExp(`${CONSENT_FRAME_PREFIX}([^${CONSENT_FRAME_SUFFIX}]*)${CONSENT_FRAME_SUFFIX}`);
 
+// 17 Dec: the server's own "what will change" text travels in the same frame,
+// after a U+001D, as base64url, so the Confirm dialog shows ScanTrix's words
+// rather than the model's.
+const PREVIEW_SEPARATOR = "\u001d";
+
+/** The frame the chat route appends: the ticket, and the preview when there is one. */
+export function consentFrame(ticket: string, preview?: string): string {
+  const base64url = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const encoded = preview ? `${PREVIEW_SEPARATOR}${base64url(preview.slice(0, 4000))}` : "";
+  return `${CONSENT_FRAME_PREFIX}${ticket}${encoded}${CONSENT_FRAME_SUFFIX}`;
+}
+
 /** The consent ticket from a reply, if the server attached one. */
 export function extractConsentTicket(text: string): string | undefined {
-  return CONSENT_FRAME_RE.exec(text)?.[1] || undefined;
+  return CONSENT_FRAME_RE.exec(text)?.[1]?.split(PREVIEW_SEPARATOR)[0] || undefined;
+}
+
+/** ScanTrix's "what will change" text from a reply, if the server attached one. */
+export function extractConsentPreview(text: string): string | undefined {
+  const encoded = CONSENT_FRAME_RE.exec(text)?.[1]?.split(PREVIEW_SEPARATOR)[1];
+  if (!encoded) return undefined;
+  try {
+    const bytes = Uint8Array.from(atob(encoded.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes) || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

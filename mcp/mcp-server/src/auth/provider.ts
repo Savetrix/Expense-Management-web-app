@@ -11,11 +11,7 @@ import type {
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { Config } from "../config.js";
 import { createClientForLogin, createClientForTokens } from "../client/savetrixClient.js";
-import {
-  InvalidClientMetadataError,
-  InvalidGrantError,
-  InvalidTokenError,
-} from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidClientMetadataError, InvalidGrantError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { decodeJwt } from "jose";
 import { encryptToken, decryptToken } from "./tokens.js";
 
@@ -43,7 +39,7 @@ export interface SavetrixSession {
   st_rt: string; // Savetrix refresh token
   userId?: string;
   email?: string;
-  user?: unknown; // full raw /auth/login response payload, for savetrix_account_info
+  user?: unknown; // full raw /auth/login response payload, kept with the session
 }
 
 interface CodePayload extends SavetrixSession {
@@ -72,7 +68,15 @@ export interface LoginRequest {
 // code to whoever registered the client.
 const CLAUDE_REDIRECT_HOSTS = new Set(["claude.ai", "claude.com"]);
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+// The exact callbacks of the other apps the "Connect your AI app" dialog lists
+// (ChatGPT, Cursor, VS Code on the web); each is the app's own address.
+const OTHER_APP_REDIRECTS = new Set([
+  "https://chatgpt.com/connector_platform_oauth_redirect",
+  "cursor://anysphere.cursor-mcp/oauth/callback",
+  "https://vscode.dev/redirect",
+]);
 export const isAllowedRedirectUri = (raw: string): boolean => {
+  if (OTHER_APP_REDIRECTS.has(raw)) return true;
   let url: URL;
   try {
     url = new URL(raw);
@@ -115,7 +119,7 @@ export class SavetrixOAuthProvider implements OAuthServerProvider {
           !client.redirect_uris.every((u) => isAllowedRedirectUri(String(u)))
         ) {
           throw new InvalidClientMetadataError(
-            "redirect_uris must be Claude's callback (claude.ai / claude.com) or a localhost address.",
+            "redirect_uris must be Claude's callback (claude.ai / claude.com), another listed AI app's callback, or a localhost address.",
           );
         }
         const clientId = await encryptToken(

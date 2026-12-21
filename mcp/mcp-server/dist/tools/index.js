@@ -1,17 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createClient } from "../client/savetrixClient.js";
 import { UpstreamPayloadError } from "../client/unwrap.js";
-import { requireConfirm } from "./gates.js";
 import * as S from "./schemas.js";
-import * as authClient from "../client/auth.js";
 import * as invoicesClient from "../client/invoices.js";
-import * as vendorsClient from "../client/vendors.js";
-import * as accountsClient from "../client/accounts.js";
-import * as taxcodesClient from "../client/taxcodes.js";
-import * as teamClient from "../client/team.js";
-import * as pendingClient from "../client/pending.js";
 import * as quickbooksClient from "../client/quickbooks.js";
 import * as subscriptionClient from "../client/subscription.js";
+import { callSharedTool } from "../client/agentTools.js";
+import { mcpName, SHARED_TOOLS, toShape, withMcpToolNames } from "./sharedTools.js";
 const text = (value) => ({
     content: [{ type: "text", text: JSON.stringify(value, null, 2) }],
 });
@@ -60,11 +55,11 @@ const authGuidance = async (client, error) => {
     const status = error?.response?.status;
     const web = client.webUrl;
     // 1. Not signed in.
-    if (!client.getAccessToken() || status === 401 || /log ?in|unauthor|token|session expired/i.test(msg)) {
+    if (!client.getAccessToken() || status === 401 || /log ?in|sign(ed)? ?in|unauthor|token|session (has )?expired/i.test(msg)) {
         return [
-            "## Sign in required 🔒",
-            `1. Open **[${web}](${web}/)** to sign up or reset your password.`,
-            "2. Then run **savetrix_login** with your email and password.",
+            "## Sign in again",
+            "Your ScanTrix sign-in has ended. Disconnect and reconnect ScanTrix in your AI app's connector settings, then try again.",
+            `Need an account? Open [${web}](${web}/).`,
         ].join("\n");
     }
     // 2. Signed in, but no active QuickBooks company connected.
@@ -80,10 +75,10 @@ const authGuidance = async (client, error) => {
         }
         catch { /* fall back to tool */ }
         return [
-            "## Connect QuickBooks 🔗",
-            "This action needs an active QuickBooks connection.",
+            "## Connect QuickBooks or Xero",
+            "This needs a company connected to ScanTrix.",
             url
-                ? `👉 **[Authorize QuickBooks](${url})** in your browser, then run **savetrix_qb_connections**.`
+                ? `Open **[Authorize QuickBooks](${url})** in your browser, then run **savetrix_qb_connections**. For Xero, connect it in ScanTrix.`
                 : "Run **savetrix_qb_connect** to get your authorization link.",
         ].join("\n");
     }
@@ -105,7 +100,8 @@ const applyQbOverride = (client, args) => {
 const withClient = (client) => (fn) => async (args) => {
     applyQbOverride(client, args);
     try {
-        return text(await fn(client, args));
+        const value = await fn(client, args);
+        return isReady(value) ? value : text(value);
     }
     catch (error) {
         // An upstream payload failure already carries the backend's own words
@@ -114,14 +110,35 @@ const withClient = (client) => (fn) => async (args) => {
         // ("QuickBooks token revoked" matches authGuidance's regex).
         if (error instanceof UpstreamPayloadError)
             return failText(error.toResult());
+        if (error instanceof SharedToolRefusal)
+            return failText(JSON.parse(withMcpToolNames(JSON.stringify(error.answer))));
         const guide = await authGuidance(client, error);
         if (guide)
             return failMd(guide);
-        return failText({
-            success: false,
-            message: error instanceof Error ? error.message : String(error),
-        });
+        console.error("[mcp] tool failed:", error);
+        return failText({ success: false, message: friendlyMessage(error) });
     }
+};
+/**
+ * A plain sentence for a failed call. The raw error (stack, upstream body, URLs,
+ * key fragments) stays in the server log; a short plain backend message is kept.
+ */
+export const friendlyMessage = (error) => {
+    const status = error?.response?.status;
+    const body = error?.response?.data;
+    const said = typeof body?.message === "string" ? body.message : typeof body?.error === "string" ? body.error : "";
+    if (said && said.length <= 180 && status !== undefined && status < 500 && !/sk-|api key|stack|exception|ECONN|https?:\/\//i.test(said)) {
+        return said;
+    }
+    if (status === 403)
+        return "You don't have permission to do this in this company.";
+    if (status === 404)
+        return "ScanTrix couldn't find that. It may have been removed. Check the name or list again.";
+    if (status === 429)
+        return "Too many requests just now. Wait a minute and try again.";
+    if (status !== undefined && status >= 400 && status < 500)
+        return "ScanTrix couldn't do that with these details. Check them and try again.";
+    return "ScanTrix couldn't finish that just now. Try again in a minute, or contact support if it keeps happening.";
 };
 /** Guidance shown whenever a remote upload needs a real transport. */
 const uploadHelp = async (host) => {
@@ -151,167 +168,89 @@ export const registerSavetrixTools = (server, client, host = {}) => {
     // so it is dropped from the advertised schema AND refused at runtime.
     const isRemote = Boolean(host.createUploadLink);
     const uploadSchema = (isRemote ? S.invoiceUploadRemoteSchema : S.invoiceUploadSchema);
+    // ── The dashboard chat's tools (17 Dec) ───────────────────────────────
+    // One set of tools for the chat and for Claude: each runs in the web app
+    // (POST /api/agent/tools/:name) with the same checks, the same "what will
+    // change" preview and yes before any change, and the same "via Claude" log.
+    for (const tool of SHARED_TOOLS) {
+        const hints = tool.write
+            ? tool.confirm
+                ? { ...DESTRUCTIVE_QB, idempotent: false }
+                : WRITE_QB
+            : READ_QB;
+        server.registerTool(mcpName(tool), {
+            ...meta(tool.title, hints),
+            description: tool.description,
+            inputSchema: { ...toShape(tool.parameters), ...S.qbScopedSchema.shape },
+        }, run(async (c, a) => {
+            const { qbConnectionId: _company, ...args } = a;
+            const result = await callSharedTool(c, tool.name, args);
+            const answer = result;
+            if (answer?.confirmationRequired && answer.confirmationToken) {
+                // Not a failure: ScanTrix is waiting for the person's yes.
+                return confirmationNeeded(mcpName(tool), answer.preview ?? "", answer.confirmationToken);
+            }
+            if (answer && answer.success === false)
+                throw new SharedToolRefusal(answer);
+            return JSON.parse(withMcpToolNames(JSON.stringify(result)));
+        }));
+    }
     // ── Onboarding ────────────────────────────────────────────────────────
     server.registerTool("savetrix_get_started", {
-        ...meta("Get started / sign in", READ_QB),
-        description: "Show a step-by-step onboarding guide with clickable links to sign in to ScanTrix (scantrix.ai) and connect QuickBooks. Call this first if you are not sure whether you are logged in or connected.",
-        inputSchema: S.confirmSchema.omit({ confirm: true }),
-    }, async () => {
-        const loggedIn = Boolean(client.getAccessToken());
+        ...meta("Get started", READ_QB),
+        description: "Show what ScanTrix can do here and whether the company (QuickBooks or Xero) is connected and up to date. Call it first if you are not sure what to do.",
+        inputSchema: S.qbScopedSchema,
+    }, async (a) => {
+        applyQbOverride(client, a);
         const web = client.webUrl;
-        let qbConnected = false;
-        let qbUrl;
-        if (loggedIn) {
-            try {
-                const id = await client.resolveQbId();
-                qbConnected = Boolean(id);
-            }
-            catch { /* ignore */ }
-            if (!qbConnected) {
-                try {
-                    qbUrl = await quickbooksClient.getConnectUrl(client);
-                }
-                catch { /* surface generic step below */ }
-            }
+        let picked;
+        try {
+            const id = await client.resolveQbId();
+            if (id)
+                picked = (await quickbooksClient.listConnections(client)).find((c) => c.id === id);
         }
-        const step1 = loggedIn
-            ? "✅ **Signed in to ScanTrix.**"
-            : [
-                "**1. Sign in to ScanTrix**",
-                `   • Open **[${web}](${web}/)** to sign in or create an account.`,
-                "   • Then log in here by running the **savetrix_login** tool with your email and password.",
-            ].join("\n");
-        const step2 = !loggedIn
-            ? "**2. Connect QuickBooks** — available after you sign in."
-            : qbConnected
-                ? "✅ **QuickBooks connected.** You can list invoices, vendors, GL accounts, and post bills."
-                : [
-                    "**2. Connect QuickBooks**",
-                    qbUrl
-                        ? `   • Open **[Authorize QuickBooks](${qbUrl})** in your browser and approve access.`
-                        : "   • Run the **savetrix_qb_connect** tool to get your authorization link.",
-                    "   • After authorizing, run **savetrix_qb_connections** to confirm the company appears.",
-                ].join("\n");
-        const links = [
-            `🌐 Web app: **[${web}](${web}/)**`,
-            loggedIn && qbUrl ? `🔗 Connect QuickBooks: **[Authorize](${qbUrl})**` : undefined,
-        ].filter(Boolean).join("   ·   ");
-        const account = loggedIn
-            ? "Signed in. Run **savetrix_logout** to sign out, or **savetrix_login** to switch accounts."
-            : "Not signed in. Run **savetrix_login** with your email and password.";
+        catch { /* treated as not connected */ }
+        let qbUrl;
+        if (!picked) {
+            try {
+                qbUrl = await quickbooksClient.getConnectUrl(client);
+            }
+            catch { /* generic step below */ }
+        }
+        const company = picked
+            ? picked.status === "active"
+                ? `**${picked.name}** (${picked.software}) is connected.`
+                : `**${picked.name}** (${picked.software}) needs reconnecting: open [ScanTrix](${web}/) and reconnect it. Until then, what ScanTrix shows may be out of date and nothing can be sent to ${picked.software}.`
+            : qbUrl
+                ? `No company is connected yet. Open **[Authorize QuickBooks](${qbUrl})**, or connect Xero in [ScanTrix](${web}/), then run **savetrix_qb_connections**.`
+                : `No company is connected yet. Connect QuickBooks or Xero in [ScanTrix](${web}/), then run **savetrix_qb_connections**.`;
         return md([
-            "# ScanTrix — Get Started",
+            "# ScanTrix",
             "",
-            links,
+            "You are signed in.",
+            company,
             "",
-            step1,
+            "Try: \"What's pending today?\", \"Show my bank lines to review\", \"How much did I spend this month?\", \"Approve Priya's claim\".",
+            "Every change shows what will change first and waits for your yes.",
             "",
-            step2,
-            "",
-            "---",
-            `**Account:** ${account}`,
-            "Once signed in and connected, try: `savetrix_invoice_list`, `savetrix_vendor_list`, or upload a receipt with `savetrix_invoice_upload`.",
+            `Web app: [${web}](${web}/)`,
         ].join("\n"));
     });
-    // ── Auth / account ────────────────────────────────────────────────────
-    server.registerTool("savetrix_login", {
-        ...meta("Login to ScanTrix", WRITE),
-        description: "Log in to the ScanTrix invoice app with email and password. Sign up or reset a password at scantrix.ai. Required before any data operation if SAVETRIX_EMAIL/SAVETRIX_PASSWORD are not configured.",
-        inputSchema: S.loginSchema,
-    }, async (a) => {
-        try {
-            const payload = await client.login(a.email, a.password);
-            const user = payload?.data?.user;
-            const name = user?.firstName ? ` ${user.firstName}` : "";
-            const web = client.webUrl;
-            let qbConnected = false;
-            let qbUrl;
-            try {
-                qbConnected = Boolean(await client.resolveQbId());
-            }
-            catch { /* ignore */ }
-            if (!qbConnected) {
-                try {
-                    qbUrl = await quickbooksClient.getConnectUrl(client);
-                }
-                catch { /* ignore */ }
-            }
-            const next = qbConnected
-                ? "✅ QuickBooks is connected — try `savetrix_invoice_list` or `savetrix_vendor_list`."
-                : [
-                    "**Next: connect QuickBooks**",
-                    qbUrl
-                        ? `👉 **[Authorize QuickBooks](${qbUrl})** in your browser, then run **savetrix_qb_connections**.`
-                        : "Run **savetrix_qb_connect** to get your authorization link.",
-                ].join("\n");
-            return md([
-                `## Signed in${name} ✅`,
-                `Account: **${user?.email ?? a.email}**   ·   Web app: [${web}](${web}/)`,
-                "",
-                next,
-                "",
-                "To switch accounts, run **savetrix_logout** then **savetrix_login** again.",
-            ].join("\n"));
-        }
-        catch (error) {
-            return failMd([
-                "## Sign-in failed ❌",
-                error instanceof Error ? error.message : String(error),
-                "",
-                `Check your email/password, or sign up / reset at [${client.webUrl}](${client.webUrl}/).`,
-            ].join("\n"));
-        }
-    });
     server.registerTool("savetrix_logout", {
-        ...meta("Logout", WRITE),
-        description: "Sign out of the current ScanTrix session and clear stored tokens. Safe to call any time; run savetrix_login to sign back in.",
+        ...meta("Sign out", WRITE),
+        description: "Sign out of ScanTrix here. To use ScanTrix again, reconnect it in your AI app's connector settings.",
         inputSchema: S.confirmSchema.omit({ confirm: true }),
     }, async () => {
         try {
             await client.logout();
-            const web = client.webUrl;
-            return md([
-                "## Signed out ✅",
-                "Your session and stored tokens were cleared.",
-                "",
-                `Sign back in with **savetrix_login**, or open [${web}](${web}/).`,
-            ].join("\n"));
+            return md("## Signed out\nReconnect ScanTrix in your AI app's connector settings to use it again.");
         }
         catch (error) {
-            return failText({
-                success: false,
-                message: error instanceof Error ? error.message : String(error),
-            });
+            console.error("[mcp] logout failed:", error);
+            return failText({ success: false, message: friendlyMessage(error) });
         }
     });
-    server.registerTool("savetrix_account_info", {
-        ...meta("Account info", READ),
-        description: "Show which user the server is currently acting as.",
-        inputSchema: S.confirmSchema.omit({ confirm: true }),
-    }, run((c) => {
-        const session = c.session.load();
-        const user = session.user?.data?.user;
-        return Promise.resolve({
-            loggedIn: Boolean(c.getAccessToken()),
-            user: user ?? null,
-        });
-    }));
-    server.registerTool("savetrix_account_update_profile", {
-        ...meta("Update profile", DESTRUCTIVE),
-        description: "Update the logged-in user's firstName, lastName, or phone.",
-        inputSchema: S.updateProfileSchema,
-    }, run((c, a) => authClient.updateProfile(c, a)));
-    // ── Invoices ──────────────────────────────────────────────────────────
-    server.registerTool("savetrix_invoice_list", {
-        ...meta("List invoices", READ),
-        description: "List invoices for the active QuickBooks connection, with pagination.",
-        inputSchema: S.invoiceListSchema,
-    }, run((c, a) => invoicesClient.listInvoices(c, a)));
-    server.registerTool("savetrix_invoice_get", {
-        ...meta("Get invoice", READ),
-        description: "Fetch the full details of a single invoice by its id.",
-        inputSchema: S.invoiceIdSchema,
-    }, run((c, a) => invoicesClient.getInvoice(c, a.invoiceId)));
+    // ── Invoice upload (a file needs a browser upload link) ──────────────
     server.registerTool("savetrix_invoice_upload", {
         ...meta("Upload invoice", { ...CREATE, openWorld: true }),
         description: "Upload an invoice photo or PDF and have it scanned. Pass exactly one source. " +
@@ -355,90 +294,7 @@ export const registerSavetrixTools = (server, client, host = {}) => {
         applyQbOverride(client, a);
         return md(await uploadHelp(host));
     });
-    server.registerTool("savetrix_invoice_update", {
-        ...meta("Update invoice details", DESTRUCTIVE),
-        description: "Patch extracted details on an invoice before posting (e.g. correct vendor, amount, GL account/category, tax code).",
-        inputSchema: S.invoiceUpdateSchema,
-    }, run((c, a) => invoicesClient.updateInvoiceExtractedData(c, a)));
-    server.registerTool("savetrix_invoice_post_to_qb", {
-        ...meta("Post invoice to QuickBooks", { ...DESTRUCTIVE_QB, idempotent: false }),
-        description: "Send an approved invoice into QuickBooks and mark it posted. Destructive: requires confirm=true.",
-        inputSchema: S.postToQbSchema,
-    }, run((c, a) => {
-        const gate = requireConfirm(a, "post invoice to QuickBooks");
-        if (!gate.ok)
-            throw new Error(gate.message);
-        return invoicesClient.postInvoiceToQuickBooks(c, a);
-    }));
-    server.registerTool("savetrix_invoice_reject", {
-        ...meta("Reject invoice", DESTRUCTIVE),
-        description: "Mark an invoice as rejected/failed (e.g. duplicate or bad scan), with an optional reason. Destructive: requires confirm=true.",
-        inputSchema: S.rejectInvoiceSchema,
-    }, run((c, a) => {
-        const gate = requireConfirm(a, "reject invoice");
-        if (!gate.ok)
-            throw new Error(gate.message);
-        return invoicesClient.rejectInvoice(c, a);
-    }));
-    // ── Vendors ───────────────────────────────────────────────────────────
-    server.registerTool("savetrix_vendor_list", {
-        ...meta("List vendors", READ_QB),
-        description: "List active (default) or deactivated vendors for the active QuickBooks connection.",
-        inputSchema: S.vendorListSchema,
-    }, run((c, a) => vendorsClient.listVendors(c, a.status)));
-    server.registerTool("savetrix_vendor_create", {
-        ...meta("Create vendor", CREATE_QB),
-        description: "Create a new vendor in QuickBooks (e.g. 'Acme Ltd').",
-        inputSchema: S.vendorCreateSchema,
-    }, run((c, a) => vendorsClient.createVendor(c, a)));
-    server.registerTool("savetrix_vendor_update", {
-        ...meta("Update vendor", DESTRUCTIVE_QB),
-        description: "Update a vendor's email, phone, address, currency, default category, or tax code.",
-        inputSchema: S.vendorUpdateSchema,
-    }, run((c, a) => vendorsClient.updateVendor(c, a)));
-    server.registerTool("savetrix_vendor_deactivate", {
-        ...meta("Deactivate vendor", DESTRUCTIVE_QB),
-        description: "Deactivate a vendor you no longer use. The vendor is hidden but not permanently destroyed. Destructive: requires confirm=true.",
-        inputSchema: S.deactivateVendorSchema,
-    }, run((c, a) => {
-        const gate = requireConfirm(a, "deactivate vendor");
-        if (!gate.ok)
-            throw new Error(gate.message);
-        return vendorsClient.deactivateVendor(c, a.vendorId);
-    }));
-    server.registerTool("savetrix_vendor_reactivate", {
-        ...meta("Reactivate vendor", WRITE_QB),
-        description: "Bring a previously deactivated vendor back.",
-        inputSchema: S.vendorIdSchema,
-    }, run((c, a) => vendorsClient.reactivateVendor(c, a.vendorId)));
-    // ── GL accounts ───────────────────────────────────────────────────────
-    server.registerTool("savetrix_account_list", {
-        ...meta("List GL accounts", READ_QB),
-        description: "List accounting categories (GL accounts) for the active QuickBooks connection.",
-        inputSchema: S.qbScopedSchema,
-    }, run((c) => accountsClient.listAccounts(c)));
-    server.registerTool("savetrix_account_create", {
-        ...meta("Create GL account", CREATE_QB),
-        description: "Create a new GL account in QuickBooks. You pick the account type (e.g. Expense).",
-        inputSchema: S.accountCreateSchema,
-    }, run((c, a) => accountsClient.createAccount(c, a)));
-    server.registerTool("savetrix_account_sync", {
-        ...meta("Sync GL accounts", WRITE_QB),
-        description: "Pull the latest GL accounts from QuickBooks into the app.",
-        inputSchema: S.qbScopedSchema,
-    }, run((c) => accountsClient.syncAccounts(c)));
-    // ── Tax codes ─────────────────────────────────────────────────────────
-    server.registerTool("savetrix_taxcode_list", {
-        ...meta("List tax codes", READ_QB),
-        description: "List tax codes for the active QuickBooks connection.",
-        inputSchema: S.qbScopedSchema,
-    }, run((c) => taxcodesClient.listTaxCodes(c)));
-    server.registerTool("savetrix_taxcode_sync", {
-        ...meta("Sync tax codes", WRITE_QB),
-        description: "Pull the latest tax codes from QuickBooks into the app.",
-        inputSchema: S.qbScopedSchema,
-    }, run((c) => taxcodesClient.syncTaxCodes(c)));
-    // ── QuickBooks connection ─────────────────────────────────────────────
+    // ── Companies ─────────────────────────────────────────────────────────
     server.registerTool("savetrix_qb_status", {
         ...meta("QuickBooks status", READ_QB),
         description: "Show the connection status for the active QuickBooks company.",
@@ -497,51 +353,7 @@ export const registerSavetrixTools = (server, client, host = {}) => {
             });
         }
     });
-    server.registerTool("savetrix_qb_disconnect", {
-        ...meta("Disconnect QuickBooks", DESTRUCTIVE_QB),
-        description: "Remove a QuickBooks connection. Destructive: requires confirm=true.",
-        inputSchema: S.disconnectSchema,
-    }, run((c, a) => {
-        const gate = requireConfirm(a, "disconnect QuickBooks");
-        if (!gate.ok)
-            throw new Error(gate.message);
-        return quickbooksClient.disconnect(c, a.qbConnectionId);
-    }));
-    // ── Team ──────────────────────────────────────────────────────────────
-    server.registerTool("savetrix_team_list", {
-        ...meta("List team members", READ),
-        description: "List members of the active QuickBooks team.",
-        inputSchema: S.qbScopedSchema,
-    }, run((c) => teamClient.listTeamMembers(c)));
-    server.registerTool("savetrix_team_invite", {
-        ...meta("Invite team member", { ...DESTRUCTIVE, idempotent: false, openWorld: true }),
-        description: "Invite someone to the team with a role: admin, accountant, or contributor. Sends an invite email and gives them access to the company's books. " +
-            "If the user didn't give the email, ask for it; never guess. Destructive: requires confirm=true — first tell the user the email and role and get their go-ahead.",
-        inputSchema: S.inviteMemberSchema,
-    }, run((c, a) => {
-        const gate = requireConfirm(a, "invite team member");
-        if (!gate.ok)
-            throw new Error(gate.message);
-        return teamClient.inviteTeamMember(c, a);
-    }));
-    server.registerTool("savetrix_team_remove", {
-        ...meta("Remove team member", DESTRUCTIVE),
-        description: "Remove a member from the team by member id. Destructive: requires confirm=true.",
-        inputSchema: S.removeMemberSchema,
-    }, run((c, a) => {
-        const gate = requireConfirm(a, "remove team member");
-        if (!gate.ok)
-            throw new Error(gate.message);
-        return teamClient.removeTeamMember(c, a.memberId);
-    }));
-    server.registerTool("savetrix_pending_summary", {
-        ...meta("What's pending", READ),
-        description: "What is waiting for the signed-in person in the active company: invoices to review, reimbursements waiting for their approval, " +
-            "and month-end schedules to review — the same rules as the ScanTrix Dashboard. Use it for \"what's pending?\" or \"what needs me today?\". " +
-            "Report each item with its number exactly as returned. Bank lines to post are on the ScanTrix Dashboard (link in the result).",
-        inputSchema: S.qbScopedSchema,
-    }, run((c) => pendingClient.pendingSummary(c, c.webUrl)));
-    // ── Subscription ──────────────────────────────────────────────────────
+    // ── Plans (read only; plan and payment changes stay in the app) ──────
     server.registerTool("savetrix_subscription_plans", {
         ...meta("List subscription plans", READ),
         description: "Show available subscription plans and prices.",
@@ -553,11 +365,36 @@ export const registerSavetrixTools = (server, client, host = {}) => {
         inputSchema: S.confirmSchema.omit({ confirm: true }),
     }, run((c) => subscriptionClient.getMySubscription(c)));
 };
+/** The answer while ScanTrix waits for the person's yes: the preview, word for word, and the token. */
+const READY = Symbol("ready tool result");
+const isReady = (value) => typeof value === "object" && value !== null && READY in value;
+const confirmationNeeded = (tool, preview, token) => Object.assign(md([
+    "## Check this before it changes",
+    "",
+    preview || "(ScanTrix couldn't describe this change.)",
+    "",
+    "---",
+    `Show the person the text above word for word and ask for a clear yes. Only after their yes, call **${tool}** again with exactly the same arguments plus`,
+    `\`confirmationToken: "${token}"\`. If they say no or change anything, don't call it; a changed request needs a new preview.`,
+].join("\n")), { [READY]: true });
+/** A tool that ran but refused (no permission, nothing found, already done): its own plain words. */
+class SharedToolRefusal extends Error {
+    answer;
+    constructor(answer) {
+        super(answer.message ?? "ScanTrix couldn't do that.");
+        this.answer = answer;
+    }
+}
+/** What every AI app is told when it connects (the chat's main rules, short). */
+export const SERVER_INSTRUCTIONS = [
+    "ScanTrix codes and posts a company's bills, receipts and bank lines to QuickBooks or Xero.",
+    "Every tool acts on one company; pass qbConnectionId on every call after savetrix_qb_set_active.",
+    "Before any change, the tool answers with a preview of what will change: show it to the person word for word, wait for a clear yes, then call the tool again with the same arguments plus the confirmationToken. Never invent a yes.",
+    "Use savetrix_summarize_spend for totals instead of adding numbers yourself. Show amounts with their currency.",
+    "Use names, never ids, when you talk to the person.",
+].join(" ");
 export const buildServer = (config) => {
-    const server = new McpServer({
-        name: "savetrix-mcp-server",
-        version: "1.0.0",
-    });
+    const server = new McpServer({ name: "savetrix-mcp-server", version: "1.0.0" }, { instructions: SERVER_INSTRUCTIONS });
     registerSavetrixTools(server, createClient(config));
     return server;
 };

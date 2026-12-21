@@ -199,11 +199,11 @@ describe("Chat: add a team member", () => {
     assert.equal(done.success, true);
     assert.deepEqual(posts, [{ path: `/qb-connections/${QB}/members`, body: { email: "demo.tester@example.com", role: "accountant" } }]);
     assert.equal(audited.length, 1);
-    assert.deepEqual(auditDetail(audited[0].tool, audited[0].args), { via: "chat", tool: "invite_team_member", email: "demo.tester@example.com", role: "accountant" });
+    assert.deepEqual(auditDetail(audited[0].tool, audited[0].args), { via: "Claude", channel: "chat", tool: "invite_team_member", email: "demo.tester@example.com", role: "accountant" });
   });
 
   it("an audit record keeps only ids for other tools, never the whole request", () => {
-    assert.deepEqual(auditDetail("update_invoice", { invoiceId: "inv-1", extractedData: { totalAmount: 9 } }), { via: "chat", tool: "update_invoice", invoiceId: "inv-1" });
+    assert.deepEqual(auditDetail("update_invoice", { invoiceId: "inv-1", extractedData: { totalAmount: 9 } }), { via: "Claude", channel: "chat", tool: "update_invoice", invoiceId: "inv-1" });
   });
 });
 

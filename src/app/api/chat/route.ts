@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto";
 
 import { resolveChatUser } from "@/lib/chatHistory/identity";
 import { ConsumedOperations } from "@/lib/chatbot/consent";
-import { CONFIRM_MARKER, CONSENT_FRAME_PREFIX, CONSENT_FRAME_SUFFIX, STEP_FRAME_PREFIX, STEP_FRAME_SUFFIX } from "@/lib/chatbot/confirmMarker";
+import { CONFIRM_MARKER, consentFrame, STEP_FRAME_PREFIX, STEP_FRAME_SUFFIX } from "@/lib/chatbot/confirmMarker";
 import { chatToolSchemas } from "@/lib/chatbot/toolSchemas";
 import { buildSystemPrompt, CHAT_MODEL } from "@/lib/chatbot/systemPrompt";
 import { callTool, TOOL_NAMES } from "@/lib/chatbot/tools";
@@ -166,6 +166,7 @@ export async function POST(request: Request) {
   const requestId = randomUUID();
   const consumed = new ConsumedOperations();
   const pendingTickets: string[] = [];
+  const pendingPreviews: string[] = [];
 
   // Every tool call closes over THIS request's accessToken/qbConnectionId —
   // never a shared/service credential (architecture doc §5, §7.3).
@@ -192,7 +193,10 @@ export async function POST(request: Request) {
           consumed,
           confirmedTicket: typeof body.confirmationToken === "string" ? body.confirmationToken : undefined,
           pendingTickets,
-          audit: makeChatAuditor(qbConnectionId, identity.userId),
+          pendingPreviews,
+          channel: "chat",
+          appUrl: new URL(request.url).origin,
+          audit: makeChatAuditor(qbConnectionId, identity.userId, "chat"),
         });
       },
     },
@@ -283,7 +287,7 @@ export async function POST(request: Request) {
           // the write that runs is provably the one the dialog described.
           if (pendingTickets.length > 0) {
             controller.enqueue(
-              encoder.encode(`${CONSENT_FRAME_PREFIX}${pendingTickets[0]}${CONSENT_FRAME_SUFFIX}`),
+              encoder.encode(consentFrame(pendingTickets[0], pendingPreviews[0])),
             );
           }
           controller.close();

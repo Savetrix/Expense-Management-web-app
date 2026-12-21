@@ -33,13 +33,9 @@ interface Gate {
 
 const originalPatch = axios.patch;
 const originalDelete = axios.delete;
-const originalGet = axios.get;
-const originalPost = axios.post;
 afterEach(() => {
   axios.patch = originalPatch;
   axios.delete = originalDelete;
-  axios.get = originalGet;
-  axios.post = originalPost;
 });
 
 let calls: string[] = [];
@@ -53,14 +49,6 @@ function stubNetwork() {
     calls.push(`DELETE ${p}`);
     return Promise.resolve({ data: { data: {} } });
   }) as unknown as typeof axios.delete;
-  // Not recorded in `calls`: it only answers post_invoice_to_qb's preflight
-  // read, with a pending invoice so the post still reaches its PATCH.
-  axios.get = (() =>
-    Promise.resolve({ data: { data: { invoice: { _id: "i1", postedStatus: "pending" } } } })) as unknown as typeof axios.get;
-  axios.post = ((p: string) => {
-    calls.push(`POST ${p}`);
-    return Promise.resolve({ data: { data: {} } });
-  }) as unknown as typeof axios.post;
 }
 
 describe("consent gate — factor 1: a human must actually have clicked", () => {
@@ -240,8 +228,8 @@ describe("consent ticket internals", () => {
   });
 });
 
-describe("non-destructive tools are unaffected", () => {
-  it("update_invoice now needs confirmation", async () => {
+describe("every change asks first (17 Dec); only the syncs don't", () => {
+  it("update_invoice now waits for the person's yes, with a preview of the change", async () => {
     stubNetwork();
     const r = (await callTool(
       "update_invoice",
@@ -249,17 +237,33 @@ describe("non-destructive tools are unaffected", () => {
       TOKEN,
       QB,
       { requestId: "req-1", consumed: new ConsumedOperations() },
-    )) as Gate;
-    assert.equal(calls.length, 0, "update_invoice executed without a human click");
+    )) as Gate & { preview?: string };
+    assert.deepEqual(calls, [], "nothing changes before the yes");
     assert.equal(r.confirmationRequired, true);
+    assert.match(r.preview ?? "", /total amount: 10/);
   });
 
-  it("reactivate_vendor still runs without confirmation", async () => {
+  it("update_invoice runs once the person confirmed these exact details", async () => {
+    const args = { invoiceId: "inv-5", extractedData: { totalAmount: 10 } };
+    const ticket = mintConsentTicket("update_invoice", args, TOKEN, "req-1");
     stubNetwork();
-    await callTool("reactivate_vendor", { vendorId: "v-1" }, TOKEN, QB, {
-      requestId: "req-1",
-      consumed: new ConsumedOperations(),
-    });
-    assert.deepEqual(calls, ["POST /quickbooks/vendors/v-1/reactivate"]);
+    await callTool("update_invoice", { ...args }, TOKEN, QB, { userConfirmed: true, confirmedTicket: ticket, requestId: "req-2", consumed: new ConsumedOperations() });
+    assert.deepEqual(calls, ["PATCH /invoices/inv-5"]);
+  });
+
+  it("a sync still runs straight away: it refreshes ScanTrix's own copy and changes no books", async () => {
+    const originalPost = axios.post;
+    const posted: string[] = [];
+    axios.post = ((p: string) => {
+      posted.push(p);
+      return Promise.resolve({ data: { data: { synced: 3 } } });
+    }) as unknown as typeof axios.post;
+    try {
+      const r = (await callTool("sync_accounts", {}, TOKEN, QB, { requestId: "req-1" })) as Record<string, unknown>;
+      assert.deepEqual(posted, ["/quickbooks/accounts/sync"]);
+      assert.equal(r.synced, 3);
+    } finally {
+      axios.post = originalPost;
+    }
   });
 });

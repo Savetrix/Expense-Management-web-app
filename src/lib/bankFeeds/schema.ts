@@ -166,8 +166,8 @@ export interface EventDoc {
   itemId: string | null;
   /** A user id, or "plaid" / "autopilot" / "system". */
   actor: string;
-  /** Where the change came from: the web app, Plaid, ScanTrix's Autopilot, or the server itself. */
-  source: "web" | "plaid" | "autopilot" | "system";
+  /** Where the change came from: the web app, Claude (dashboard chat or MCP), Plaid, ScanTrix's Autopilot, or the server itself. */
+  source: "web" | "claude" | "plaid" | "autopilot" | "system";
   action: string;
   detail: unknown;
   at: Date;

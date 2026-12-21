@@ -7,9 +7,9 @@ export const loginPage = (opts: {
   reqToken: string;
   webUrl: string;
   clientName?: string;
-  redirectHost?: string;
   /** Shows "Continue with Google" when set (see Config.googleClientId). */
   googleClientId?: string;
+  redirectHost?: string;
   error?: string;
 }): string => {
   const app = opts.clientName ? esc(opts.clientName) : "an application";

@@ -1,5 +1,5 @@
 import { createClientForLogin, createClientForTokens } from "../client/savetrixClient.js";
-import { InvalidClientMetadataError, InvalidGrantError, InvalidTokenError, } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidClientMetadataError, InvalidGrantError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { decodeJwt } from "jose";
 import { encryptToken, decryptToken } from "./tokens.js";
 const CLIENT_TTL = 60 * 60 * 24 * 365; // 1 year
@@ -25,7 +25,16 @@ const savetrixTokenExpiry = (token) => {
 // code to whoever registered the client.
 const CLAUDE_REDIRECT_HOSTS = new Set(["claude.ai", "claude.com"]);
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+// The exact callbacks of the other apps the "Connect your AI app" dialog lists
+// (ChatGPT, Cursor, VS Code on the web); each is the app's own address.
+const OTHER_APP_REDIRECTS = new Set([
+    "https://chatgpt.com/connector_platform_oauth_redirect",
+    "cursor://anysphere.cursor-mcp/oauth/callback",
+    "https://vscode.dev/redirect",
+]);
 export const isAllowedRedirectUri = (raw) => {
+    if (OTHER_APP_REDIRECTS.has(raw))
+        return true;
     let url;
     try {
         url = new URL(raw);
@@ -63,7 +72,7 @@ export class SavetrixOAuthProvider {
             registerClient: async (client) => {
                 if (!client.redirect_uris.length ||
                     !client.redirect_uris.every((u) => isAllowedRedirectUri(String(u)))) {
-                    throw new InvalidClientMetadataError("redirect_uris must be Claude's callback (claude.ai / claude.com) or a localhost address.");
+                    throw new InvalidClientMetadataError("redirect_uris must be Claude's callback (claude.ai / claude.com), another listed AI app's callback, or a localhost address.");
                 }
                 const clientId = await encryptToken(this.secret, "client", { client }, CLIENT_TTL);
                 return {

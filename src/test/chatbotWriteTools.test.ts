@@ -31,7 +31,6 @@ import {
   type PostInvoiceToQbArgs,
   type ToolName,
 } from "../lib/chatbot/tools";
-import { chatToolSchemas } from "../lib/chatbot/toolSchemas";
 
 const ACCESS_TOKEN = "test-access-token";
 const QB_CONNECTION_ID = "qb-conn-123";
@@ -143,8 +142,13 @@ describe("update_invoice (PATCH /invoices/:id)", () => {
   it("works through callTool dispatcher", async () => {
     const stub = stubAxios("patch", { data: { data: { invoice: { _id: "inv-1" } } } });
 
-    const c = confirmed("update_invoice", { invoiceId: "inv-1", extractedData: { glAccountId: "acct-1" } });
-    const result = await callTool("update_invoice", c.args, ACCESS_TOKEN, QB_CONNECTION_ID, c.options);
+    const result = await callTool(
+      "update_invoice",
+      { invoiceId: "inv-1", extractedData: { glAccountId: "acct-1" } },
+      ACCESS_TOKEN,
+      QB_CONNECTION_ID,
+      confirmed("update_invoice", { invoiceId: "inv-1", extractedData: { glAccountId: "acct-1" } }).options,
+    );
 
     assert.equal((result as ToolResult).id, "inv-1");
     const [path] = stub.mock.calls[0] as [string];
@@ -562,8 +566,13 @@ describe("callTool dispatch", () => {
   it("routes create_vendor to the correct function", async () => {
     const stub = stubAxios("post", { data: { data: { vendor: { _id: "v-99", displayName: "Test Co" } } } });
 
-    const c = confirmed("create_vendor", { displayName: "Test Co", currency: "USD", glAccountId: "gl-1" });
-    const result = await callTool("create_vendor", c.args, ACCESS_TOKEN, QB_CONNECTION_ID, c.options);
+    const result = await callTool(
+      "create_vendor",
+      { displayName: "Test Co", currency: "USD", glAccountId: "gl-1" },
+      ACCESS_TOKEN,
+      QB_CONNECTION_ID,
+      confirmed("create_vendor", { displayName: "Test Co", currency: "USD", glAccountId: "gl-1" }).options,
+    );
 
     const [path] = stub.mock.calls[0] as [string];
     assert.equal(path, "/quickbooks/vendors");
@@ -573,7 +582,7 @@ describe("callTool dispatch", () => {
   it("routes reactivate_vendor to POST /reactivate", async () => {
     const stub = stubAxios("post", { data: { data: {} } });
 
-    await callTool("reactivate_vendor", { vendorId: "v-1" }, ACCESS_TOKEN, QB_CONNECTION_ID);
+    await callTool("reactivate_vendor", { vendorId: "v-1" }, ACCESS_TOKEN, QB_CONNECTION_ID, confirmed("reactivate_vendor", { vendorId: "v-1" }).options);
 
     const [path] = stub.mock.calls[0] as [string];
     assert.equal(path, "/quickbooks/vendors/v-1/reactivate");
@@ -591,22 +600,46 @@ describe("callTool dispatch", () => {
     });
     (axios as unknown as Record<string, unknown>).patch = () => Promise.reject(axiosError);
 
-    const c = confirmed("update_invoice", { invoiceId: "inv-1", extractedData: { totalAmount: 100 } });
-    const result = await callTool("update_invoice", c.args, ACCESS_TOKEN, QB_CONNECTION_ID, c.options);
+    const result = await callTool(
+      "update_invoice",
+      { invoiceId: "inv-1", extractedData: { totalAmount: 100 } },
+      ACCESS_TOKEN,
+      QB_CONNECTION_ID,
+      confirmed("update_invoice", { invoiceId: "inv-1", extractedData: { totalAmount: 100 } }).options,
+    );
 
     assert.equal((result as ToolResult).success, false);
     assert.equal((result as ToolResult).message, "Vendor with this email already exists.");
   });
 
-  it("falls back to the plain error message when the backend gives no message", async () => {
+  it("never shows a raw error: no backend message becomes a plain sentence (17 Dec)", async () => {
     (axios as unknown as Record<string, unknown>).patch = () =>
       Promise.reject(new Error("Request failed with status code 500"));
 
-    const c = confirmed("update_invoice", { invoiceId: "inv-1", extractedData: { totalAmount: 100 } });
-    const result = await callTool("update_invoice", c.args, ACCESS_TOKEN, QB_CONNECTION_ID, c.options);
+    const result = await callTool(
+      "update_invoice",
+      { invoiceId: "inv-1", extractedData: { totalAmount: 100 } },
+      ACCESS_TOKEN,
+      QB_CONNECTION_ID,
+      confirmed("update_invoice", { invoiceId: "inv-1", extractedData: { totalAmount: 100 } }).options,
+    );
 
     assert.equal((result as ToolResult).success, false);
-    assert.equal((result as ToolResult).message, "Request failed with status code 500");
+    assert.equal((result as ToolResult).message, "That didn't work just now. Try again in a minute, or contact support if it keeps happening.");
+  });
+
+  it("never shows a raw error: a key or an internal message from the backend is replaced (17 Dec)", async () => {
+    for (const [status, said, plain] of [
+      [400, "Pipeline failed: 401 Incorrect API key provided: sk-proj-abc", "That didn't work just now. Try again in a minute, or contact support if it keeps happening."],
+      [500, "Cannot read properties of undefined (reading 'id')", "That didn't work just now. Try again in a minute, or contact support if it keeps happening."],
+      [403, "<html>Forbidden</html>", "You don't have permission to do that on this company."],
+      [401, "jwt token expired", "Your sign-in has expired. Sign in to ScanTrix again."],
+    ] as const) {
+      const axiosError = Object.assign(new Error(`Request failed with status code ${status}`), { isAxiosError: true, response: { status, data: { message: said } } });
+      (axios as unknown as Record<string, unknown>).post = () => Promise.reject(axiosError);
+      const result = (await callTool("sync_accounts", {}, ACCESS_TOKEN, QB_CONNECTION_ID)) as ToolResult;
+      assert.equal(result.message, plain, said);
+    }
   });
 
   it("includes all 10 write tool names in TOOL_NAMES", () => {
@@ -695,14 +728,9 @@ describe("destructive actions require a real user confirmation", () => {
   // the live prompt showed the model setting confirm:true and executing a
   // write on the first turn with no dialog ever shown. The human's click,
   // reported by the client, is the actual authorization.
-  const DESTRUCTIVE: [ToolName, Record<string, unknown>, "patch" | "delete" | "post"][] = [
+  const DESTRUCTIVE: [ToolName, Record<string, unknown>, "patch" | "delete"][] = [
     ["reject_invoice", { invoiceId: "inv-1", confirm: true }, "patch"],
     ["deactivate_vendor", { vendorId: "ven-1", confirm: true }, "delete"],
-    // These write to QuickBooks/Xero (update_invoice rewrites a posted bill).
-    ["update_invoice", { invoiceId: "inv-1", extractedData: { totalAmount: 500 } }, "patch"],
-    ["create_vendor", { displayName: "A", currency: "USD", glAccountId: "g1" }, "post"],
-    ["update_vendor", { vendorId: "v-1", email: "a@b.c" }, "patch"],
-    ["create_gl_account", { name: "Office", accountType: "Expense" }, "post"],
   ];
 
   for (const [tool, args, method] of DESTRUCTIVE) {
@@ -726,18 +754,6 @@ describe("destructive actions require a real user confirmation", () => {
     const stub = stubAxios("post", { data: { data: { synced: 1 } } });
     await callTool("sync_accounts", {}, ACCESS_TOKEN, QB_CONNECTION_ID);
     assert.equal(stub.mock.calls.length, 1);
-  });
-
-  it("reactivate_vendor (local-only) is unaffected by the gate", async () => {
-    const stub = stubAxios("post", { data: { data: {} } });
-    await callTool("reactivate_vendor", { vendorId: "v-1" }, ACCESS_TOKEN, QB_CONNECTION_ID);
-    assert.equal(stub.mock.calls.length, 1);
-  });
-
-  it("update_invoice's description says it can change the posted bill and needs confirmation", () => {
-    const d = chatToolSchemas.find((t) => t.function.name === "update_invoice")?.function.description ?? "";
-    assert.doesNotMatch(d, /does not post/i);
-    assert.match(d, /confirmation/i);
   });
 });
 

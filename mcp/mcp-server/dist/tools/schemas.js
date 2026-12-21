@@ -13,7 +13,7 @@ import { z } from "zod";
 // "conn-1"). Rather than guess a single format and break a real id, allow the
 // whole alphanumeric/underscore/hyphen space and nothing else: no `/`, `\`,
 // `.`, `?`, `#`, `%`, or whitespace can appear.
-const idString = () => z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/, "must be a plain id (letters, digits, _ or -)");
+export const idString = () => z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/, "must be a plain id (letters, digits, _ or -)");
 // This remote connector is stateless per request (a fresh ScanTrixClient is
 // built for every /mcp call — see handleMcp in remoteServer.ts), so
 // savetrix_qb_set_active setting an in-memory activeQbId has zero effect on
@@ -34,23 +34,7 @@ const qbConnectionIdOverride = idString()
 // Shared empty-args-plus-override schema for QB-scoped tools that otherwise
 // take no parameters (status/list/sync calls).
 export const qbScopedSchema = z.object({ qbConnectionId: qbConnectionIdOverride });
-export const loginSchema = z.object({
-    email: z.string().email(),
-    password: z.string().min(1),
-});
 export const confirmSchema = z.object({ confirm: z.boolean() });
-export const updateProfileSchema = z.object({
-    firstName: z.string().optional(),
-    lastName: z.string().optional(),
-    phone: z.string().optional(),
-});
-export const invoiceListSchema = z.object({
-    page: z.number().int().min(1).default(1),
-    limit: z.number().int().min(1).max(100).default(100),
-    status: z.enum(["pending", "manual", "auto", "failed"]).optional(),
-    qbConnectionId: qbConnectionIdOverride,
-});
-export const invoiceIdSchema = z.object({ invoiceId: idString(), qbConnectionId: qbConnectionIdOverride });
 // MUST stay a flat z.object with every field optional. A z.union here
 // serializes to a top-level `anyOf`, which is illegal for an MCP/Anthropic
 // tool input_schema ("must have type 'object' and not have oneOf/anyOf/allOf
@@ -87,95 +71,5 @@ export const invoiceUploadSchema = z.object({
 // property that has no legitimate remote use; resolveUploadSource enforces
 // the same rule at runtime for callers that ignore the schema.
 export const invoiceUploadRemoteSchema = invoiceUploadSchema.omit({ filePath: true });
-export const lineItemSchema = z.object({
-    description: z.string(),
-    quantity: z.number(),
-    unitPrice: z.number(),
-    amount: z.number(),
-    glAccountId: z.string().optional(),
-});
-export const extractedDataSchema = z.object({
-    vendorName: z.string().optional(),
-    currency: z.string().optional(),
-    invoiceNumber: z.string().optional(),
-    invoiceDate: z.string().nullable().optional(),
-    dueDate: z.string().nullable().optional(),
-    amountBeforeTax: z.number().optional(),
-    taxAmount: z.number().optional(),
-    totalAmount: z.number().optional(),
-    glAccountId: z.string().nullable().optional(),
-    taxCodeId: z.string().nullable().optional(),
-    lineItems: z.array(lineItemSchema).optional(),
-    description: z.string().nullable().optional(),
-    vendorAddress: z.string().nullable().optional(),
-    bankingDetails: z.string().nullable().optional(),
-});
-export const invoiceUpdateSchema = z.object({
-    invoiceId: idString(),
-    extractedData: extractedDataSchema,
-    qbConnectionId: qbConnectionIdOverride,
-});
-export const postToQbSchema = z.object({
-    invoiceId: idString(),
-    vendorId: idString(),
-    extractedData: extractedDataSchema,
-    confirm: z.boolean(),
-    qbConnectionId: qbConnectionIdOverride,
-});
-export const rejectInvoiceSchema = z.object({
-    invoiceId: idString(),
-    reason: z.string().optional(),
-    confirm: z.boolean(),
-    qbConnectionId: qbConnectionIdOverride,
-});
-export const vendorListSchema = z.object({
-    status: z.enum(["active", "inactive"]).default("active"),
-    qbConnectionId: qbConnectionIdOverride,
-});
-export const vendorCreateSchema = z.object({
-    displayName: z.string().min(1),
-    currency: z.string().min(1),
-    email: z.string().email().optional(),
-    phone: z.string().optional(),
-    address: z.string().optional(),
-    glAccountId: z.string().optional(),
-    taxCodeId: z.string().optional(),
-    qbConnectionId: qbConnectionIdOverride,
-});
-export const vendorUpdateSchema = z.object({
-    vendorId: idString(),
-    displayName: z.string().optional(),
-    currency: z.string().optional(),
-    email: z.string().email().optional(),
-    phone: z.string().optional(),
-    address: z.string().optional(),
-    glAccountId: z.string().optional(),
-    taxCodeId: z.string().optional(),
-    qbConnectionId: qbConnectionIdOverride,
-});
-export const vendorIdSchema = z.object({ vendorId: idString(), qbConnectionId: qbConnectionIdOverride });
-export const deactivateVendorSchema = z.object({
-    vendorId: idString(),
-    confirm: z.boolean(),
-    qbConnectionId: qbConnectionIdOverride,
-});
-export const accountCreateSchema = z.object({
-    name: z.string().min(1),
-    accountType: z.string().min(1),
-    accountSubType: z.string().optional(),
-    qbConnectionId: qbConnectionIdOverride,
-});
 export const setActiveSchema = z.object({ qbConnectionId: idString() });
-export const disconnectSchema = z.object({ qbConnectionId: idString(), confirm: z.boolean() });
 export const connectSchema = z.object({ redirectAfter: z.string().optional() });
-export const inviteMemberSchema = z.object({
-    email: z.string().email(),
-    role: z.enum(["admin", "accountant", "contributor"]),
-    confirm: z.boolean(),
-    qbConnectionId: qbConnectionIdOverride,
-});
-export const removeMemberSchema = z.object({
-    memberId: idString(),
-    confirm: z.boolean(),
-    qbConnectionId: qbConnectionIdOverride,
-});

@@ -31,6 +31,18 @@ export const STEP_LABEL: Record<string, string> = {
   list_prepayments: "Checking your prepayment schedules",
   publish_prepayment: "Preparing the schedule",
   remove_team_member: "Preparing the change",
+  get_bank_line: "Opening the bank line",
+  list_bank_accounts: "Checking your bank accounts",
+  code_bank_line: "Preparing the change",
+  restore_bank_line: "Preparing the change",
+  match_bank_line_to_bill: "Getting the match ready",
+  mark_bank_line_transfer: "Getting the transfer ready",
+  not_a_transfer: "Preparing the change",
+  link_bank_line_to_ledger_entry: "Preparing the link",
+  request_receipt: "Preparing the request",
+  attach_receipt: "Finding where to upload",
+  sync_bank_account: "Syncing your bank",
+  import_bank_statement: "Reading the statement",
 };
 
 /** Before any step: what the model is doing, in order. */
