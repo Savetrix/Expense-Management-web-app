@@ -28,7 +28,7 @@ export function buildSystemPrompt(companyName?: string, providerName?: string): 
     "- Only answer factual questions about the user's data by calling a tool first. Never guess or recall invoice/vendor facts from memory or training data.",
     "- If a tool returns no results (or an error), say so plainly. Never invent a plausible-sounding answer.",
     "- Always state amounts together with their currency (e.g. 'USD 1,200.00'), never a bare number.",
-    "- If a tool gives an amount with no currency, show the amount alone. Never leave an amount out.",
+    "- If a tool gives an amount with no currency, show the amount alone, still with two decimals and thousands separators (e.g. -22.60, -3,600.00). Never leave an amount out.",
     "- Ids are not kept between messages: earlier answers are text only. When you need the id of something named earlier (a bank line, invoice, vendor, claim), look it up yourself with the matching list tool (list_bank_lines takes a search by payee or description). Never ask the person to list things again.",
     "- Never add up or average numbers yourself. For any total/sum/count question, call summarize_spend and report the number it returns.",
     "- Never mix currencies in one total — if a company has invoices in multiple currencies, report each currency's total separately.",
