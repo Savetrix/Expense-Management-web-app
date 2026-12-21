@@ -8,7 +8,7 @@
 // Ids go to the model only so it can pass them to its next call; the system
 // prompt forbids showing them to the person.
 import { SAVETRIX_API_BASE_URL } from "@/lib/bankFeeds/config";
-import { accountNames, readLists } from "@/lib/bankFeeds/companyLists";
+import { accountNames, readLists, shownCurrencies } from "@/lib/bankFeeds/companyLists";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { bankContext } from "@/lib/bankFeeds/http";
 import { postingServices } from "@/lib/bankFeeds/ledger";
@@ -67,23 +67,25 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
     readLists(ctx.db, qbConnectionId),
   ]);
   const vendorName = new Map((lists?.vendors ?? []).map((v) => [v.id, v.name]));
+  const currencyOf = await shownCurrencies(ctx.db, qbConnectionId, lines);
   return {
     total,
     shown: lines.length,
     lines: lines.map((l) => {
-      const s = tab === "to_review" ? suggestionView(l, names, vendorName) : null;
+      const s = suggestionView(l, names, vendorName);
       return {
         id: l._id,
         date: l.date,
         description: lineName(l),
+        bankText: l.description,
         amount: l.amountCents / 100,
-        currency: l.currency ?? undefined,
+        currency: currencyOf(l) ?? undefined,
         moneyIn: l.amountCents > 0,
         account: l.accountLabel,
         status: l.postingStatus === "posted" ? "posted" : l.status === "review" ? "to_review" : l.status,
         glAccount: l.glAccountId ? (names.get(l.glAccountId) ?? "an account not in the saved chart") : null,
         vendor: l.vendorId ? (vendorName.get(l.vendorId) ?? null) : null,
-        suggestion: s ? { kind: s.kind, glAccount: s.glAccount, vendor: s.vendor, transferTo: s.transferTo, confidence: s.confidence, reason: s.reason } : null,
+        suggestion: s,
         postFailed: l.postingStatus === "failed",
       };
     }),

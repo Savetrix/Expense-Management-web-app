@@ -333,7 +333,7 @@ export const SHARED_TOOLS = [
     {
         "name": "list_bank_lines",
         "title": "List bank lines",
-        "description": "Bank lines on one tab of the Bank Transactions screen (newest 25; default To review), with their GL account and vendor if picked and, on To review, ScanTrix's suggestion (GL account, vendor, or transfer / exclude), how sure it is and why. Search by payee or description, or filter by bank account. Use it before any other bank line tool.",
+        "description": "Bank lines on one tab of the Bank Transactions screen (newest 25; default To review), with their GL account and vendor if picked and, on lines still to review, ScanTrix's suggestion (kind expense, income, transfer, exclude or bill; GL account; vendor), how sure it is and why; null when it has nothing to suggest. description is the name shown (the payee when there is one); bankText is what the bank wrote, and a suggestion's reason is about the bank text. Search by payee or description, or filter by bank account. Use it before any other bank line tool.",
         "parameters": {
             "type": "object",
             "properties": {

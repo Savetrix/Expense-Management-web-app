@@ -15,7 +15,7 @@ import axios from "axios";
 
 import type { ExtractedData, InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import type { GLAccount, TaxCode, Vendor } from "@/store/quickBooks/quickBooksSlice";
-import { getInvoiceStatus } from "@/lib/invoiceDisplay";
+import { getInvoiceStatus, getInvoiceTitle } from "@/lib/invoiceDisplay";
 import { ConsumedOperations, mintConsentTicket, verifyConsentTicket } from "./consent";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { pendingForChat } from "@/lib/dashboard/pending";
@@ -364,14 +364,32 @@ export async function summarizeSpend(
   accessToken: string,
   qbConnectionId: string,
   args: SummarizeSpendArgs,
-): Promise<{ groups: SpendGroup[] }> {
+): Promise<{ groups: SpendGroup[]; notCounted?: { count: number; invoices: string[]; reason: string } }> {
   const invoices = await fetchAllInvoices(accessToken, qbConnectionId);
   const from = parseRangeStart(args.fromDate);
   const to = parseRangeEnd(args.toDate);
 
-  const filtered = invoices.filter((invoice) =>
+  const inRange = invoices.filter((invoice) =>
     withinRange(invoice.extractedData?.invoiceDate || invoice.createdAt, from, to),
   );
+  // 21 Dec: an invoice the scan gave no total is listed, never added as 0; one
+  // with no currency takes its vendor's (an "Unknown" currency total helps nobody).
+  const hasTotal = (i: InvoiceRecord) => Number.isFinite(i.extractedData?.totalAmount) && i.extractedData?.totalAmount !== 0;
+  const vendorCurrency = new Map<string, string>();
+  if (inRange.some((i) => hasTotal(i) && !i.extractedData?.currency)) {
+    const res = await savetrixGet<{ data?: { vendors?: Vendor[] } }>("/quickbooks/vendors", accessToken, qbConnectionId).catch(() => null);
+    for (const v of res?.data?.data?.vendors ?? []) {
+      if (!v.currency) continue;
+      vendorCurrency.set(`id:${v._id}`, v.currency);
+      if (v.displayName) vendorCurrency.set(`name:${v.displayName.trim().toLowerCase()}`, v.currency);
+    }
+  }
+  const currencyOf = (i: InvoiceRecord) =>
+    i.extractedData?.currency ||
+    (i.vendor?.vendorDbId ? vendorCurrency.get(`id:${i.vendor.vendorDbId}`) : undefined) ||
+    vendorCurrency.get(`name:${(i.extractedData?.vendorName ?? "").trim().toLowerCase()}`);
+  const skipped = inRange.filter((i) => !hasTotal(i) || !currencyOf(i));
+  const filtered = inRange.filter((i) => hasTotal(i) && currencyOf(i));
 
   const groups = new Map<string, Map<string, { total: number; count: number }>>();
 
@@ -390,8 +408,8 @@ export async function summarizeSpend(
           : "Unknown month";
     }
 
-    const currency = invoice.extractedData?.currency || "Unknown";
-    const amount = invoice.extractedData?.totalAmount || 0;
+    const currency = currencyOf(invoice) as string;
+    const amount = invoice.extractedData?.totalAmount as number;
 
     if (!groups.has(key)) groups.set(key, new Map());
     const currencyTotals = groups.get(key)!;
@@ -406,6 +424,15 @@ export async function summarizeSpend(
       key,
       totals: [...currencyTotals.entries()].map(([currency, data]) => ({ currency, ...data })),
     })),
+    ...(skipped.length > 0
+      ? {
+          notCounted: {
+            count: skipped.length,
+            invoices: skipped.slice(0, 10).map(getInvoiceTitle),
+            reason: "The scan found no total or no currency on these, so they aren't in the totals. Check them on the Invoices screen.",
+          },
+        }
+      : {}),
   };
 }
 

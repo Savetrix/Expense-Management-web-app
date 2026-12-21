@@ -55,7 +55,29 @@ export { MIN_AGREEING_WEIGHT, MIN_AGREEMENT, voteWeight } from "@/lib/suggestion
  * whose suggestion was made under another version (a release corrects itself
  * without waiting for someone to post or import).
  */
-export const SCORING_RULES = 3;
+export const SCORING_RULES = 4;
+
+// 21 Dec: a payee with no history whose bank text says it moved money between
+// the company's own accounts ("TRANSFER TO SAVINGS", "XFER", "FROM CHECKING").
+// A bare "TRANSFER" is not enough: "STRIPE TRANSFER ACME CLIENT PAYMENT" is a client
+// paying, and "ONLINE TRANSFER 99812" may be money sent to someone else.
+const TRANSFER_TEXT = /\b(?:transfer|xfer|trf)\s+(?:to|from)\b|\b(?:to|from)\s+(?:savings|chequing|checking)\b|\binternal\s+transfer\b|\bxfer\b/i;
+export const looksLikeTransfer = (bankText: string): boolean => TRANSFER_TEXT.test(bankText);
+
+/** A transfer read from the bank text: never filled in, the other account still to pick. */
+function transferFromText(base: Suggestion, bankText: string): Suggestion {
+  return {
+    ...base,
+    kind: "transfer",
+    glAccountId: undefined,
+    taxCodeId: undefined,
+    confidence: "medium",
+    reason: `The bank text "${bankText.trim()}" reads like a transfer between your own accounts.`,
+    checks: { ...base.checks, history: { ok: false, detail: "From the bank text, not from earlier lines." } },
+    autoCoded: false,
+    picks: [],
+  };
+}
 
 export type SuggestionKind = "expense" | "transfer" | "exclude" | "bill";
 
@@ -591,7 +613,9 @@ export async function refreshSuggestions(
     // account, only the vendor and its saved tax code.
     // Rows older than a year carry no weight: they don't stop step 3 either.
     const speaking = pastVotes.some((v) => voteWeight(v.decidedAt, now) > 0);
-    const found = withAi(c, link, !speaking ? ((await similarFor(c, facts, link)) ?? fromHistory) : fromHistory);
+    const found = !speaking && looksLikeTransfer(c.description)
+      ? transferFromText(fromHistory, c.description)
+      : withAi(c, link, !speaking ? ((await similarFor(c, facts, link)) ?? fromHistory) : fromHistory);
     const s = { ...(mode === "suggest" ? suggestOnly(found) : found), rules: SCORING_RULES };
     if (shownChanged(c.suggestion, s)) shown.push(shownEvent(qbConnectionId, c._id, s));
     if (s.autoCoded) {
