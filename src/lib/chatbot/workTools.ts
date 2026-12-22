@@ -8,27 +8,20 @@
 // Ids go to the model only so it can pass them to its next call; the system
 // prompt forbids showing them to the person.
 import { SAVETRIX_API_BASE_URL } from "@/lib/bankFeeds/config";
-import { accountNames, readLists } from "@/lib/bankFeeds/companyLists";
-import { authorizeBank } from "@/lib/bankFeeds/door";
+import { accountNames, readLists, shownCurrencies } from "@/lib/bankFeeds/companyLists";
+import { refreshSuggestions, scoredUnderOldRules } from "@/lib/bankFeeds/suggest";
+import { authorizeBank, staleNote } from "@/lib/bankFeeds/door";
 import { bankContext } from "@/lib/bankFeeds/http";
 import { postingServices } from "@/lib/bankFeeds/ledger";
 import { LedgerError } from "@/lib/bankFeeds/ledger/types";
 import { postLines } from "@/lib/bankFeeds/posting";
 import { decide, readPatch } from "@/lib/bankFeeds/transactions";
+import { asRequest, learnFromPost, LINE_ID, lineName, refusal, suggestionView } from "./bankTools";
 
-const LINE_ID = /^[0-9a-f-]{36}$/i;
 const BACKEND_ID = /^[a-zA-Z0-9_-]{1,64}$/;
 const LIST_MAX = 25;
 
-/** The person's own request to our bank routes' checks, made from the chat. */
-const asRequest = (accessToken: string, qbConnectionId: string) =>
-  new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } });
 
-/** A refusal from a check (a Response) as a plain tool result. */
-async function refusal(res: Response): Promise<{ success: false; message: string }> {
-  const body = (await res.json().catch(() => null)) as { error?: string } | null;
-  return { success: false, message: body?.error || "You can't do that on this company." };
-}
 
 async function backend(method: "GET" | "POST" | "DELETE", path: string, accessToken: string, qbConnectionId: string, body?: unknown): Promise<Record<string, unknown>> {
   const res = await fetch(`${SAVETRIX_API_BASE_URL}${path}`, {
@@ -47,19 +40,30 @@ const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // ── bank lines ───────────────────────────────────────────────────────────
 
-export async function listBankLines(accessToken: string, qbConnectionId: string, args: { search?: string }): Promise<unknown> {
+/** The Bank screen's tabs. To review holds lines still to decide, and decided ones not sent yet or refused. */
+const TAB_FILTERS: Record<string, Record<string, unknown>> = {
+  to_review: { $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }] },
+  posted: { postingStatus: "posted", status: { $in: ["ready", "review"] } },
+  matched: { status: "matched" },
+  transfer: { status: "transfer" },
+  excluded: { status: "excluded" },
+  all: {},
+};
+
+export async function listBankLines(accessToken: string, qbConnectionId: string, args: { search?: string; tab?: string; account?: string }): Promise<unknown> {
   const ctx = await bankContext(asRequest(accessToken, qbConnectionId), "view");
   if (ctx instanceof Response) return refusal(ctx);
-  const filter: Record<string, unknown> = {
-    qbConnectionId,
-    removedAt: null,
-    $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }],
-  };
   const search = typeof args.search === "string" ? args.search.trim().slice(0, 60) : "";
+  // A search with no tab looks in every tab (21 Dec, item 17): excluded lines were missed.
+  const tab = typeof args.tab === "string" && args.tab in TAB_FILTERS ? args.tab : search ? "all" : "to_review";
+  const filter: Record<string, unknown> = { qbConnectionId, removedAt: null, ...TAB_FILTERS[tab] };
+  if (typeof args.account === "string" && args.account.trim()) filter.accountLabel = { $regex: escapeRegex(args.account.trim().slice(0, 80)), $options: "i" };
   if (search) {
     const re = { $regex: escapeRegex(search), $options: "i" };
     filter.$and = [{ $or: [{ description: re }, { payee: re }, { merchantName: re }, { counterpartyName: re }] }];
   }
+  // After a release the Bank screen scores old suggestions again on open; a chat or Claude list does the same.
+  if (await scoredUnderOldRules(ctx.db, qbConnectionId)) await refreshSuggestions(ctx.db, qbConnectionId);
   const [total, lines, names, lists] = await Promise.all([
     ctx.db.txns.countDocuments(filter),
     ctx.db.txns.find(filter).sort({ date: -1, _id: 1 }).limit(LIST_MAX).toArray(),
@@ -67,26 +71,35 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
     readLists(ctx.db, qbConnectionId),
   ]);
   const vendorName = new Map((lists?.vendors ?? []).map((v) => [v.id, v.name]));
+  const currencyOf = await shownCurrencies(ctx.db, qbConnectionId, lines);
+  const noCurrency = [...new Set(lines.filter((l) => !currencyOf(l)).map((l) => l.accountLabel ?? "an account"))];
   return {
+    searched: tab === "all" ? "every tab (each line's status says where it is)" : tab,
     total,
     shown: lines.length,
     lines: lines.map((l) => {
-      const s = l.suggestion as { glAccountId?: string; confidence?: string } | null;
+      const s = suggestionView(l, names, vendorName);
       return {
         id: l._id,
         date: l.date,
-        description: l.payee || l.merchantName || l.counterpartyName || l.description,
+        description: lineName(l),
+        bankText: l.description,
         amount: l.amountCents / 100,
-        currency: l.currency,
+        currency: currencyOf(l) ?? undefined,
         moneyIn: l.amountCents > 0,
+        account: l.accountLabel,
+        status: l.postingStatus === "posted" ? "posted" : l.status === "review" ? "to_review" : l.status,
         glAccount: l.glAccountId ? (names.get(l.glAccountId) ?? "an account not in the saved chart") : null,
         vendor: l.vendorId ? (vendorName.get(l.vendorId) ?? null) : null,
-        suggestedGlAccount: s?.glAccountId ? (names.get(s.glAccountId) ?? null) : null,
-        suggestionConfidence: s?.confidence ?? null,
+        suggestion: s,
         postFailed: l.postingStatus === "failed",
       };
     }),
-    note: total > LIST_MAX ? `Only the newest ${LIST_MAX} are listed; the Bank Transactions screen shows them all.` : undefined,
+    currencyNote: noCurrency.length
+      ? `No currency is known for lines from ${noCurrency.map((a) => `"${a}"`).join(", ")}: the account isn't linked to a ${ctx.connection.providerName} account, and the company's home currency isn't saved yet (it is read when ${ctx.connection.providerName} is connected). Don't guess one.`
+      : undefined,
+    staleNote: staleNote(ctx.connection),
+    note: total > LIST_MAX ? `Only the newest ${LIST_MAX} are listed; search narrows it, and the Bank Transactions screen shows them all.` : undefined,
   };
 }
 
@@ -121,6 +134,7 @@ export async function postBankLine(accessToken: string, qbConnectionId: string, 
   try {
     const services = await postingServices(accessToken, qbConnectionId);
     const [result] = await postLines(ctx.db, services, { qbConnectionId, ids: [args.transactionId], userId: ctx.caller.userId });
+    if (result?.ok) learnFromPost(ctx.db, qbConnectionId);
     return result?.ok
       ? { success: true, message: `Posted to ${ctx.connection.providerName}.` }
       : { success: false, message: result?.error ?? "It couldn't be posted.", savedAsReady: true };
@@ -249,4 +263,11 @@ export async function removeTeamMember(accessToken: string, qbConnectionId: stri
   if ("refused" in found) return found.refused;
   await backend("DELETE", `/qb-connections/${encodeURIComponent(qbConnectionId)}/members/${encodeURIComponent(found.memberId)}`, accessToken, qbConnectionId);
   return { success: true, message: "Removed. They no longer have access to this company." };
+}
+
+/** How many of these lines are on the company (before a Confirm step), with the screen's view check. */
+export async function listBankLinesById(accessToken: string, qbConnectionId: string, ids: string[]): Promise<unknown> {
+  const ctx = await bankContext(asRequest(accessToken, qbConnectionId), "view");
+  if (ctx instanceof Response) return refusal(ctx);
+  return { found: await ctx.db.txns.countDocuments({ qbConnectionId, _id: { $in: ids }, removedAt: null }) };
 }

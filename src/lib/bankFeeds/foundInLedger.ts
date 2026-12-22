@@ -193,8 +193,9 @@ export async function findInLedger(
   let possible = 0;
   for (const r of rows) {
     if (matches.links.has(r._id)) continue;
-    const candidates = matches.possible.get(r._id)?.map(toFound) ?? null;
-    if (candidates) possible++;
+    // Checked and nothing found is [], so null keeps meaning "never checked" (get_bank_line, 21 Dec).
+    const candidates = matches.possible.get(r._id)?.map(toFound) ?? [];
+    if (candidates.length > 0) possible++;
     const before = JSON.stringify(r.ledgerCandidates ?? null);
     if (JSON.stringify(candidates) === before) continue;
     await db.txns.updateOne({ _id: r._id, qbConnectionId, status: "review" }, { $set: { ledgerCandidates: candidates } });

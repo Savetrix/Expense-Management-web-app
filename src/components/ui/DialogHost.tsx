@@ -58,6 +58,7 @@ export function DialogHost() {
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [toasts, setToasts] = useState<NotificationItem[]>([]);
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
   // Ids already surfaced as a toast. Without this, mark-read/mark-all-read
   // rewrite the same entries and every past message would pop up again.
   const shownRef = useRef<Set<number>>(new Set());
@@ -96,7 +97,8 @@ export function DialogHost() {
   }, [toasts]);
 
   useEffect(() => {
-    if (confirmRequest) confirmButtonRef.current?.focus();
+    // A destructive dialog opens on Cancel, so a stray Enter never confirms it.
+    if (confirmRequest) (confirmRequest.tone === "destructive" ? cancelButtonRef : confirmButtonRef).current?.focus();
   }, [confirmRequest]);
 
   // Esc cancels the confirm wherever focus is: with focus tabbed out to the
@@ -182,7 +184,7 @@ export function DialogHost() {
             </div>
 
             <div className="mt-[var(--space-lg)] flex justify-end gap-[var(--space-sm)]">
-              <Button variant="outline" size="sm" onClick={() => settle(false)}>
+              <Button ref={cancelButtonRef} variant="outline" size="sm" onClick={() => settle(false)}>
                 {confirmRequest.cancelLabel}
               </Button>
               {confirmRequest.altLabel && (

@@ -72,8 +72,8 @@ test("POST /mcp handles initialize and tools/list", async () => {
     });
     const toolsBody: any = await toolsRes.json();
     const names = (toolsBody.result?.tools ?? []).map((t: any) => t.name);
-    assert.ok(names.includes("savetrix_invoice_list"));
-    assert.ok(names.includes("savetrix_login"));
+    assert.ok(names.includes("savetrix_list_bank_lines"));
+    assert.ok(!names.includes("savetrix_login"));
   } finally {
     await close();
   }

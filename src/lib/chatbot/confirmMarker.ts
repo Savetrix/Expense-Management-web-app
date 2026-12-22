@@ -17,9 +17,70 @@ export const CONSENT_FRAME_SUFFIX = "\u001f";
 
 const CONSENT_FRAME_RE = new RegExp(`${CONSENT_FRAME_PREFIX}([^${CONSENT_FRAME_SUFFIX}]*)${CONSENT_FRAME_SUFFIX}`);
 
+// 17 Dec: the server's own "what will change" text travels in the same frame,
+// after a U+001D, as base64url, so the Confirm dialog shows ScanTrix's words
+// rather than the model's.
+const PREVIEW_SEPARATOR = "\u001d";
+// 21 Dec: the exact pending call (tool + arguments) follows after a U+001C. The
+// chat history is text only, so on "Yes" the model no longer knows the ids it
+// used; the client sends this back and the route hands it to the model. The
+// ticket still has to match, so an edited call is refused, never widened.
+const CALL_SEPARATOR = "\u001c";
+
+export interface PendingCall {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+const base64url = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromBase64url = (encoded: string): string | undefined => {
+  try {
+    const bytes = Uint8Array.from(atob(encoded.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes) || undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The frame the chat route appends: the ticket, the preview and the pending call when there are ones. */
+export function consentFrame(ticket: string, preview?: string, call?: PendingCall): string {
+  const encoded = preview ? `${PREVIEW_SEPARATOR}${base64url(preview.slice(0, 4000))}` : "";
+  const callPart = call ? `${CALL_SEPARATOR}${base64url(JSON.stringify(call))}` : "";
+  return `${CONSENT_FRAME_PREFIX}${ticket}${encoded}${callPart}${CONSENT_FRAME_SUFFIX}`;
+}
+
+const framePart = (text: string) => CONSENT_FRAME_RE.exec(text)?.[1]?.split(CALL_SEPARATOR);
+
 /** The consent ticket from a reply, if the server attached one. */
 export function extractConsentTicket(text: string): string | undefined {
-  return CONSENT_FRAME_RE.exec(text)?.[1] || undefined;
+  return framePart(text)?.[0]?.split(PREVIEW_SEPARATOR)[0] || undefined;
+}
+
+/** ScanTrix's "what will change" text from a reply, if the server attached one. */
+export function extractConsentPreview(text: string): string | undefined {
+  const encoded = framePart(text)?.[0]?.split(PREVIEW_SEPARATOR)[1];
+  return encoded ? fromBase64url(encoded) : undefined;
+}
+
+/** The exact pending call from a reply, if the server attached one. */
+export function extractConsentCall(text: string): PendingCall | undefined {
+  const encoded = framePart(text)?.[1];
+  const json = encoded ? fromBase64url(encoded) : undefined;
+  if (!json) return undefined;
+  try {
+    return parsePendingCall(JSON.parse(json));
+  } catch {
+    return undefined;
+  }
+}
+
+/** A pending call as sent back by the client: untrusted, so only its shape is kept. */
+export function parsePendingCall(value: unknown): PendingCall | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { name, args } = value as { name?: unknown; args?: unknown };
+  if (typeof name !== "string" || !/^[a-z_]{1,64}$/.test(name)) return undefined;
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  return { name, args: args as Record<string, unknown> };
 }
 
 /**

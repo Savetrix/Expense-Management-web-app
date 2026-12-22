@@ -35,7 +35,7 @@ describe("invoice list rows", () => {
     assert.deepEqual(shape(buildListRows([rejected], opts())), ["[rejected 1]"]);
   });
 
-  it("puts auto, manual and failed invoices older than 2 months in Older", () => {
+  it("puts auto, manual and failed invoices older than 30 days in Older", () => {
     const list = [inv("a", "auto", OLD), inv("m", "manual", OLD), inv("f", "failed", OLD), inv("m2", "manual", RECENT)];
     assert.deepEqual(shape(buildListRows(list, opts())), ["m2", "[older 3]"]);
   });

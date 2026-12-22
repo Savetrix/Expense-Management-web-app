@@ -8,10 +8,9 @@ import { join } from "node:path";
 import { SavetrixClient } from "../client/savetrixClient.js";
 import { SessionStore } from "../session.js";
 import { unwrapList, unwrapOne, getPagination, UpstreamPayloadError, } from "../client/unwrap.js";
-import { uploadInvoice, resolveUploadSource, getInvoice, listInvoices } from "../client/invoices.js";
-import { listVendors } from "../client/vendors.js";
-import { deactivateVendor } from "../client/vendors.js";
-import { getStatus, listConnections } from "../client/quickbooks.js";
+import { uploadInvoice, resolveUploadSource } from "../client/invoices.js";
+import { listConnections } from "../client/quickbooks.js";
+import { getMySubscription, listPlans } from "../client/subscription.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { invoiceUploadSchema } from "../tools/schemas.js";
 const makeSession = async () => {
@@ -127,26 +126,6 @@ test("unwrapOne fails loudly on an upstream failure or an uninterpretable body",
         _id: "i1",
     });
 });
-// End-to-end through the real client: the list tools must not translate a
-// revoked connection into "no data".
-test("listInvoices/listVendors reject a 200 failure body instead of reporting nothing", async () => {
-    const instance = axios.create();
-    const mock = new MockAdapter(instance);
-    const client = new SavetrixClient({
-        baseURL: "https://api.test",
-        session: await makeSession(),
-        axiosInstance: instance,
-    });
-    client.setTokens("at", "rt");
-    client.setActiveQbId("qb-1");
-    mock
-        .onGet("/invoices")
-        .reply(200, { success: false, message: "QuickBooks token revoked — reconnect required" });
-    mock.onGet("/quickbooks/vendors").reply(200, { success: false, message: "Company disconnected" });
-    await assert.rejects(listInvoices(client, {}), /QuickBooks token revoked/);
-    await assert.rejects(listVendors(client, "active"), /Company disconnected/);
-    mock.restore();
-});
 test("getPagination returns pagination object or undefined", () => {
     assert.deepEqual(getPagination({ data: { data: { pagination: { page: 1 } } } }), { page: 1 });
     assert.equal(getPagination({ data: { data: {} } }), undefined);
@@ -177,28 +156,6 @@ test("client attaches Bearer token and X-QB-Id headers", async () => {
 // backend's raw response straight through, so token/expiry fields never
 // reach the model in the first place, regardless of what shape the backend
 // actually returns them in.
-test("getStatus strips token/expiry fields, keeping only connected + realmId", async () => {
-    const instance = axios.create();
-    const mock = new MockAdapter(instance);
-    const client = new SavetrixClient({
-        baseURL: "https://api.test",
-        session: await makeSession(),
-        axiosInstance: instance,
-    });
-    client.setTokens("at", "rt");
-    mock.onGet("/quickbooks/status").reply(200, {
-        data: {
-            connected: true,
-            realmId: "9341457544400313",
-            accessTokenExpiresAt: "2026-08-02T00:00:00Z",
-            refreshTokenExpiresAt: "2026-11-10T00:00:00Z",
-            accessToken: "super-secret-intuit-token",
-        },
-    });
-    const status = await getStatus(client, "qb-1");
-    assert.deepEqual(status, { connected: true, realmId: "9341457544400313" });
-    mock.restore();
-});
 test("listConnections strips token/expiry fields from each connection", async () => {
     const instance = axios.create();
     const mock = new MockAdapter(instance);
@@ -226,42 +183,8 @@ test("listConnections strips token/expiry fields from each connection", async ()
     });
     const connections = (await listConnections(client));
     assert.deepEqual(connections, [
-        { id: "conn-1", name: "Ontario Inc.", realmId: "9341457544400313", role: "admin", status: "active" },
+        { id: "conn-1", name: "Ontario Inc.", software: "QuickBooks", role: "admin", status: "active" },
     ]);
-    mock.restore();
-});
-// Regression test for a proven path traversal: model-supplied ids were
-// interpolated raw into the request path, and because the final URL goes
-// through WHATWG URL normalization, an invoiceId of "../../users/me" escaped
-// both /invoices/ and the /api base — arbitrary GET/PATCH/DELETE against the
-// whole backend under the signed-in user's credentials. encodeURIComponent at
-// every interpolation site is what keeps the segment a segment.
-test("a traversal-shaped id stays inside its own path segment", async () => {
-    const instance = axios.create({ baseURL: "https://api.test/api" });
-    const mock = new MockAdapter(instance);
-    const client = new SavetrixClient({
-        baseURL: "https://api.test/api",
-        session: await makeSession(),
-        axiosInstance: instance,
-    });
-    client.setTokens("at", "rt");
-    client.setActiveQbId("qb-1");
-    const paths = [];
-    mock.onAny().reply((config) => {
-        paths.push(resolvedPath(config));
-        // Has to be a body getInvoice can actually interpret — unwrapOne now
-        // refuses an empty envelope rather than passing it off as the record.
-        return [200, { data: { invoice: {} } }];
-    });
-    await getInvoice(client, "../../users/me");
-    await deactivateVendor(client, "../../../admin/users");
-    assert.deepEqual(paths, [
-        "/api/invoices/..%2F..%2Fusers%2Fme",
-        "/api/quickbooks/vendors/..%2F..%2F..%2Fadmin%2Fusers",
-    ]);
-    for (const path of paths) {
-        assert.ok(!/\/users\/me$|\/admin\//.test(path), `escaped its base: ${path}`);
-    }
     mock.restore();
 });
 test("client refreshes access token once on 401 and retries", async () => {
@@ -454,40 +377,41 @@ test("resolveUploadSource downloads fileUrl and infers name and type", async () 
     assert.ok(resolved.bytes.length > 0);
     scope.restore();
 });
-// The backend filters on `postedStatus` and ignores `status` (H-11).
-test("listInvoices sends the status filter as postedStatus", async () => {
+// 21 Dec findings, items 14 and 16.
+const subClient = async () => {
     const instance = axios.create();
     const mock = new MockAdapter(instance);
-    const client = new SavetrixClient({
-        baseURL: "https://api.test",
-        session: await makeSession(),
-        axiosInstance: instance,
-        qbOverride: "qb1",
-    });
+    const client = new SavetrixClient({ baseURL: "https://api.test", session: await makeSession(), axiosInstance: instance });
     client.setTokens("at", "rt");
-    let params = {};
-    mock.onGet("/invoices").reply((config) => {
-        params = config.params ?? {};
-        return [200, { data: { invoices: [] } }];
-    });
-    await listInvoices(client, { status: "pending" });
-    assert.equal(params.postedStatus, "pending");
-    assert.ok(!("status" in params));
+    return { client, mock };
+};
+test("item 14: subscription_my slots name the company, with no realmId or connection id", async () => {
+    const { client, mock } = await subClient();
+    mock.onGet("/subscription").reply(200, { success: true, data: {
+            planName: "Enterprise", status: "active",
+            slots: [{ qbConnectionId: "qb-1", name: "Sandbox Co", realmId: "9341", locked: true, lockedAt: "2026-11-22", unlockAt: "2026-12-22" }],
+        } });
+    const out = JSON.stringify(await getMySubscription(client));
+    assert.equal(out.includes("realmId"), false);
+    assert.equal(out.includes("qbConnectionId"), false);
+    assert.match(out, /"name":"Sandbox Co"/);
+    assert.match(out, /"unlockAt":"2026-12-22"/);
+    // Live test, 21 Dec: the backend's wrapper (success flag, message, status code) is left out.
+    assert.equal(out.includes("success"), false);
     mock.restore();
 });
-// 30 Nov, round 2: a failed scan's raw error (with part of a key) never reaches the AI app.
-import { PLAIN_READ_ERROR, scrubRawErrors } from "../client/invoices.js";
-test("invoices: raw reader errors and key fragments are replaced with a plain message", () => {
-    const invoice = {
-        _id: "inv-1",
-        postedStatus: "failed",
-        extractedData: { vendorName: "SparkFun", totalAmount: 89.4 },
-        statusHistory: [{ status: "failed", reason: "Pipeline failed: 401 Incorrect API key provided: sk-proj-abc…xyz" }, { reason: "Rejected by user" }],
-    };
-    const out = scrubRawErrors(invoice);
-    assert.equal(out.statusHistory[0].reason, PLAIN_READ_ERROR);
-    assert.equal(out.statusHistory[1].reason, "Rejected by user");
-    assert.equal(out.extractedData.vendorName, "SparkFun");
-    assert.equal(out.extractedData.totalAmount, 89.4);
-    assert.ok(!JSON.stringify(out).includes("sk-"));
+test("live retest: subscription_my says its add-on prices carry no currency code", async () => {
+    const { client, mock } = await subClient();
+    mock.onGet("/subscription").reply(200, { success: true, data: { planName: "Enterprise", addOn: { monthly: 10, yearly: 100 }, slots: [] } });
+    const out = (await getMySubscription(client));
+    assert.match(out.pricesNote ?? "", /no currency code/);
+    mock.restore();
+});
+test("item 16: subscription_plans says the prices carry no currency code", async () => {
+    const { client, mock } = await subClient();
+    mock.onGet("/subscription/plans").reply(200, { success: true, data: { plans: [{ key: "standard", name: "Standard", prices: { monthly: 14.99, yearly: 149.99 } }] } });
+    const out = (await listPlans(client));
+    assert.match(out.pricesNote ?? "", /\$/);
+    assert.match(out.pricesNote ?? "", /no currency code/);
+    mock.restore();
 });

@@ -290,8 +290,9 @@ export function TransactionsTab({
   const aiFilledSelected = selectedRows.filter((r) => r.status === "review" && shownCoding(r, prefillOf(r)).ai.size > 0);
   const postable = selectedRows.filter((r) => r.status === "review" && !aiFilledSelected.includes(r)).map((r) => ({ r, patch: postPatch(r, lookups) }));
   const sendableSelected = selectedRows.filter(isUnsent);
-  // Lines with no receipt and no bill behind them (paperwork requests).
-  const needsPaperwork = selectedRows.filter((r) => !r.attachments?.length && !r.matchedInvoiceId);
+  // Lines still to review with no receipt and no bill behind them (paperwork
+  // requests). A handled line would close its request at once (paperwork.ts lineDone).
+  const needsPaperwork = selectedRows.filter((r) => tabOf(r) === "review" && !r.attachments?.length && !r.matchedInvoiceId);
   const unsentInTab = rows.filter(isUnsent);
   const postSelected = async () => {
     const ready = postable.filter((p) => p.patch);

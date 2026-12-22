@@ -15,11 +15,34 @@ import axios from "axios";
 
 import type { ExtractedData, InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import type { GLAccount, TaxCode, Vendor } from "@/store/quickBooks/quickBooksSlice";
-import { getInvoiceStatus } from "@/lib/invoiceDisplay";
+import { getInvoiceStatus, getInvoiceTitle } from "@/lib/invoiceDisplay";
 import { ConsumedOperations, mintConsentTicket, verifyConsentTicket } from "./consent";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { pendingForChat } from "@/lib/dashboard/pending";
 import { CONTRIBUTOR_DEFAULT_PAGES } from "@/lib/pageAccess";
+import {
+  attachReceipt,
+  checkRequestReceipt,
+  codeBankLine,
+  getBankLine,
+  importBankStatement,
+  LINE_ID,
+  linkBankLineToLedgerEntry,
+  listBankAccounts,
+  markBankLineTransfer,
+  matchBankLineToBill,
+  notATransfer,
+  readStatementRows,
+  requestReceipt,
+  restoreBankLine,
+  syncBankAccount,
+  type CodeBankLineArgs,
+  type ImportStatementArgs,
+  type RequestReceiptArgs,
+  type TransferArgs,
+} from "./bankTools";
+import { describeChange, type PreviewLookups } from "./preview";
+import { viaClaude, type ClaudeChannel } from "@/lib/bankFeeds/via";
 import {
   approveReimbursement,
   checkPostBankLine,
@@ -27,6 +50,7 @@ import {
   checkRemoveTeamMember,
   excludeBankLine,
   listBankLines,
+  listBankLinesById,
   listPrepayments,
   listReimbursementsToApprove,
   postBankLine,
@@ -340,14 +364,32 @@ export async function summarizeSpend(
   accessToken: string,
   qbConnectionId: string,
   args: SummarizeSpendArgs,
-): Promise<{ groups: SpendGroup[] }> {
+): Promise<{ groups: SpendGroup[]; notCounted?: { count: number; invoices: string[]; reason: string } }> {
   const invoices = await fetchAllInvoices(accessToken, qbConnectionId);
   const from = parseRangeStart(args.fromDate);
   const to = parseRangeEnd(args.toDate);
 
-  const filtered = invoices.filter((invoice) =>
+  const inRange = invoices.filter((invoice) =>
     withinRange(invoice.extractedData?.invoiceDate || invoice.createdAt, from, to),
   );
+  // 21 Dec: an invoice the scan gave no total is listed, never added as 0; one
+  // with no currency takes its vendor's (an "Unknown" currency total helps nobody).
+  const hasTotal = (i: InvoiceRecord) => Number.isFinite(i.extractedData?.totalAmount) && i.extractedData?.totalAmount !== 0;
+  const vendorCurrency = new Map<string, string>();
+  if (inRange.some((i) => hasTotal(i) && !i.extractedData?.currency)) {
+    const res = await savetrixGet<{ data?: { vendors?: Vendor[] } }>("/quickbooks/vendors", accessToken, qbConnectionId).catch(() => null);
+    for (const v of res?.data?.data?.vendors ?? []) {
+      if (!v.currency) continue;
+      vendorCurrency.set(`id:${v._id}`, v.currency);
+      if (v.displayName) vendorCurrency.set(`name:${v.displayName.trim().toLowerCase()}`, v.currency);
+    }
+  }
+  const currencyOf = (i: InvoiceRecord) =>
+    i.extractedData?.currency ||
+    (i.vendor?.vendorDbId ? vendorCurrency.get(`id:${i.vendor.vendorDbId}`) : undefined) ||
+    vendorCurrency.get(`name:${(i.extractedData?.vendorName ?? "").trim().toLowerCase()}`);
+  const skipped = inRange.filter((i) => !hasTotal(i) || !currencyOf(i));
+  const filtered = inRange.filter((i) => hasTotal(i) && currencyOf(i));
 
   const groups = new Map<string, Map<string, { total: number; count: number }>>();
 
@@ -366,8 +408,8 @@ export async function summarizeSpend(
           : "Unknown month";
     }
 
-    const currency = invoice.extractedData?.currency || "Unknown";
-    const amount = invoice.extractedData?.totalAmount || 0;
+    const currency = currencyOf(invoice) as string;
+    const amount = invoice.extractedData?.totalAmount as number;
 
     if (!groups.has(key)) groups.set(key, new Map());
     const currencyTotals = groups.get(key)!;
@@ -382,6 +424,19 @@ export async function summarizeSpend(
       key,
       totals: [...currencyTotals.entries()].map(([currency, data]) => ({ currency, ...data })),
     })),
+    ...(skipped.length > 0
+      ? {
+          notCounted: {
+            count: skipped.length,
+            // Status and date: a failed copy of a re-uploaded invoice otherwise reads like the counted one.
+            invoices: skipped.slice(0, 10).map((i) => {
+              const date = i.extractedData?.invoiceDate ? `invoice date ${i.extractedData.invoiceDate}` : i.createdAt ? `uploaded ${String(i.createdAt).slice(0, 10)}` : "no date";
+              return `${getInvoiceTitle(i)} (${i.postedStatus ?? "unknown"}, ${date})`;
+            }),
+            reason: "The scan found no total or no currency on these, so they aren't in the totals. Check them on the Invoices screen.",
+          },
+        }
+      : {}),
   };
 }
 
@@ -391,7 +446,7 @@ export async function listVendors(
   accessToken: string,
   qbConnectionId: string,
   args: { status?: "active" | "inactive" },
-): Promise<{ vendors: VendorChatContext[]; totalMatched: number }> {
+): Promise<{ vendors: (VendorChatContext & { glAccount?: string; taxCode?: string })[]; totalMatched: number }> {
   const res = await savetrixGet<{ data?: { vendors?: Vendor[] } }>(
     "/quickbooks/vendors",
     accessToken,
@@ -399,9 +454,20 @@ export async function listVendors(
     args.status === "inactive" ? { status: "inactive" } : undefined,
   );
   const vendors = res.data?.data?.vendors || [];
+  const shown = vendors.slice(0, MAX_RESULTS_RETURNED).map(toVendorChatContext);
+  // Names next to the ids (21 Dec, item 15). A list that can't be read only leaves the name out.
+  const [gl, tax] = await Promise.all([
+    shown.some((v) => v.glAccountId) ? listGLAccounts(accessToken, qbConnectionId).catch(() => null) : null,
+    shown.some((v) => v.taxCodeId) ? listTaxCodes(accessToken, qbConnectionId).catch(() => null) : null,
+  ]);
+  const glName = new Map((gl?.accounts ?? []).map((a) => [a.id, a.name]));
+  const taxName = new Map((tax?.taxCodes ?? []).map((t) => [t.id, t.name]));
   // totalMatched carries the real count: only the first 20 rows are sent, and
   // without it "how many vendors do I have?" was answered with 20.
-  return { vendors: vendors.slice(0, MAX_RESULTS_RETURNED).map(toVendorChatContext), totalMatched: vendors.length };
+  return {
+    vendors: shown.map((v) => ({ ...v, glAccount: v.glAccountId ? glName.get(v.glAccountId) : undefined, taxCode: v.taxCodeId ? taxName.get(v.taxCodeId) : undefined })),
+    totalMatched: vendors.length,
+  };
 }
 
 // A chart can have hundreds of accounts: the model searches by name, so the
@@ -836,6 +902,8 @@ async function readMembers(accessToken: string, qbConnectionId: string) {
   ];
 }
 
+const isTrial = (p: { planName?: string; status?: string }) => /trial/i.test(p.planName ?? "") || /trial/i.test(p.status ?? "");
+
 export async function getMyProfile(accessToken: string, qbConnectionId: string): Promise<unknown> {
   const door = await authorizeBank(new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } }), "paperwork");
   if (!door.ok) return { error: door.error };
@@ -852,7 +920,8 @@ export async function getMyProfile(accessToken: string, qbConnectionId: string):
     company: door.connection.name,
     roleOnThisCompany: door.connection.role,
     accountingSoftware: door.connection.providerName,
-    plan: plan ? { name: plan.planName ?? null, status: plan.status ?? null, trialEndsAt: plan.trialEndsAt ?? null } : null,
+    // A trial date only on a trial: a paid plan keeps its old trial date in the data (21 Dec).
+    plan: plan ? { name: plan.planName ?? null, status: plan.status ?? null, ...(isTrial(plan) ? { trialEndsAt: plan.trialEndsAt ?? null } : {}) } : null,
     note: "To change your name, email or password, open your Profile page. Plans are changed on the Plans page, not in the chat.",
   };
 }
@@ -953,6 +1022,19 @@ export const TOOL_NAMES = [
   "reject_reimbursement",
   "publish_prepayment",
   "remove_team_member",
+  // ── the rest of the Bank screen (17 Dec: chat and MCP alike) ─────────
+  "get_bank_line",
+  "list_bank_accounts",
+  "code_bank_line",
+  "restore_bank_line",
+  "match_bank_line_to_bill",
+  "mark_bank_line_transfer",
+  "not_a_transfer",
+  "link_bank_line_to_ledger_entry",
+  "request_receipt",
+  "attach_receipt",
+  "sync_bank_account",
+  "import_bank_statement",
 ] as const;
 
 /** Tools that change something: each success writes an audit event (CallToolOptions.audit). */
@@ -974,50 +1056,51 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "reject_reimbursement",
   "publish_prepayment",
   "remove_team_member",
+  "code_bank_line",
+  "restore_bank_line",
+  "match_bank_line_to_bill",
+  "mark_bank_line_transfer",
+  "not_a_transfer",
+  "link_bank_line_to_ledger_entry",
+  "request_receipt",
+  "import_bank_statement",
+  "sync_bank_account",
 ]);
 
 export type ToolName = (typeof TOOL_NAMES)[number];
 
-// Same precedence as getErrorMessage in src/store/invoice/invoiceApi.ts —
-// the backend's own message is far more actionable for a write than a
-// generic string ("Vendor with this email already exists" vs. "failed"),
-// so this is deliberately more specific than the read tools' catch-all
-// below. Never includes raw error.stack/internals — only what the backend
-// itself chose to put in the response body, or axios's own short summary.
-function extractErrorMessage(error: unknown): string {
-  if (axios.isAxiosError(error)) {
-    const data = error.response?.data as { message?: string; error?: string } | undefined;
-    if (data?.message) return data.message;
-    if (data?.error) return data.error;
-  }
-  return error instanceof Error ? error.message : "Something went wrong.";
+// What a person reads when a tool fails (17 Dec: friendly errors, never raw
+// ones). The backend's own words are kept when they are a short, plain
+// sentence ("Vendor with this email already exists" helps far more than
+// "failed"); anything that looks like internals (keys, stack traces, network
+// codes, HTML) is replaced by a plain sentence and kept in the server log only.
+const RAW_ERROR = /sk-[a-z0-9]|api[ _-]?key|bearer|token|stack|\bat \S+ \(|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|<\/?[a-z]+>|mongo|axios|status code|request failed|undefined|null|cannot read|is not a function|internal server error|pipeline failed/i;
+
+export function friendlyError(error: unknown): string {
+  const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+  const data = axios.isAxiosError(error) ? (error.response?.data as { message?: unknown; error?: unknown } | undefined) : undefined;
+  const said = typeof data?.message === "string" ? data.message : typeof data?.error === "string" ? data.error : !axios.isAxiosError(error) && error instanceof Error ? error.message : "";
+  const plain = said.trim();
+  if (plain && plain.length <= 180 && !RAW_ERROR.test(plain) && (status === undefined || status < 500)) return plain;
+  if (status === 401) return "Your sign-in has expired. Sign in to ScanTrix again.";
+  if (status === 403) return "You don't have permission to do that on this company.";
+  if (status === 404) return "That record wasn't found. It may have been removed.";
+  if (status === 409) return "That changed a moment ago. Check it and try again.";
+  if (status === 429) return "Too many requests just now. Wait a moment and try again.";
+  if (axios.isAxiosError(error) && !error.response) return "ScanTrix didn't answer in time. Try again in a minute.";
+  return "That didn't work just now. Try again in a minute, or contact support if it keeps happening.";
 }
 
 // Every branch is caught individually so one failed Savetrix call becomes a
 // plain-language tool result the model can relay ("couldn't find that"),
 // never a crash of the whole streaming response.
-// Tools that change the customer's books or the accounting software's records,
-// or that a user cannot undo from the chat panel. `confirm: true` alone does
-// NOT authorize these — see the gate in callTool below.
-export const DESTRUCTIVE_TOOLS: ReadonlySet<string> = new Set([
-  "post_invoice_to_qb",
-  "reject_invoice",
-  "deactivate_vendor",
-  // Writes that reach QuickBooks or Xero (develop, 11 Dec).
-  "update_invoice",
-  "create_vendor",
-  "update_vendor",
-  "create_gl_account",
-  // Sends an email and grants access to the company's books (30 Nov).
-  "invite_team_member",
-  // Chat step 3: every change on the other screens asks first.
-  "post_bank_line",
-  "exclude_bank_line",
-  "approve_reimbursement",
-  "reject_reimbursement",
-  "publish_prepayment",
-  "remove_team_member",
-]);
+// Tools whose effects a user cannot undo from the chat panel. `confirm: true`
+// alone does NOT authorize these — see the gate in callTool below.
+// Every change asks first (17 Dec: vendors, GL accounts, invoices, bank lines,
+// reimbursements, prepayments, the team), the same way in the chat and the MCP.
+// Only the syncs don't: they refresh ScanTrix's own copy and change no books.
+const NO_CONFIRM = new Set(["sync_accounts", "sync_tax_codes", "sync_bank_account"]);
+export const DESTRUCTIVE_TOOLS: ReadonlySet<string> = new Set([...WRITE_TOOLS].filter((name) => !NO_CONFIRM.has(name)));
 
 export interface CallToolOptions {
   /**
@@ -1050,7 +1133,44 @@ export interface CallToolOptions {
    * passes it with the signed-in person; absent = nothing recorded.
    */
   audit?: (tool: string, args: Record<string, unknown>) => Promise<void>;
+  /**
+   * Which Claude is asking: the dashboard chat (default) or the MCP connector.
+   * Every audit event written while the tool runs reads "via Claude" (via.ts).
+   */
+  channel?: ClaudeChannel;
+  /** Previews minted with the tickets, for the chat route to show in the Confirm dialog. */
+  pendingPreviews?: string[];
+  /** The exact calls the tickets were minted for, so the chat can repeat them after "Yes". */
+  pendingCalls?: { name: string; args: Record<string, unknown> }[];
+  /** The web app's own address, for links in answers (receipt uploads, emails). */
+  appUrl?: string;
 }
+
+/** Ids that point at a bank line, checked before the Confirm step so nobody confirms a change to a line that isn't there. */
+const LINE_TOOLS = new Set(["post_bank_line", "exclude_bank_line", "code_bank_line", "restore_bank_line", "match_bank_line_to_bill", "mark_bank_line_transfer", "not_a_transfer", "link_bank_line_to_ledger_entry"]);
+
+function previewLookups(accessToken: string, qbConnectionId: string): PreviewLookups {
+  return {
+    invoice: async (id) => {
+      const detail = await getInvoiceDetail(accessToken, qbConnectionId, { invoiceId: id });
+      return "error" in detail ? null : { vendor: detail.vendor, invoiceNumber: detail.invoiceNumber, totalAmount: detail.totalAmount, currency: detail.currency };
+    },
+    vendorName: async (id) => {
+      const [active, inactive] = await Promise.all(["active", "inactive"].map((status) => savetrixGet<{ data?: { vendors?: Vendor[] } }>("/quickbooks/vendors", accessToken, qbConnectionId, status === "inactive" ? { status } : undefined).then((r) => r.data?.data?.vendors ?? []).catch(() => [] as Vendor[])));
+      return [...active, ...inactive].find((v) => v._id === id)?.displayName ?? null;
+    },
+    taxName: async (id) => {
+      const res = await savetrixGet<{ data?: unknown }>("/quickbooks/taxcodes", accessToken, qbConnectionId);
+      const payload = res.data?.data as { items?: TaxCode[]; taxCodes?: TaxCode[] } | TaxCode[] | undefined;
+      const items: TaxCode[] = Array.isArray(payload) ? payload : payload?.items || payload?.taxCodes || [];
+      return items.map(toTaxCodeChatContext).find((t) => t.id === id)?.name ?? null;
+    },
+    glName: async (id) => (await listGLAccounts(accessToken, qbConnectionId)).accounts.find((a) => a.id === id)?.name ?? null,
+  };
+}
+
+const CONFIRM_RULE =
+  "Show the person exactly the preview below, word for word, and ask for a yes. Only after they say yes, call this tool again with exactly the same arguments";
 
 export async function callTool(
   name: string,
@@ -1079,22 +1199,70 @@ export async function callTool(
             ? await checkPostBankLine(accessToken, qbConnectionId, args as unknown as PostBankLineArgs)
             : name === "reject_reimbursement"
               ? checkRejectReimbursement(args as unknown as ReimbursementArgs)
-              : null;
+              : name === "request_receipt"
+                ? await checkRequestReceipt(accessToken, qbConnectionId, args as unknown as RequestReceiptArgs)
+                : name === "import_bank_statement"
+                  ? (() => {
+                      const read = readStatementRows(args as unknown as ImportStatementArgs);
+                      return "success" in read ? read : null;
+                    })()
+                  : LINE_TOOLS.has(name) && DESTRUCTIVE_TOOLS.has(name)
+                    ? await checkLineExists(accessToken, qbConnectionId, args)
+                    : null;
     if (refused) return refused;
 
-    if (DESTRUCTIVE_TOOLS.has(name)) {
+    if (DESTRUCTIVE_TOOLS.has(name) && options.channel === "mcp") {
+      // The MCP connector has no Confirm button of its own: ScanTrix writes
+      // what will change, Claude shows it and waits for the person's yes
+      // (Claude also asks before any tool marked as a change), and the
+      // ticket ties that yes to these exact arguments.
       const requestId = options.requestId ?? "";
-      // Factor 1 — the human actually clicked. Not expressible by the model.
-      if (options.userConfirmed !== true) {
-        const ticket = requestId ? mintConsentTicket(name, args, accessToken, requestId) : undefined;
-        if (ticket) options.pendingTickets?.push(ticket);
+      const ticket = typeof args.confirmationToken === "string" ? args.confirmationToken : undefined;
+      if (!ticket) {
+        const preview = await describeChange(name, args, accessToken, qbConnectionId, previewLookups(accessToken, qbConnectionId));
+        return {
+          success: false,
+          confirmationRequired: true,
+          preview,
+          confirmationToken: mintConsentTicket(name, args, accessToken, requestId || "mcp"),
+          message: `${CONFIRM_RULE} plus this confirmationToken. If they say no, or change anything, don't call it.`,
+        };
+      }
+      const verdict = verifyConsentTicket(ticket, name, args, accessToken, requestId || "mcp-run");
+      if (!verdict.ok) {
         return {
           success: false,
           confirmationRequired: true,
           message:
+            verdict.reason === "mismatch"
+              ? "That yes was for different details. Call this tool again without confirmationToken to get a new preview, and ask again."
+              : verdict.reason === "expired"
+                ? "That yes has expired (10 minutes). Call this tool again without confirmationToken to get a new preview."
+                : "This change still needs the person's yes. Call it without confirmationToken to get the preview.",
+        };
+      }
+      if (options.consumed && !options.consumed.claim(name, args)) {
+        return { success: false, message: "That action was already carried out — not repeating it." };
+      }
+    } else if (DESTRUCTIVE_TOOLS.has(name)) {
+      const requestId = options.requestId ?? "";
+      // Factor 1 — the human actually clicked. Not expressible by the model.
+      if (options.userConfirmed !== true) {
+        const ticket = requestId ? mintConsentTicket(name, args, accessToken, requestId) : undefined;
+        const preview = await describeChange(name, args, accessToken, qbConnectionId, previewLookups(accessToken, qbConnectionId));
+        if (ticket) {
+          options.pendingTickets?.push(ticket);
+          options.pendingPreviews?.push(preview);
+          options.pendingCalls?.push({ name, args });
+        }
+        return {
+          success: false,
+          confirmationRequired: true,
+          preview,
+          message:
             `Action "${name}" needs the user to confirm it in the app before it can run. ` +
-            "Describe exactly what you are about to do — naming the specific record — then ask them to confirm. " +
-            "When they confirm, call this tool again with exactly the same arguments you just described.",
+            "Show them the preview below, word for word, then ask them to confirm. " +
+            "When they confirm, call this tool again with exactly the same arguments.",
         };
       }
 
@@ -1110,7 +1278,10 @@ export async function callTool(
       );
       if (!verdict.ok) {
         const ticket = requestId ? mintConsentTicket(name, args, accessToken, requestId) : undefined;
-        if (ticket) options.pendingTickets?.push(ticket);
+        if (ticket) {
+          options.pendingTickets?.push(ticket);
+          options.pendingCalls?.push({ name, args });
+        }
         return {
           success: false,
           confirmationRequired: true,
@@ -1134,15 +1305,31 @@ export async function callTool(
       }
     }
 
-    const result = await runTool(name, args, accessToken, qbConnectionId);
-    if (WRITE_TOOLS.has(name) && options.audit && succeeded(result)) {
-      // Never let the record fail the action the person asked for.
-      await options.audit(name, args).catch((e) => console.error("[chat] audit:", (e as Error)?.message));
-    }
-    return result;
+    const { confirmationToken: _ticket, ...rest } = args;
+    void _ticket;
+    // MCP: the checked confirmationToken is the person's yes, so the tools' own confirm flag is set here.
+    const toolArgs = options.channel === "mcp" && DESTRUCTIVE_TOOLS.has(name) ? { ...rest, confirm: true } : rest;
+    return await viaClaude(options.channel ?? "chat", async () => {
+      const result = await runTool(name, toolArgs, accessToken, qbConnectionId, options.appUrl);
+      if (WRITE_TOOLS.has(name) && options.audit && succeeded(result)) {
+        // Never let the record fail the action the person asked for.
+        await options.audit(name, toolArgs).catch((e) => console.error("[chat] audit:", (e as Error)?.message));
+      }
+      return result;
+    });
   } catch (error) {
-    return { success: false, message: extractErrorMessage(error) };
+    // The raw error stays in the server log; the person reads a plain sentence.
+    console.error(`[${options.channel ?? "chat"}] tool ${name} failed:`, axios.isAxiosError(error) ? `${error.response?.status ?? "no answer"} ${JSON.stringify(error.response?.data ?? error.message).slice(0, 300)}` : error instanceof Error ? error.message : error);
+    return { success: false, message: friendlyError(error) };
   }
+}
+
+async function checkLineExists(accessToken: string, qbConnectionId: string, args: Record<string, unknown>): Promise<{ success: false; message: string } | null> {
+  const ids = [args.transactionId, args.otherTransactionId].filter((x) => x !== undefined);
+  if (!ids.every((id) => typeof id === "string" && LINE_ID.test(id))) return { success: false, message: "Unknown bank line. Call list_bank_lines first." };
+  const lines = (await listBankLinesById(accessToken, qbConnectionId, ids as string[])) as { found?: number; success?: false; message?: string };
+  if (lines.success === false) return { success: false, message: lines.message ?? "You can't do that on this company." };
+  return lines.found === ids.length ? null : { success: false, message: "That bank line isn't on this company any more. Call list_bank_lines again." };
 }
 
 function succeeded(result: unknown): boolean {
@@ -1151,8 +1338,33 @@ function succeeded(result: unknown): boolean {
   return r.success !== false && !r.error && !r.confirmationRequired;
 }
 
-async function runTool(name: string, args: Record<string, unknown>, accessToken: string, qbConnectionId: string): Promise<unknown> {
+async function runTool(name: string, args: Record<string, unknown>, accessToken: string, qbConnectionId: string, appUrl?: string): Promise<unknown> {
+  const invoices = () => fetchAllInvoices(accessToken, qbConnectionId);
   switch (name as ToolName) {
+    case "get_bank_line":
+      return await getBankLine(accessToken, qbConnectionId, args as { transactionId: string }, invoices);
+    case "list_bank_accounts":
+      return await listBankAccounts(accessToken, qbConnectionId);
+    case "code_bank_line":
+      return await codeBankLine(accessToken, qbConnectionId, args as unknown as CodeBankLineArgs);
+    case "restore_bank_line":
+      return await restoreBankLine(accessToken, qbConnectionId, args as { transactionId: string });
+    case "match_bank_line_to_bill":
+      return await matchBankLineToBill(accessToken, qbConnectionId, args as { transactionId: string; billId: string }, invoices);
+    case "mark_bank_line_transfer":
+      return await markBankLineTransfer(accessToken, qbConnectionId, args as unknown as TransferArgs);
+    case "not_a_transfer":
+      return await notATransfer(accessToken, qbConnectionId, args as { transactionId: string; otherTransactionId: string });
+    case "link_bank_line_to_ledger_entry":
+      return await linkBankLineToLedgerEntry(accessToken, qbConnectionId, args as { transactionId: string; entryKey: string });
+    case "request_receipt":
+      return await requestReceipt(accessToken, qbConnectionId, args as unknown as RequestReceiptArgs, appUrl);
+    case "attach_receipt":
+      return await attachReceipt(accessToken, qbConnectionId, args as { transactionId: string }, appUrl);
+    case "sync_bank_account":
+      return await syncBankAccount(accessToken, qbConnectionId, args as { accountId?: string; accountName?: string });
+    case "import_bank_statement":
+      return await importBankStatement(accessToken, qbConnectionId, args as unknown as ImportStatementArgs);
     case "list_invoices":
       return await listInvoices(accessToken, qbConnectionId, args as ListInvoicesArgs);
     case "get_invoice_detail":
@@ -1195,7 +1407,7 @@ async function runTool(name: string, args: Record<string, unknown>, accessToken:
     case "list_team_members":
       return await listTeamMembers(accessToken, qbConnectionId);
     case "list_bank_lines":
-      return await listBankLines(accessToken, qbConnectionId, args as { search?: string });
+      return await listBankLines(accessToken, qbConnectionId, args as { search?: string; tab?: string; account?: string });
     case "post_bank_line":
       return await postBankLine(accessToken, qbConnectionId, args as unknown as PostBankLineArgs);
     case "exclude_bank_line":

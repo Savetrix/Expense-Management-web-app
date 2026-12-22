@@ -219,7 +219,7 @@ export function InvoiceListContentV2() {
     setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
-  // Read once: the cutoff is two months back, so a stale-by-minutes clock is fine and render stays pure.
+  // Read once: the cutoff is 30 days back, so a stale-by-minutes clock is fine and render stays pure.
   const [now] = useState(Date.now);
   const rows = useMemo(
     () =>

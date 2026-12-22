@@ -5,6 +5,7 @@
 import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import { isRejectedInvoice } from "@/lib/outcomeMix";
 import { sameVendorName } from "@/lib/suggestions/invoicePicks";
+import { OLDER_AFTER_DAYS, isOlderInvoice } from "@/components/v2/invoices/olderInvoices";
 
 export type GroupKey = "auto" | "older" | "rejected";
 
@@ -23,7 +24,7 @@ export type ListRow =
 
 const GROUP_LABELS: Record<GroupKey, string> = {
   auto: "Auto-posted",
-  older: "Older than 2 months",
+  older: `Older than ${OLDER_AFTER_DAYS} days`,
   rejected: "Rejected",
 };
 
@@ -135,10 +136,6 @@ export function buildListRows(
   sorted: InvoiceRecord[],
   opts: { now: number; collapseAuto: boolean; expanded: Set<string>; expandAll: boolean },
 ): ListRow[] {
-  const cutoff = new Date(opts.now);
-  cutoff.setMonth(cutoff.getMonth() - 2);
-  const cutoffMs = cutoff.getTime();
-
   // Each copy group shows as its representative only; the copies list under it when open.
   const groupOfRep = new Map<InvoiceRecord, InvoiceRecord[]>();
   const hiddenCopies = new Set<InvoiceRecord>();
@@ -168,7 +165,8 @@ export function buildListRows(
     const status = invoice.postedStatus;
     if (isRejectedInvoice(invoice)) groups.rejected.push(invoice);
     else if (status !== "auto" && status !== "manual" && status !== "failed") pushInvoice(rows, invoice, 0);
-    else if (invoiceTimestamp(invoice) < cutoffMs) groups.older.push(invoice);
+    // Saurabh's rule (19 Dec, olderInvoices.ts): settled and last changed over 30 days ago.
+    else if (isOlderInvoice(invoice, invoiceTimestamp(invoice), opts.now)) groups.older.push(invoice);
     else if (status === "auto" && opts.collapseAuto) groups.auto.push(invoice);
     else pushInvoice(rows, invoice, 0);
   }

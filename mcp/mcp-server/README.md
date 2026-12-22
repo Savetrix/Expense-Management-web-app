@@ -30,9 +30,8 @@ The server acts as a Savetrix user. Configure one of:
    SAVETRIX_PASSWORD=your-password
    ```
 
-2. Or call the `savetrix_login` tool from your AI client and provide the
-   email/password there. Tokens are stored in `.savetrix-mcp/config.json`
-   (created in the working directory) with 0600 permissions.
+2. (Removed 17 Dec: the `savetrix_login` tool. The remote connector signs in when the
+   AI app connects; a local install uses option 1 or 3.)
 
 3. Or set `SAVETRIX_ACCESS_TOKEN` / `SAVETRIX_REFRESH_TOKEN` to an existing
    session's tokens.
@@ -68,10 +67,13 @@ run one instance per user for multi-tenant, or add MCP OAuth later.
 
 ## Available tools
 
-All tools are prefixed `savetrix_` (e.g. `savetrix_invoice_list`,
-`savetrix_invoice_post_to_qb`). Destructive tools — posting invoices, rejecting,
-deactivating vendors, removing team members, disconnecting QuickBooks, logout —
-require the caller to pass `confirm: true`; the server rejects them otherwise.
+All tools are prefixed `savetrix_`. Since 17 Dec most of them are the web app's
+dashboard chat tools (generated into `src/tools/shared.generated.ts` by
+`npm run mcp:tools` in the web app) and run there through
+`POST /api/agent/tools/:name`, so the chat and the AI app share one tool set
+with the same checks. A change answers first with a preview and a
+`confirmationToken`; it runs only when called again with that token, after the
+person said yes. The MCP adds sign-out, invoice upload, company and plan tools.
 
 See `docs/superpowers/specs/2026-07-31-savetrix-mcp-server-design.md` for the
 full tool inventory and API contracts.

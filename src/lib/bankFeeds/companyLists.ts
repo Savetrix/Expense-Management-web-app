@@ -168,6 +168,17 @@ export async function accountCurrency(db: Db, qbConnectionId: string, ref: { acc
   return (ledgerCurrency || lists?.homeCurrency || null)?.toUpperCase() ?? null;
 }
 
+/**
+ * The currency to show for lines saved without one (an imported file from
+ * before 18 Nov): their account's currency, looked up once per account label.
+ * Nothing is written; a line that has a currency keeps it.
+ */
+export async function shownCurrencies(db: Db, qbConnectionId: string, lines: { currency?: string | null; accountLabel?: string | null }[]): Promise<(l: { currency?: string | null; accountLabel?: string | null }) => string | null> {
+  const labels = [...new Set(lines.filter((l) => !l.currency && l.accountLabel).map((l) => l.accountLabel as string))];
+  const found = new Map(await Promise.all(labels.map(async (label) => [label, await accountCurrency(db, qbConnectionId, { label })] as const)));
+  return (l) => l.currency || (l.accountLabel ? (found.get(l.accountLabel) ?? null) : null);
+}
+
 /** The bank or card accounts this company's bank lines are mapped to (Connected accounts). */
 export async function mappedLedgerIds(db: Db, qbConnectionId: string): Promise<string[]> {
   const [plaid, named] = await Promise.all([

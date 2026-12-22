@@ -64,7 +64,7 @@ describe("Chat: knows the signed-in person and the team", () => {
     assert.equal(me.email, "priya@example.com");
     assert.equal(me.company, "Sandbox Co");
     assert.equal(me.roleOnThisCompany, "accountant");
-    assert.deepEqual(me.plan, { name: "Standard", status: "active", trialEndsAt: null });
+    assert.deepEqual(me.plan, { name: "Standard", status: "active" }, "a paid plan shows no trial date (21 Dec)");
     assert.ok(!JSON.stringify(me).includes(ME), "no user id goes to the model");
   });
 
@@ -183,8 +183,8 @@ describe("Chat: review fixes", () => {
   });
 
   it("the change log says which reimbursement or person a change was about", () => {
-    assert.deepEqual(auditDetail("approve_reimbursement", { kind: "claim", id: "c77", expectedTotal: 240, confirm: true }), { via: "chat", tool: "approve_reimbursement", kind: "claim", id: "c77" });
-    assert.deepEqual(auditDetail("remove_team_member", { email: "acc@example.com", confirm: true }), { via: "chat", tool: "remove_team_member", email: "acc@example.com" });
+    assert.deepEqual(auditDetail("approve_reimbursement", { kind: "claim", id: "c77", expectedTotal: 240, confirm: true }), { via: "Claude", channel: "chat", tool: "approve_reimbursement", kind: "claim", id: "c77" });
+    assert.deepEqual(auditDetail("remove_team_member", { email: "acc@example.com", confirm: true }), { via: "Claude", channel: "chat", tool: "remove_team_member", email: "acc@example.com" });
   });
 
   it("a reason that only contains a number like 500 stays readable", () => {

@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl, } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { createClientForTokens } from "../client/savetrixClient.js";
-import { registerSavetrixTools } from "../tools/index.js";
+import { registerSavetrixTools, SERVER_INSTRUCTIONS } from "../tools/index.js";
 import { SavetrixOAuthProvider } from "../auth/provider.js";
 import { loginPage } from "../auth/loginPage.js";
 import { uploadPage } from "../auth/uploadPage.js";
@@ -120,8 +120,6 @@ export const createRemoteApp = (config) => {
             return undefined;
         }
     };
-    // The sign-in page names where the person returns after signing in (develop,
-    // 11 Dec) and offers Google sign-in (main, 10 Oct): both kept.
     const sendLoginPage = async (res, status, reqToken, loginReq, error) => {
         const client = await provider.clientsStore.getClient(loginReq.client_id);
         res
@@ -131,8 +129,8 @@ export const createRemoteApp = (config) => {
             reqToken,
             webUrl: config.webUrl,
             clientName: client?.client_name,
-            redirectHost: redirectHostOf(loginReq.redirect_uri),
             googleClientId: config.googleClientId,
+            redirectHost: redirectHostOf(loginReq.redirect_uri),
             error,
         }));
     };
@@ -263,7 +261,7 @@ export const createRemoteApp = (config) => {
             refreshToken,
             user: extra.user,
         });
-        const server = new McpServer({ name: "savetrix-mcp-server", version: "1.0.0" });
+        const server = new McpServer({ name: "savetrix-mcp-server", version: "1.0.0" }, { instructions: SERVER_INSTRUCTIONS });
         registerSavetrixTools(server, client, {
             // Claude reaches this server from Anthropic's cloud and can never read a
             // file off the user's device, so the only reliable transport for a local

@@ -414,7 +414,7 @@ export function TransactionModal({
                       <Sparkles size={16} strokeWidth={2.25} className="mt-0.5 shrink-0 text-accent" />
                       <span>
                         <span className="font-semibold">
-                          {coding.source === "autopilot" ? "Coded by ScanTrix" : pendingSuggestion ? (suggestion?.step === "ai" ? "AI suggestion, please review" : "ScanTrix suggests") : suggestion?.kind === "exclude" ? "Usually excluded" : suggestion?.kind === "transfer" ? "Usually a transfer" : "Not enough history yet"}
+                          {coding.source === "autopilot" ? "Coded by ScanTrix" : pendingSuggestion ? (suggestion?.step === "ai" ? "AI suggestion, please review" : "ScanTrix suggests") : suggestion?.kind === "exclude" ? "Usually excluded" : suggestion?.kind === "transfer" ? (suggestion.transferLabel ? "Usually a transfer" : "Looks like a transfer") : "Not enough history yet"}
                         </span>
                         {offered && codingLabel({ ...offered, source: "none", reason: null, suggestion, offered }, lookups) && <> · {codingLabel({ ...offered, source: "none", reason: null, suggestion, offered }, lookups)}</>}
                         {coding.reason && <span className="block text-caption text-content-secondary">{coding.reason.replace(/^Coded by ScanTrix — /, "")}</span>}

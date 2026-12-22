@@ -11,7 +11,8 @@
 //   monthEnd        — prepayment schedules shown as "review" on the Month-End screen
 import { SAVETRIX_API_BASE_URL, readBankConfig, readStoreConfig } from "@/lib/bankFeeds/config";
 import { readyDb, type Db } from "@/lib/bankFeeds/db";
-import { authorizeBank, can, type CallerConnection } from "@/lib/bankFeeds/door";
+import { shownCurrencies } from "@/lib/bankFeeds/companyLists";
+import { authorizeBank, can, staleNote, type CallerConnection } from "@/lib/bankFeeds/door";
 import { canOpenPage } from "@/lib/pageAccess";
 
 import { PENDING_ITEMS, type PendingCard, type PendingItem, type PendingKey } from "./cards";
@@ -146,11 +147,12 @@ async function pendingBank(db: Db, qbConnectionId: string): Promise<Counted> {
     countBankToReview(db, qbConnectionId),
     db.txns
       .find({ qbConnectionId, removedAt: null, $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }] })
-      .project<{ _id: string; payee: string | null; merchantName: string | null; counterpartyName: string | null; description: string; amountCents: number; currency: string | null; date: string }>({ payee: 1, merchantName: 1, counterpartyName: 1, description: 1, amountCents: 1, currency: 1, date: 1 })
+      .project<{ _id: string; payee: string | null; merchantName: string | null; counterpartyName: string | null; description: string; amountCents: number; currency: string | null; accountLabel: string; date: string }>({ payee: 1, merchantName: 1, counterpartyName: 1, description: 1, amountCents: 1, currency: 1, accountLabel: 1, date: 1 })
       .sort({ date: -1, _id: 1 })
       .limit(PENDING_ITEMS)
       .toArray(),
   ]);
+  const currencyOf = await shownCurrencies(db, qbConnectionId, lines);
   return {
     count,
     items: lines.map((l) => ({
@@ -159,7 +161,7 @@ async function pendingBank(db: Db, qbConnectionId: string): Promise<Counted> {
       ref: null,
       date: l.date,
       amount: l.amountCents / 100,
-      currency: l.currency,
+      currency: currencyOf(l),
       href: PENDING_HREF.bank,
     })),
   };
@@ -265,7 +267,7 @@ export async function computePending(args: {
  */
 type ChatPendingItem = { title: string; ref: string | null; date: string | null; amount: number | null; currency: string | null };
 
-export async function pendingForChat(accessToken: string, qbConnectionId: string): Promise<{ items: { what: string; count: number | null; error: string | null; link: string; newest: ChatPendingItem[] }[] } | { error: string }> {
+export async function pendingForChat(accessToken: string, qbConnectionId: string): Promise<{ items: { what: string; count: number | null; error: string | null; link: string; newest: ChatPendingItem[] }[]; staleNote?: string; currencyNote?: string } | { error: string }> {
   const door = await authorizeBank(new Request("http://chat.local/", { headers: { Authorization: `Bearer ${accessToken}`, "X-QB-Id": qbConnectionId } }), "paperwork");
   if (!door.ok) return { error: door.error };
   const store = readStoreConfig();
@@ -277,7 +279,10 @@ export async function pendingForChat(accessToken: string, qbConnectionId: string
   }
   const bank = readBankConfig();
   const summary = await computePending({ db, accessToken, connection: door.connection, bankFeedsOn: bank.ok && bank.config.enabled, userId: door.caller.userId });
+  const noCurrency = summary.cards.some((c) => c.items.some((i) => i.amount != null && !i.currency));
   return {
+    staleNote: staleNote(door.connection),
+    currencyNote: noCurrency ? "Some items have no known currency (currency: null). Show the amount without a currency; don't guess one." : undefined,
     items: summary.cards.map((c) => ({
       what: PENDING_LABEL[c.key],
       count: c.count,
