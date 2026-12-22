@@ -141,13 +141,19 @@ export function useMonthEndAccounts(enabled = true) {
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     void dispatch(fetchMonthEndAccounts()).then((r) => {
       if (cancelled) return;
       if (fetchMonthEndAccounts.fulfilled.match(r)) setState({ forId: qbConnectionId, accounts: r.payload, error: "" });
-      else setState({ forId: qbConnectionId, accounts: [], error: r.payload?.message ?? "Couldn't load the accounts." });
+      else {
+        setState({ forId: qbConnectionId, accounts: [], error: r.payload?.message ?? "Couldn't load the accounts." });
+        // The API's rate limit window is 5s; a page loading many things at once can trip it.
+        if (r.payload?.statusCode === 429 && tick < 2) retry = setTimeout(() => setTick((t) => t + 1), 5000);
+      }
     });
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
   }, [dispatch, qbConnectionId, enabled, tick]);
 

@@ -66,8 +66,12 @@ export interface ExtractedData {
   lineItems?: LineItem[];
   extraCharges?: ExtraCharge[];
   discounts?: Discount[];
+  /** The tax lines printed on the invoice, as scanned. */
+  taxBreakdown?: { description?: string | null; amount?: number | null }[];
   description?: string | null;
   vendorAddress?: string | null;
+  /** The buyer printed under "Bill To", as scanned. */
+  billToName?: string | null;
   /** API field: bankingDetails (not vendorBankDetails) */
   bankingDetails?: string | null;
   /** The period the invoice pays for (YYYY-MM-DD, inclusive), when printed on it. */
@@ -107,7 +111,7 @@ export interface QuickBooksData {
 export interface VendorData {
   vendorDbId?: string;
   resolutionStatus?: "exact" | "suggested" | "unresolved";
-  suggestedVendors?: any[];
+  suggestedVendors?: (string | { _id: string })[];
 }
 
 export interface FileData {
@@ -158,6 +162,8 @@ export interface InvoiceRecord {
   expenseClaimId?: string | null;
   /** Uploaded from the expense claims page: billed only through a claim, listed here once its claim is approved. */
   claimReceipt?: boolean;
+  /** GET /invoices/:id only (the list leaves it out). llmResponse is the model's raw reading. */
+  pipelineLog?: { ocrText?: string | null; llmResponse?: Record<string, unknown> | null };
   createdAt?: string;
   updatedAt?: string;
 }

@@ -386,6 +386,8 @@ export const postInvoiceToQuickBooks = createAsyncThunk(
 interface UpdateInvoiceExtractedDataPayload {
   invoiceId: string;
   extractedData: Partial<PostInvoiceExtractedData>;
+  /** A vendor picked on the review screen: a pending Save links it (no QB call). */
+  vendorId?: string;
 }
 
 export const updateInvoiceExtractedData = createAsyncThunk(
@@ -397,6 +399,7 @@ export const updateInvoiceExtractedData = createAsyncThunk(
 
       const response = await api.patch(`/invoices/${data.invoiceId}`, {
         extractedData: data.extractedData,
+        ...(data.vendorId && { vendorId: data.vendorId }),
       });
 
       console.log("========== UPDATE INVOICE EXTRACTED DATA SUCCESS ==========");

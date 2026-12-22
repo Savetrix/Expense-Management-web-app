@@ -29,14 +29,17 @@ import { useInvoiceSuggestions } from "@/components/v2/invoices/useInvoiceSugges
 import { ConfidenceLabel } from "@/components/v2/suggestions/ConfidenceLabel";
 import { Badge } from "@/components/ui/Badge";
 import { Spinner } from "@/components/ui/Spinner";
-import { InlineEditField, SelectDropdown, CreatableCombobox } from "@/components/v2/ui";
+import { AiSign, InlineEditField, SelectDropdown, CreatableCombobox } from "@/components/v2/ui";
+import { prefillTaxCode } from "@/lib/suggestions/prefill";
+import { sameVendorName } from "@/lib/suggestions/invoicePicks";
+import { withoutAiFill, type AiFilled } from "@/components/v2/invoices/aiFill";
 import type { InlineEditFieldHandle } from "@/components/v2/ui";
 import { AddGlAccountModalV2 } from "@/components/v2/glTaxCode/AddGlAccountModalV2";
 import { AddVendorModalV2 } from "@/components/v2/vendors/AddVendorModalV2";
 import { VendorResolutionDialogV2 } from "@/components/v2/invoices/VendorResolutionDialogV2";
 import { FixedAssetFields, fixedAssetSwitchOn, useFixedAssetTags } from "@/components/v2/invoices/FixedAssetFields";
 import { PrepaymentFields, prepaymentError } from "@/components/v2/invoices/PrepaymentFields";
-import { InvoiceHeroCard } from "@/components/v2/invoices/InvoiceHeroCard";
+import { InvoiceHeroCard, type ReviewIssue } from "@/components/v2/invoices/InvoiceHeroCard";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import {
   getInvoiceDetails,
@@ -45,7 +48,8 @@ import {
   rejectInvoice,
   updateInvoiceExtractedData,
 } from "@/store/invoice/invoiceApi";
-import type { Discount, ExtraCharge, LineItem } from "@/store/invoice/invoiceSlice";
+import type { Discount, ExtraCharge, ExtractedData, InvoiceRecord, LineItem } from "@/store/invoice/invoiceSlice";
+import { parseAmount } from "@/components/v2/bankTransactions/csv";
 import {
   fetchQuickBooksAccounts,
   fetchQuickBooksTaxCodes,
@@ -56,8 +60,25 @@ import { CURRENCY_OPTIONS } from "@/lib/currencies";
 import { confirmDialog, showToast } from "@/lib/dialogManager";
 import { formatDetailAmount, formatDetailDateTime, resolveInvoiceDetailType } from "@/lib/invoiceDetailTheme";
 import { getUserDisplayName, translateInvoiceReason } from "@/lib/invoiceDisplay";
-import { formatTaxRate, taxCodeId as getTaxCodeId, taxCodeLabel as getTaxCodeLabel } from "@/lib/quickbooks/taxCode";
-import type { TaxCode } from "@/store/quickBooks/quickBooksSlice";
+import {
+  computeLineItemsTax,
+  formatTaxRate,
+  taxCodeId as getTaxCodeId,
+  taxCodeLabel as getTaxCodeLabel,
+  taxCodeForRate,
+  taxCodeName,
+} from "@/lib/quickbooks/taxCode";
+import {
+  billToMismatch,
+  buildPatternIndex,
+  effectiveTaxCode,
+  explainTotalMismatch,
+  isTaxMismatchReason,
+  lastInvoiceTaxCode,
+  patternConflict,
+  patternConflictText,
+  rankSuggestedVendors,
+} from "@/lib/invoiceReviewChecks";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
 
 // Zoom only applies to the <img> case — a PDF's own embedded viewer already
@@ -66,8 +87,6 @@ import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
 const SCAN_MIN_ZOOM = 1;
 const SCAN_MAX_ZOOM = 3;
 const SCAN_ZOOM_STEP = 0.5;
-
-const SCAN_PANEL_HEIGHT = 600;
 
 // Drag-to-resize range for the Scanned Copy column's width.
 const ASIDE_DEFAULT_WIDTH = 400;
@@ -79,6 +98,31 @@ const ASIDE_MAX_WIDTH = 680;
 export const ROW_FIELDS_CLASS =
   "mt-[var(--space-xs)] grid grid-cols-2 items-end gap-[var(--space-sm)] pl-[calc(24px+var(--space-sm))] md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]";
 export const FIELD_LABEL_CLASS = "flex min-w-0 flex-col gap-[2px]";
+
+// Review screen: one row per line item / extra charge / discount —
+// item | GL | Tax | Qty | Unit price | Amount | actions — shared by all three
+// lists so amounts line up. One row from xl only: an inline edit needs ~120px
+// for its input and save/cancel buttons. Below xl the cells wrap.
+const LINE_ROW_CLASS =
+  "grid grid-cols-2 items-center gap-[var(--space-sm)] md:grid-cols-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_120px_136px_136px_56px]";
+// The column header row replaces these labels from xl up.
+const CELL_LABEL_CLASS = "text-tiny text-content-muted xl:hidden";
+// The item cell takes the whole first line until the columns fit on one row.
+const ITEM_CELL_CLASS = "col-span-2 flex min-w-0 items-center gap-[var(--space-sm)] md:col-span-5 xl:col-span-1";
+// Actions take a line of their own until xl.
+const ACTIONS_CELL_CLASS = "col-span-2 flex items-center justify-end gap-[var(--space-xs)] md:col-span-5 xl:col-span-1";
+
+function LineHeaderRow({ labels }: { labels: [string, string, string, string, string, string] }) {
+  return (
+    <div aria-hidden className={`${LINE_ROW_CLASS} border-b border-border pb-[var(--space-xs)] text-tiny font-semibold text-content-muted max-xl:hidden`}>
+      {labels.map((label, i) => (
+        <span key={i} className={i >= 3 ? "text-right" : ""}>
+          {label}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 interface NormalizedInvoiceData {
   vendor: string;
@@ -133,69 +177,25 @@ function withLineDefaults(items: LineItem[], glAccountId: string, taxCodeId: str
 // GL-only counterpart of withLineDefaults for extra charges and discounts —
 // extra charges are always posted non-taxable and a discount's tax code is
 // only ever set explicitly, so there's no tax code to default.
-function withGlDefaults<T extends { glAccountId?: string | null }>(rows: T[], glAccountId: string): T[] {
-  return rows.map((row) => ({ ...row, glAccountId: row.glAccountId || glAccountId || null }));
+const scanAmount = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" ? (parseAmount(v) ?? 0) : 0);
+const scanRows = (rows: unknown) =>
+  Array.isArray(rows)
+    ? rows
+        .map((r) => ({ description: typeof r?.description === "string" ? r.description : "", amount: scanAmount(r?.amount) }))
+        .filter((r) => r.amount !== 0)
+    : [];
+
+// The stored scan with subtotal, charges and discounts as the model read them
+// (no llmResponse, e.g. from the list: extractedData as stored).
+function scannedAmounts(record: InvoiceRecord | null | undefined): ExtractedData | undefined {
+  const data = record?.extractedData;
+  const raw = record?.pipelineLog?.llmResponse;
+  if (!data || !raw) return data;
+  return { ...data, amountBeforeTax: scanAmount(raw.amountBeforeTax), extraCharges: scanRows(raw.extraCharges), discounts: scanRows(raw.discounts) };
 }
 
-const roundMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
-
-// Tax is computed from line items, less any discount that carries a tax code
-// (that discount's amount comes off the taxable base of its code's rates).
-// Extra charges are never taxed. Each line uses its own taxCodeId,
-// else the invoice-level (vendor) one, else 0%. Mirrors how QuickBooks itself
-// computes a Bill's tax: taxable amounts are pooled per tax RATE (so GST on
-// a "GST" line and a "GST/PST BC" line is one pool) and each pool is rounded
-// once — rounding per line instead would drift from QB by a cent here and
-// there. hasUnknownRate = some line's code has no synced rate (or isn't in
-// the list at all); that line contributes 0 and the UI flags it.
-function computeLineItemsTax(
-  items: LineItem[],
-  fallbackTaxCodeId: string,
-  taxCodeById: Map<string, TaxCode>,
-  discounts: Discount[] = [],
-): {
-  tax: number;
-  hasUnknownRate: boolean;
-  usedCodeIds: string[];
-  /** One entry per QuickBooks tax rate actually charged (0% rates omitted). */
-  breakdown: { rateId: string; name: string; rate: number; amount: number }[];
-} {
-  const pools = new Map<string, { name: string; rate: number; base: number }>();
-  const usedCodeIds = new Set<string>();
-  let hasUnknownRate = false;
-
-  // Line items add to their code's taxable base; discounts with an explicit
-  // tax code subtract from it (a discount with none leaves tax untouched).
-  const taxedRows = [
-    ...items.map((item) => ({ codeId: item.taxCodeId || fallbackTaxCodeId, amount: Number(item.amount) || 0 })),
-    ...discounts
-      .filter((d) => d.taxCodeId)
-      .map((d) => ({ codeId: d.taxCodeId as string, amount: -(Number(d.amount) || 0) })),
-  ];
-
-  for (const { codeId, amount } of taxedRows) {
-    if (!codeId) continue;
-    usedCodeIds.add(codeId);
-    const code = taxCodeById.get(codeId);
-    if (!code || code.totalRate == null) {
-      hasUnknownRate = true;
-      continue;
-    }
-    for (const component of code.taxRateIds ?? []) {
-      if (component.rate == null) continue;
-      const pool = pools.get(component.value) ?? { name: component.name, rate: component.rate, base: 0 };
-      pool.base += amount;
-      pools.set(component.value, pool);
-    }
-  }
-
-  const breakdown = [...pools.entries()]
-    // base floored at 0 — a discount can never produce negative tax.
-    .map(([rateId, { name, rate, base }]) => ({ rateId, name, rate, amount: roundMoney((Math.max(0, base) * rate) / 100) }))
-    .filter((entry) => entry.rate > 0)
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const tax = breakdown.reduce((sum, entry) => sum + entry.amount, 0);
-  return { tax: roundMoney(tax), hasUnknownRate, usedCodeIds: [...usedCodeIds], breakdown };
+function withGlDefaults<T extends { glAccountId?: string | null }>(rows: T[], glAccountId: string): T[] {
+  return rows.map((row) => ({ ...row, glAccountId: row.glAccountId || glAccountId || null }));
 }
 
 // Extracted dates can arrive in whatever format the scan produced. Normalizes
@@ -425,6 +425,8 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const taxCodesLoading = useAppSelector((state) => state.quickBooks.taxCodesLoading);
   const taxCodesError = useAppSelector((state) => state.quickBooks.taxCodesError);
   const realmId = useAppSelector((state) => state.quickBooks.realmId);
+  const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
+  const connections = useAppSelector((state) => state.quickBooks.connections);
   const invoicesLoading = useAppSelector((state) => state.invoice.loading);
   // A vendor resolution belongs to ONE invoice — see vendorSlice.ts. Gated
   // here (as well as cleared in the mount effect below) because the first
@@ -437,6 +439,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const selectedVendor = resolutionIsForThisInvoice ? selectedVendorRaw : null;
   const accessToken = useAppSelector((state) => state.auth.user?.data?.accessToken);
   const allInvoices = useAppSelector((state) => state.invoice.invoices);
+  const patternIndex = useMemo(() => buildPatternIndex(allInvoices), [allInvoices]);
 
   const [scanLoading, setScanLoading] = useState(true);
   const [scanZoom, setScanZoom] = useState(1);
@@ -461,9 +464,9 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
 
   const handleAsideResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!asideResizeRef.current) return;
-    // The panel is on the right, so dragging left (negative clientX delta)
+    // The panel is on the left, so dragging right (positive clientX delta)
     // should widen it.
-    const delta = asideResizeRef.current.startX - event.clientX;
+    const delta = event.clientX - asideResizeRef.current.startX;
     const next = Math.min(ASIDE_MAX_WIDTH, Math.max(ASIDE_MIN_WIDTH, asideResizeRef.current.startWidth + delta));
     setAsideWidth(next);
   };
@@ -564,8 +567,11 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const statusHistory = invoiceObject?.statusHistory || [];
   const latestStatus = statusHistory.length > 0 ? statusHistory[statusHistory.length - 1] : null;
   const postingReason = latestStatus?.reason || "";
-  const vendorResolutionRequired = isPendingReview && postingReason.toLowerCase().includes("vendor");
-  const vendorIsResolved = !!(selectedVendor || createdVendor);
+  // The API's tax reason says "the vendor has no tax code" — it is never a vendor reason.
+  const vendorResolutionRequired =
+    isPendingReview && postingReason.toLowerCase().includes("vendor") && !isTaxMismatchReason(postingReason);
+  // A vendor linked by an earlier Save counts too (N5).
+  const vendorIsResolved = !!(selectedVendor || createdVendor || invoiceObject?.vendor?.vendorDbId);
   const reasonDisplay = useMemo(() => translateInvoiceReason(postingReason), [postingReason]);
   const glAccountsErrorDisplay = useMemo(() => translateInvoiceReason(glAccountsError), [glAccountsError]);
   const taxCodesErrorDisplay = useMemo(() => translateInvoiceReason(taxCodesError), [taxCodesError]);
@@ -603,6 +609,12 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   // The prepayment / fixed-asset sections show only when one is detected, on or
   // asked for (feedback 2026-12-19: "only when detected").
   const [showTreatments, setShowTreatments] = useState(false);
+  // Extra Charges / Discounts cards show only when ticked; ticked on load when scanned (feedback #47).
+  const [showCharges, setShowCharges] = useState(() => (rawData.extraCharges?.length ?? 0) > 0);
+  const [showDiscounts, setShowDiscounts] = useState(() => (rawData.discounts?.length ?? 0) > 0);
+  const [aiFilled, setAiFilled] = useState<AiFilled | null>(null);
+  // The invoiceObject the form state was last reset from: the AI fill waits for it so it never reads a stale form.
+  const [formSource, setFormSource] = useState<unknown>(null);
   // The GL before "Book as fixed asset" switched it to a fixed-asset account (put back on undo).
   const glBeforeAssetRef = useRef<string | null>(null);
 
@@ -641,6 +653,10 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     });
     setFixedAssetChoice(null);
     setShowTreatments(false);
+    setShowCharges((invoiceObject?.extractedData?.extraCharges?.length ?? 0) > 0);
+    setShowDiscounts((invoiceObject?.extractedData?.discounts?.length ?? 0) > 0);
+    setAiFilled(null);
+    setFormSource(invoiceObject);
     glBeforeAssetRef.current = null;
     hadLineItemsRef.current = (invoiceObject?.extractedData?.lineItems?.length ?? 0) > 0;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -650,19 +666,33 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   // vendor-derived fields onto whatever's currently in the form.
   useEffect(() => {
     if (!selectedVendor && !createdVendor) return;
+    const vGl = selectedVendor?.glAccountId || createdVendor?.glAccountId || "";
+    const vTax = selectedVendor?.taxCodeId || createdVendor?.taxCodeId || "";
+    // The vendor's own mapping beats an AI fill: the AI value counts as empty
+    // here, on the invoice and on every row still holding it.
+    const aiGl = aiFilled?.gl && vGl ? aiFilled.gl.id : null;
+    const aiTax = aiFilled?.tax && vTax ? aiFilled.tax.id : null;
     const merged = {
       ...invoice,
       vendor: selectedVendor?.displayName || createdVendor?.name || invoice.vendor,
-      glAccountId: invoice.glAccountId || selectedVendor?.glAccountId || createdVendor?.glAccountId || "",
-      taxCodeId: invoice.taxCodeId || selectedVendor?.taxCodeId || createdVendor?.taxCodeId || "",
+      glAccountId: (invoice.glAccountId === aiGl ? "" : invoice.glAccountId) || vGl,
+      taxCodeId: (invoice.taxCodeId === aiTax ? "" : invoice.taxCodeId) || vTax,
     };
     setInvoice(merged);
     setFieldErrors(getInitialFieldErrors(merged));
+    const dropAiGl = <T extends { glAccountId?: string | null }>(row: T): T => (aiGl && row.glAccountId === aiGl ? { ...row, glAccountId: "" } : row);
     // The vendor's GL/tax may only just have become known — carry them down
     // to any line that doesn't have its own yet.
-    setLineItems((prev) => withLineDefaults(prev, merged.glAccountId, merged.taxCodeId));
-    setExtraCharges((prev) => withGlDefaults(prev, merged.glAccountId));
-    setDiscounts((prev) => withGlDefaults(prev, merged.glAccountId));
+    setLineItems((prev) =>
+      withLineDefaults(
+        prev.map((item) => ({ ...dropAiGl(item), taxCodeId: aiTax && item.taxCodeId === aiTax ? null : item.taxCodeId })),
+        merged.glAccountId,
+        merged.taxCodeId,
+      ),
+    );
+    setExtraCharges((prev) => withGlDefaults(prev.map(dropAiGl), merged.glAccountId));
+    setDiscounts((prev) => withGlDefaults(prev.map(dropAiGl), merged.glAccountId));
+    if (aiGl || aiTax) setAiFilled((prev) => (prev ? { gl: aiGl ? undefined : prev.gl, tax: aiTax ? undefined : prev.tax } : prev));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedVendor, createdVendor]);
 
@@ -683,6 +713,27 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const editDiscounts: typeof setDiscounts = (value) => {
     userEditedRef.current = true;
     setDiscounts(value);
+  };
+  // Unticking clears the rows so hidden rows never count in the total or post.
+  const toggleSection = async (
+    checked: boolean,
+    rowCount: number,
+    label: string,
+    setShown: (value: boolean) => void,
+    clearRows: () => void,
+  ) => {
+    userEditedRef.current = true;
+    if (!checked && rowCount > 0) {
+      const confirmed = await confirmDialog({
+        title: `Remove ${label}?`,
+        message: `The ${rowCount} ${label} row${rowCount === 1 ? "" : "s"} on this invoice will be removed.`,
+        confirmLabel: "Remove",
+        tone: "destructive",
+      });
+      if (!confirmed) return;
+      clearRows();
+    }
+    setShown(checked);
   };
   const editPrepayment = (patch: Partial<{ start: string; end: string; on: boolean }>) => {
     userEditedRef.current = true;
@@ -1026,8 +1077,43 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     currency: invoiceObject?.extractedData?.currency ?? null,
     glAccounts,
   });
-  // A new vendor's one-click creation brings the suggested GL and tax as its defaults.
-  const vendorSuggestion = suggestions.picks.find((p) => p.pick.step === "similar")?.pick;
+  // AI prefill (the bank screen's aiPrefill switch): an untouched pending
+  // invoice with no GL gets the top pick, its tax from prefillTaxCode (never the AI's own).
+  const topPick = suggestions.picks[0];
+  useEffect(() => {
+    if (!isPendingReview || isClaimReceipt || !suggestions.aiPrefill || suggestions.mode === "off") return;
+    if (!topPick || formSource !== invoiceObject || userEditedRef.current || cleanValue(invoice.glAccountId)) return;
+    // Rows already coded by hand: a filled invoice GL would apply to none of them.
+    if ([...lineItems, ...extraCharges, ...discounts].some((row) => row.glAccountId)) return;
+    const gl = topPick.pick.glAccountId;
+    // A line's own tax code is a person's: an equal invoice tax would get it stripped on Save (withoutAiFill).
+    const tax = cleanValue(invoice.taxCodeId) || lineItems.some((l) => cleanValue(l.taxCodeId))
+      ? null
+      : prefillTaxCode({
+          vendorTaxCodeId: topPick.pick.taxCodeId || selectedVendor?.taxCodeId || createdVendor?.taxCodeId,
+          similarTaxCodes: topPick.pick.taxVotes,
+        });
+    const taxCodeId = tax?.taxCodeId ?? cleanValue(invoice.taxCodeId);
+    // Raw setters: the form still counts as untouched.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot prefill once the suggestions load, guarded by the checks above
+    setInvoice((prev) => ({ ...prev, glAccountId: gl, taxCodeId }));
+    setLineItems((prev) => withLineDefaults(prev, gl, taxCodeId));
+    setExtraCharges((prev) => withGlDefaults(prev, gl));
+    setDiscounts((prev) => withGlDefaults(prev, gl));
+    setFieldErrors((prev) => {
+      if (!prev.glAccountId) return prev;
+      const updated = { ...prev };
+      delete updated.glAccountId;
+      return updated;
+    });
+    setAiFilled({
+      gl: { id: gl, reason: topPick.reason },
+      ...(tax
+        ? { tax: { id: tax.taxCodeId, reason: tax.source === "vendor" ? "The vendor's saved tax code." : "The tax code your similar posted items agree on." } }
+        : {}),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPendingReview, isClaimReceipt, suggestions.aiPrefill, suggestions.mode, topPick, formSource, invoiceObject, invoice.glAccountId]);
 
   const resolvedTaxCodeName = useMemo(() => {
     const match = taxCodes.find((code) => getTaxCodeId(code) === invoice.taxCodeId);
@@ -1094,11 +1180,13 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
 
   // Same overwrite-all-lines rule as applyGlAccount below.
   const handleTaxCodeSelect = (nextTaxCodeId: string) => {
+    setAiFilled((prev) => (prev?.tax ? { ...prev, tax: undefined } : prev));
     updateField("taxCodeId", nextTaxCodeId);
     editLineItems((prev) => prev.map((item) => ({ ...item, taxCodeId: nextTaxCodeId || null })));
   };
 
   const applyGlAccount = (account: { qbAccountId: string }) => {
+    setAiFilled((prev) => (prev?.gl ? { ...prev, gl: undefined } : prev));
     editInvoice((prev) => ({ ...prev, glAccountId: account.qbAccountId }));
     // Invoice-level GL is the default for every line — changing it
     // deliberately overwrites all lines, including ones changed by hand.
@@ -1116,6 +1204,28 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const handleGlAccountSelect = (qbAccountId: string) => {
     const account = glAccounts.find((acc) => acc.qbAccountId === qbAccountId);
     if (account) applyGlAccount(account);
+  };
+
+  // A GL pick from the list or a review issue's 'Use <pick>'.
+  const applyGlPick = (id: string) => {
+    if (!id) return;
+    handleGlAccountSelect(id);
+    // Only the vendor's own default brings a tax code (its saved one); learned picks carry none (18 Nov).
+    const tax = suggestions.picks.find((p) => p.pick.glAccountId === id)?.pick.taxCodeId;
+    if (tax && !invoice.taxCodeId) handleTaxCodeSelect(tax);
+  };
+
+  // Same wait-a-frame as handlePrimaryAction; focusing a combobox input also opens its list.
+  const goToField = (key: string) => {
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`field-${key}`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const target = el?.querySelector<HTMLElement>("input,select,textarea,button");
+      // An InlineEditField shows an "Edit …" button until clicked into: open it, so the
+      // field is ready to type in (a focused button showed no ring after a mouse click).
+      if (target?.tagName === "BUTTON" && target.getAttribute("aria-label")?.startsWith("Edit ")) target.click();
+      else target?.focus({ preventScroll: true });
+    });
   };
 
 
@@ -1324,9 +1434,23 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
       return;
     }
 
-    const result = await dispatch(
-      updateInvoiceExtractedData({ invoiceId, extractedData: buildExtractedDataPayload() }),
-    );
+    const extractedData = withoutAiFill(buildExtractedDataPayload(), aiFilled);
+    // A pending Save keeps the scan's tax and total: they're the reference the
+    // mismatch warning, its fixes and the backend's catch-up check compare
+    // against — storing the screen's computed ones (an untouched AI tax code,
+    // or no code at all) made a wrong-amount bill pass and auto-post. Posting
+    // stores the computed ones. Claim receipts are never posted from here, so
+    // their Save stays the place a corrected amount is stored.
+    const scanned = invoiceObject?.extractedData;
+    if (!isClaimReceipt && scanned) {
+      if (scanned.taxAmount != null) extractedData.taxAmount = Number(scanned.taxAmount) || 0;
+      if (scanned.totalAmount != null) extractedData.totalAmount = Number(scanned.totalAmount) || 0;
+    }
+    // The untouched AI GL may have switched the fixed-asset flag on; keep the stored flag (the PATCH merges).
+    if (aiFilled?.gl && fixedAssetChoice === null) delete extractedData.isFixedAsset;
+    // The picked vendor is kept by Save too, not only by Post (N5). A claim receipt's bill goes to the claimant.
+    const vendorId = !isClaimReceipt ? selectedVendor?._id : undefined;
+    const result = await dispatch(updateInvoiceExtractedData({ invoiceId, extractedData, vendorId }));
 
     if (updateInvoiceExtractedData.fulfilled.match(result)) {
       if (onExpenseClaim) {
@@ -1421,21 +1545,202 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   // The backend's own reason leads, except a vendor reason once the vendor has
   // been resolved — it would be stale. A vendor reason also covers the
   // unresolved-vendor case, so that isn't repeated below.
-  const reviewIssues: string[] = [];
-  if (reasonDisplay?.message && !(vendorResolutionRequired && vendorIsResolved)) {
-    reviewIssues.push(reasonDisplay.message);
+  // Each line jumps to its field; some carry a one-click fix.
+  // Vendor the invoice points at; see the vendor field below for why it must exist in `vendors`.
+  const linkedVendorId = selectedVendor?._id || invoiceObject?.vendor?.vendorDbId || "";
+  const linkedVendorExists = vendors.some((v) => v._id === linkedVendorId);
+  const linkedVendorName = vendors.find((v) => v._id === linkedVendorId)?.displayName ?? "";
+  // A vendor with exactly the scanned name, made since the scan (e.g. while posting a sibling invoice) —
+  // the scan-time suggestions below don't know it, so it goes first and nothing offers to create it again.
+  const scannedVendorKey = (invoice.vendor ?? "").trim().toLowerCase();
+  const exactNameVendor = scannedVendorKey ? vendors.find((v) => v.displayName?.trim().toLowerCase() === scannedVendorKey) : undefined;
+  // The API's similar vendors (ids, or docs on older rows), best first; only offered, the invoice stays pending.
+  const suggestedMatches = (() => {
+    if (!isPendingReview || linkedVendorExists) return [];
+    const ids = new Set((invoiceObject.vendor?.suggestedVendors ?? []).map((s) => (typeof s === "string" ? s : s._id)));
+    const similar = rankSuggestedVendors(invoice.vendor ?? "", vendors.filter((v) => ids.has(v._id) && v._id !== exactNameVendor?._id));
+    return [...(exactNameVendor ? [exactNameVendor] : []), ...similar].slice(0, 3);
+  })();
+  const bestMatch = suggestedMatches[0];
+  // Offered only (user default for #21): a Tax pick and a review issue; nothing changes until clicked.
+  // Plain (not useMemo): this runs after the !invoiceObject early return.
+  const lastTax = (() => {
+    if (!isPendingReview || !linkedVendorExists) return null;
+    const last = lastInvoiceTaxCode(allInvoices, { vendorId: linkedVendorId, vendorName: linkedVendorName, excludeId: invoiceId });
+    const code = last && taxCodeById.get(last.taxCodeId);
+    const current = effectiveTaxCode({ taxCodeId: cleanValue(invoice.taxCodeId) || null, lineItems });
+    return code && last.taxCodeId !== current ? { ...last, label: getTaxCodeLabel(code), current } : null;
+  })();
+  // Why the totals differ, worked out from the scan; its fix shows on the issue and in the warning box.
+  // Subtotal, charges and discounts come from the model's raw reading: a pending
+  // Save keeps only the scanned tax and total, the rest is replaced by the screen's values.
+  const scanned = scannedAmounts(invoiceObject);
+  const invoiceTaxCode = taxCodeById.get(cleanValue(invoice.taxCodeId));
+  const sumOf = (rows?: { amount?: number | null }[]) => (rows ?? []).reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const mismatch =
+    totalMismatch && originalExtractedTotal !== null
+      ? explainTotalMismatch({
+          gap: originalExtractedTotal - computedTotal,
+          linesSum: lineItemsSum,
+          computedTax,
+          scannedTax,
+          scannedSubtotal: Number(scanned?.amountBeforeTax) || 0,
+          chargesSum: extraChargesSum,
+          scannedChargesSum: sumOf(scanned?.extraCharges),
+          discountsSum,
+          scannedDiscountsSum: sumOf(scanned?.discounts),
+          uncodedDiscountsSum: sumOf(discounts.filter((d) => !d.taxCodeId)),
+          // Mixed per-line codes or an unsynced rate: the invoice-level code name would mislead.
+          codeLabel: invoiceTaxCode && !taxCodesMixedAcrossLines && !lineItemsTax.hasUnknownRate ? taxCodeName(invoiceTaxCode) : "",
+          currency: currencyForAmount,
+        })
+      : null;
+  const breakdownNames = (scanned?.taxBreakdown ?? []).map((t) => t.description ?? "");
+  const rateMatch = (rate?: number) => (rate === undefined ? null : taxCodeForRate(taxCodes, rate, breakdownNames));
+  const rateCodeFound = mismatch?.cause === "tax" ? rateMatch(mismatch.rate) ?? rateMatch(mismatch.altRate) : null;
+  // Never offer the code that's already set — clicking it changes nothing.
+  const rateCode = rateCodeFound && getTaxCodeId(rateCodeFound) !== cleanValue(invoice.taxCodeId) ? rateCodeFound : null;
+  // The code the lines are taxed with, for an uncoded discount (cause 'discountTax').
+  const linesTaxCodeId = effectiveTaxCode({ taxCodeId: cleanValue(invoice.taxCodeId) || null, lineItems });
+  // Creating the vendor starts from the GL/tax the person chose on the invoice, else the top pick's (#23).
+  const newVendorPick = suggestions.picks[0];
+  const ownGl = cleanValue(invoice.glAccountId) && !aiFilled?.gl ? cleanValue(invoice.glAccountId) : "";
+  const pickGl = ownGl ? "" : (newVendorPick?.pick.glAccountId ?? "");
+  const ownTax = cleanValue(invoice.taxCodeId) && !aiFilled?.tax ? cleanValue(invoice.taxCodeId) : "";
+  const scannedRateBase = Number(scanned?.amountBeforeTax) || lineItemsSum;
+  const scannedDiscounts = sumOf(scanned?.discounts);
+  // Rate match only when one synced code fits (user default for #23/#24); tax after the discount first.
+  const scannedRateCode =
+    scannedTax > 0 && scannedRateBase > 0
+      ? (scannedRateBase - scannedDiscounts > 0 ? rateMatch((scannedTax / (scannedRateBase - scannedDiscounts)) * 100) : null) ??
+        rateMatch((scannedTax / scannedRateBase) * 100)
+      : null;
+  const voteTax = newVendorPick ? newVendorPick.pick.taxCodeId || prefillTaxCode({ similarTaxCodes: newVendorPick.pick.taxVotes })?.taxCodeId || "" : "";
+  const pickTax = ownTax || !newVendorPick ? "" : voteTax || (scannedRateCode ? getTaxCodeId(scannedRateCode) : "");
+  // With no GL pick, the only signed value is a rate-matched tax, which the pick's reason doesn't explain.
+  const newVendorReason = !pickGl && pickTax && !voteTax ? "Matches the tax rate on the invoice" : newVendorPick?.reason ?? "";
+  const mismatchFix: Pick<ReviewIssue, "onGo" | "action"> =
+    mismatch?.cause === "tax"
+      ? {
+          onGo: () => goToField("taxCodeId"),
+          action: rateCode ? { label: `Use ${getTaxCodeLabel(rateCode)}`, onClick: () => handleTaxCodeSelect(getTaxCodeId(rateCode)) } : undefined,
+        }
+      : mismatch?.cause === "discountTax"
+        ? {
+            onGo: () => setShowDiscounts(true),
+            action: linesTaxCodeId
+              ? {
+                  label: "Tax the discount",
+                  onClick: () => editDiscounts((prev) => prev.map((d) => (d.taxCodeId ? d : { ...d, taxCodeId: linesTaxCodeId }))),
+                }
+              : undefined,
+          }
+      : mismatch?.cause === "lines"
+        ? { onGo: () => goToField("lineItems") }
+        : mismatch?.cause === "charges"
+          ? {
+              action: {
+                label: "Add back scanned charges",
+                onClick: () => {
+                  editExtraCharges(withGlDefaults(scanned?.extraCharges ?? [], cleanValue(invoice.glAccountId)));
+                  setShowCharges(true);
+                },
+              },
+            }
+          : mismatch?.cause === "discounts"
+            ? {
+                action: {
+                  label: "Add back scanned discount",
+                  onClick: () => {
+                    editDiscounts(withGlDefaults(scanned?.discounts ?? [], cleanValue(invoice.glAccountId)));
+                    setShowDiscounts(true);
+                  },
+                },
+              }
+            : {};
+
+  const reviewIssues: ReviewIssue[] = [];
+  // The API's tax reason goes stale once the live totals match, like a resolved vendor reason.
+  const staleTaxReason = isTaxMismatchReason(postingReason) && !totalMismatch;
+  if (reasonDisplay?.message && !(vendorResolutionRequired && vendorIsResolved) && !staleTaxReason) {
+    const scannedVendor = invoice.vendor?.trim() ?? "";
+    // Same gate as the combobox's add row: only when no vendor is linked and none has this name yet.
+    const canCreateVendor =
+      vendorResolutionRequired &&
+      !!scannedVendor &&
+      !linkedVendorExists &&
+      !vendors.some((v) => v.displayName?.trim().toLowerCase() === scannedVendor.toLowerCase());
+    // eslint-disable-next-line react-hooks/refs -- handleVendorSelect touches a ref only when clicked, never during render
+    reviewIssues.push({
+      text: reasonDisplay.message,
+      onGo: vendorResolutionRequired ? () => goToField("vendor") : undefined,
+      action:
+        vendorResolutionRequired && bestMatch
+          ? { label: `Use ${bestMatch.displayName}`, onClick: () => handleVendorSelect(bestMatch._id) }
+          : canCreateVendor
+            ? { label: `Create “${scannedVendor}”`, onClick: () => goToField("vendor") }
+            : undefined,
+    });
   }
-  if (!cleanValue(invoice.vendor)) reviewIssues.push("Vendor name is missing.");
-  if (!cleanValue(invoice.invoiceNumber)) reviewIssues.push("Invoice number is missing.");
-  if (!cleanValue(invoice.currency)) reviewIssues.push("Currency is missing.");
-  if (!cleanValue(invoice.glAccountId)) reviewIssues.push("GL account is missing. Select one under Invoice Information.");
-  if (!cleanValue(invoice.taxCodeId)) reviewIssues.push("Tax code is not selected.");
-  if (!cleanValue(invoice.amountBeforeTax)) reviewIssues.push("Amount before tax is missing.");
-  if (!cleanValue(invoice.totalAfterTax)) reviewIssues.push("Total amount is missing.");
+  if (!cleanValue(invoice.vendor)) reviewIssues.push({ text: "Vendor name is missing.", onGo: () => goToField("vendor") });
+  const numberConflict = isPendingReview
+    ? patternConflict(patternIndex, {
+        number: cleanValue(invoice.invoiceNumber),
+        vendorId: linkedVendorExists ? linkedVendorId : undefined,
+        vendorName: linkedVendorName || invoice.vendor?.trim() || "",
+        excludeId: invoiceId,
+      })
+    : null;
+  if (numberConflict) {
+    const owner = numberConflict.vendorId
+      ? vendors.find((v) => v._id === numberConflict.vendorId)
+      : vendors.find((v) => sameVendorName(v.displayName ?? "", numberConflict.vendorName));
+    // eslint-disable-next-line react-hooks/refs -- handleVendorSelect touches a ref only when clicked, never during render
+    reviewIssues.push({
+      text: patternConflictText(cleanValue(invoice.invoiceNumber), numberConflict.numbers, owner?.displayName || numberConflict.vendorName),
+      tone: "warning",
+      onGo: () => goToField("vendor"),
+      action: owner ? { label: `Use ${owner.displayName}`, onClick: () => handleVendorSelect(owner._id) } : undefined,
+    });
+  }
+  const companyName = (connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId))?.name;
+  const billTo = invoiceObject?.extractedData?.billToName?.trim();
+  if (isPendingReview && !isClaimReceipt && billTo && billToMismatch(billTo, companyName)) {
+    reviewIssues.push({ text: `Billed to “${billTo}”, not ${companyName}. Check this invoice belongs to this company.`, tone: "warning" });
+  }
+  if (!cleanValue(invoice.invoiceNumber)) reviewIssues.push({ text: "Invoice number is missing.", onGo: () => goToField("invoiceNumber") });
+  if (!cleanValue(invoice.currency)) reviewIssues.push({ text: "Currency is missing.", onGo: () => goToField("currency") });
+  if (!cleanValue(invoice.glAccountId)) {
+    // Same filter as the GL list: a fixed asset takes a fixed-asset account only.
+    const topGl = topPick && glAccounts.find((a) => a.qbAccountId === topPick.pick.glAccountId && (!fixedAssetOn || faTags.faCostIds.has(a.qbAccountId)));
+    // eslint-disable-next-line react-hooks/refs -- applyGlPick touches a ref only when clicked, never during render
+    reviewIssues.push({
+      text: "GL account is missing. Select one under Invoice Information.",
+      onGo: () => goToField("glAccountId"),
+      action: topGl ? { label: `Use ${topGl.name}`, onClick: () => applyGlPick(topGl.qbAccountId) } : undefined,
+    });
+  }
+  if (!cleanValue(invoice.taxCodeId)) reviewIssues.push({ text: "Tax code is not selected.", onGo: () => goToField("taxCodeId") });
+  // Not when the totals already match the scan (the last code would break them, #21 vs #24 loop),
+  // nor next to #24's own code fix, which is worked out from this invoice's printed tax.
+  const totalsMatchScan = !totalMismatch && (originalExtractedTotal ?? 0) > 0;
+  if (lastTax && !totalsMatchScan && !rateCode) {
+    const currentCode = lastTax.current ? taxCodeById.get(lastTax.current) : undefined;
+    // eslint-disable-next-line react-hooks/refs -- handleTaxCodeSelect touches a ref only when clicked, never during render
+    reviewIssues.push({
+      text: `${linkedVendorName}'s last invoice${lastTax.number ? ` #${lastTax.number}` : ""} used ${lastTax.label}; this one has ${currentCode ? getTaxCodeLabel(currentCode) : lastTax.current ? "another tax code" : "no tax code"}.`,
+      onGo: () => goToField("taxCodeId"),
+      action: { label: `Use ${lastTax.label}`, onClick: () => handleTaxCodeSelect(lastTax.taxCodeId) },
+    });
+  }
+  if (!cleanValue(invoice.amountBeforeTax)) reviewIssues.push({ text: "Amount before tax is missing.", onGo: () => goToField("amountBeforeTax") });
+  if (!cleanValue(invoice.totalAfterTax)) reviewIssues.push({ text: "Total amount is missing.", onGo: () => goToField("totalAfterTax") });
   if (totalMismatch && originalExtractedTotal !== null) {
-    reviewIssues.push(
-      `Financial summary doesn't match the invoice: calculated total is ${formatDetailAmount(computedTotal, currencyForAmount)} but the scanned invoice says ${formatDetailAmount(originalExtractedTotal, currencyForAmount)}.`,
-    );
+    // eslint-disable-next-line react-hooks/refs -- the fixes touch a ref only when clicked, never during render
+    reviewIssues.push({
+      text: `Financial summary doesn't match the invoice: calculated total is ${formatDetailAmount(computedTotal, currencyForAmount)} but the scanned invoice says ${formatDetailAmount(originalExtractedTotal, currencyForAmount)}.${mismatch ? ` Likely cause: ${mismatch.text}` : ""}`,
+      ...mismatchFix,
+    });
   }
 
   // `fieldErrors.vendor` only fires when the vendor NAME text is blank —
@@ -1444,6 +1749,9 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   // record (the "+ Resolve Vendor" prompt above, gated the same way by
   // vendorResolutionRequired/vendorIsResolved). Check that first since it's
   // the one the dropdown in this section actually reflects.
+
+  const glOptions = glAccounts.map((a) => ({ id: a.qbAccountId, label: a.name }));
+  const taxOptions = taxCodes.map((code) => ({ id: getTaxCodeId(code), label: getTaxCodeLabel(code) }));
 
   return (
     <div className="w-full">
@@ -1588,718 +1896,749 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
         </div>
       </div>
 
-      {/* Three blocks: (1) fields up to Financial Summary beside the scanned
-          copy, (2) line items / extra charges / discounts at full width,
-          (3) vendor details, notes and history. The scan column fills row 1's
-          height but never sets it — the fields on the left do. */}
-      <div
-        style={{ "--v2-aside-w": `${asideWidth}px` } as CSSProperties}
-        className="flex flex-col gap-[var(--space-md)] p-[var(--space-md)] sm:gap-[var(--space-lg)] sm:p-[var(--space-lg)] lg:grid lg:grid-cols-[minmax(0,1fr)_auto_var(--v2-aside-w)]"
-      >
-        <div className="flex min-w-0 flex-col gap-[var(--space-md)]">
-          {onExpenseClaim && (
-            <div className="rounded-md border border-status-info-border bg-status-info-bg px-[var(--space-md)] py-[var(--space-sm)] text-body-sm text-status-info-text">
-              <span className="font-semibold">Reimbursement receipt.</span> Fix anything the scan got wrong — vendor, date, amounts, GL account —
-              then press Save. It&apos;s posted with its claim, as one bill payable to the employee, when the claim is approved, never on its own.{" "}
-              <Link href={returnTo ?? "/reimbursements"} className="font-bold underline">
-                Back to reimbursements
-              </Link>
-            </div>
-          )}
-          {/* Hero */}
-          <InvoiceHeroCard
-            themeClasses={TIER_CLASSES[tier]}
-            badgeVariant={tier === "success" ? "success" : tier === "warning" ? "warning" : "error"}
-            badgeLabel={TIER_COPY[tier].status}
-            confidenceScore={frozenConfidenceScore ?? 0}
-            realmId={realmId}
-            vendorName={invoice.vendor || "Select Vendor"}
-            invoiceNumber={cleanValue(invoice.invoiceNumber) || null}
-            invoiceDate={cleanValue(invoice.invoiceDate) ? toDateInputValue(invoice.invoiceDate) || invoice.invoiceDate : null}
-            dueDate={cleanValue(invoice.dueDate) ? toDateInputValue(invoice.dueDate) || invoice.dueDate : null}
-            totalAmountDisplay={totalAmountDisplay}
-            reason={
-              isPendingReview && reasonDisplay
-                ? {
-                    title: "Why this requires review",
-                    message: reasonDisplay.message,
-                    issues: reviewIssues,
-                  }
-                : null
-            }
-          />
+      {/* Top block: the scanned copy on the left (sticky under the review
+          header while the block is in view), the review fields on the right.
+          Line items, extra charges and discounts run full width below it. */}
+      <div className="flex flex-col gap-[var(--space-md)] p-[var(--space-md)] sm:gap-[var(--space-lg)] sm:p-[var(--space-lg)]">
+        <div
+          style={{ "--v2-aside-w": `${asideWidth}px` } as CSSProperties}
+          className="flex flex-col gap-[var(--space-md)] sm:gap-[var(--space-lg)] lg:grid lg:grid-cols-[var(--v2-aside-w)_auto_minmax(0,1fr)]"
+        >
+          {/* 53px = the review header (36px buttons + 2×8px padding + 1px border); 64px = the app header (AppShell h-16). */}
+          <div className="flex min-w-0 flex-col lg:sticky lg:top-[calc(53px_+_var(--space-lg))] lg:h-[calc(100dvh_-_117px_-_2*var(--space-lg))] lg:self-start">
+            <div className="flex flex-col overflow-hidden rounded-lg lg:min-h-0 lg:flex-1 border border-border bg-surface shadow-sm">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-[var(--space-md)] gap-y-[var(--space-xs)] border-b border-border bg-page px-[var(--space-md)] py-[var(--space-sm)]">
+                <span className="text-caption font-bold uppercase tracking-wide text-content-secondary">Scanned Copy</span>
+                <div className="flex flex-wrap items-center gap-[var(--space-sm)]">
+                  {!isPdf && previewUrl && (
+                    <div className="flex items-center gap-[var(--space-xs)]">
+                      <button
+                        type="button"
+                        onClick={() => setScanZoom((z) => Math.max(SCAN_MIN_ZOOM, z - SCAN_ZOOM_STEP))}
+                        disabled={scanZoom <= SCAN_MIN_ZOOM}
+                        aria-label="Zoom out"
+                        className="text-content-secondary disabled:opacity-40"
+                      >
+                        <ZoomOut size={16} strokeWidth={2} />
+                      </button>
+                      <span className="w-9 text-center text-caption font-semibold text-content-secondary">
+                        {Math.round(scanZoom * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setScanZoom((z) => Math.min(SCAN_MAX_ZOOM, z + SCAN_ZOOM_STEP))}
+                        disabled={scanZoom >= SCAN_MAX_ZOOM}
+                        aria-label="Zoom in"
+                        className="text-content-secondary disabled:opacity-40"
+                      >
+                        <ZoomIn size={16} strokeWidth={2} />
+                      </button>
+                    </div>
+                  )}
+                  {previewUrl && (
+                    <a href={previewUrl} download target="_blank" rel="noopener noreferrer" aria-label="Download scanned copy" className="text-content-secondary hover:text-accent">
+                      <Download size={16} strokeWidth={2} />
+                    </a>
+                  )}
+                  {previewUrl && (
+                    <button type="button" onClick={handlePrint} aria-label="Print scanned copy" className="text-content-secondary hover:text-accent">
+                      <Printer size={16} strokeWidth={2} />
+                    </button>
+                  )}
+                  {driveFileUrl && (
+                    <a href={driveFileUrl} target="_blank" rel="noopener noreferrer" aria-label="View in Google Drive">
+                      <BrandIcon name="google-drive" size={16} />
+                    </a>
+                  )}
+                  {oneDriveFileUrl && (
+                    <a href={oneDriveFileUrl} target="_blank" rel="noopener noreferrer" aria-label="View in OneDrive">
+                      <BrandIcon name="onedrive" size={16} />
+                    </a>
+                  )}
+                  {previewHref && (
+                    <Link href={previewHref} className="text-caption font-bold text-accent">
+                      Open
+                    </Link>
+                  )}
+                </div>
+              </div>
 
-          {/* Invoice Information */}
-          <SectionCard
-            title="Invoice Information"
-            badge={
-              invoiceInfoTopError && (
-                <Badge variant="error" className="max-w-[260px] truncate">
-                  {invoiceInfoTopError}
-                </Badge>
-              )
-            }
-          >
-            <FieldRow id="field-vendor" label="Vendor Name" required>
-              {isPendingReview ? (
-                // Falls back to the backend's own auto-match when the user
-                // never went through the manual "Change vendor" flow — mirrors
-                // the fallback chain submitToQuickBooks uses when posting.
-                //
-                // linkedVendorId can be a dangling reference (the vendor
-                // record it points to was deleted and recreated under a new
-                // _id, e.g. after a disconnect/resync) — a raw <select>
-                // whose value matches no <option> falls back to displaying
-                // the FIRST option, which misleadingly looked "selected" when
-                // a same-named vendor happened to be first in the list. Only
-                // ever pass a value that's actually in `vendors`; otherwise
-                // show the real "nothing selected" placeholder.
-                (() => {
-                  const linkedVendorId = selectedVendor?._id || invoiceObject?.vendor?.vendorDbId || "";
-                  const linkedVendorExists = vendors.some((v) => v._id === linkedVendorId);
-                  const vendorIsStale = Boolean(linkedVendorId) && !linkedVendorExists && !vendorsLoading;
-                  return (
-                    <>
-                      <div className="flex justify-end">
-                        <CreatableCombobox
-                          floating
-                          options={vendors.map((v) => ({ id: v._id, label: v.displayName }))}
-                          noun="vendor"
-                          ariaLabel="Vendor Name"
-                          value={linkedVendorExists ? linkedVendorId : ""}
-                          error={fieldErrors.vendor}
-                          onSelect={handleVendorSelect}
-                          onAddNew={(name) => {
-                            setAddVendorName(name || invoice.vendor || "");
-                            setAddVendorOpen(true);
-                          }}
-                          className="max-w-[18rem]"
-                        />
-                        {!linkedVendorExists && invoice.vendor?.trim() && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAddVendorName(invoice.vendor.trim());
+              {/* Fixed height when stacked; fills the sticky column from lg. */}
+              <div
+                className={`relative h-[600px] min-h-0 bg-page lg:h-auto lg:flex-1 ${scanZoom > 1 ? "overflow-auto" : "overflow-hidden"}`}
+              >
+                {scanLoading && previewUrl && (
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <Spinner size="md" />
+                  </div>
+                )}
+                {previewUrl ? (
+                  isPdf ? (
+                    <iframe src={previewUrl} title="Invoice scan" className="h-full w-full border-none" onLoad={() => setScanLoading(false)} />
+                  ) : scanZoom > 1 ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- arbitrary remote S3 URL, not a static local asset next/image can optimize.
+                    <img
+                      src={previewUrl}
+                      alt="Invoice scan"
+                      style={{ width: `${scanZoom * 100}%`, maxWidth: "none" }}
+                      onLoad={() => setScanLoading(false)}
+                      onError={() => setScanLoading(false)}
+                    />
+                  ) : (
+                    // eslint-disable-next-line @next/next/no-img-element -- arbitrary remote S3 URL, not a static local asset next/image can optimize.
+                    <img
+                      src={previewUrl}
+                      alt="Invoice scan"
+                      className="h-full w-full object-contain"
+                      onLoad={() => setScanLoading(false)}
+                      onError={() => setScanLoading(false)}
+                    />
+                  )
+                ) : (
+                  <div className="flex h-full items-center justify-center px-[var(--space-md)] text-center">
+                    <p className="text-body-sm text-content-secondary">No scanned copy available for this invoice.</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Column-width drag handle — only the grip pill is draggable (the
+              thin track around it is just a visual divider). */}
+          <div className="hidden shrink-0 items-start justify-center self-stretch rounded-md bg-surface-alt lg:flex lg:w-2">
+            {/* Sticky so the grip stays at mid-screen however tall the page is. */}
+            <div
+              onPointerDown={handleAsideResizeStart}
+              onPointerMove={handleAsideResizeMove}
+              onPointerUp={handleAsideResizeEnd}
+              onPointerCancel={handleAsideResizeEnd}
+              onDoubleClick={() => setAsideWidth(ASIDE_DEFAULT_WIDTH)}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize panel"
+              title="Drag to resize · double-click to reset"
+              className="sticky top-[45vh] z-10 flex h-10 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-full border border-border-strong bg-surface text-content-secondary shadow-sm hover:border-accent hover:text-accent active:cursor-grabbing"
+            >
+              <GripVertical size={14} strokeWidth={2.25} />
+            </div>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-[var(--space-md)]">
+            {onExpenseClaim && (
+              <div className="rounded-md border border-status-info-border bg-status-info-bg px-[var(--space-md)] py-[var(--space-sm)] text-body-sm text-status-info-text">
+                <span className="font-semibold">Reimbursement receipt.</span> Fix anything the scan got wrong — vendor, date, amounts, GL account —
+                then press Save. It&apos;s posted with its claim, as one bill payable to the employee, when the claim is approved, never on its own.{" "}
+                <Link href={returnTo ?? "/reimbursements"} className="font-bold underline">
+                  Back to reimbursements
+                </Link>
+              </div>
+            )}
+            {/* Hero */}
+            <InvoiceHeroCard
+              themeClasses={TIER_CLASSES[tier]}
+              badgeVariant={tier === "success" ? "success" : tier === "warning" ? "warning" : "error"}
+              badgeLabel={TIER_COPY[tier].status}
+              confidenceScore={frozenConfidenceScore ?? 0}
+              realmId={realmId}
+              vendorName={invoice.vendor || "Select Vendor"}
+              invoiceNumber={cleanValue(invoice.invoiceNumber) || null}
+              invoiceDate={cleanValue(invoice.invoiceDate) ? toDateInputValue(invoice.invoiceDate) || invoice.invoiceDate : null}
+              dueDate={cleanValue(invoice.dueDate) ? toDateInputValue(invoice.dueDate) || invoice.dueDate : null}
+              totalAmountDisplay={totalAmountDisplay}
+              reason={
+                isPendingReview && reasonDisplay
+                  ? {
+                      title: "Why this requires review",
+                      message: reasonDisplay.message,
+                      issues: reviewIssues,
+                    }
+                  : null
+              }
+            />
+
+            {/* Invoice Information */}
+            <SectionCard
+              title="Invoice Information"
+              badge={
+                invoiceInfoTopError && (
+                  <Badge variant="error" className="max-w-[260px] truncate">
+                    {invoiceInfoTopError}
+                  </Badge>
+                )
+              }
+            >
+              <FieldRow id="field-vendor" label="Vendor Name" required>
+                {isPendingReview ? (
+                  // Falls back to the backend's own auto-match when the user
+                  // never went through the manual "Change vendor" flow — mirrors
+                  // the fallback chain submitToQuickBooks uses when posting.
+                  //
+                  // linkedVendorId can be a dangling reference (the vendor
+                  // record it points to was deleted and recreated under a new
+                  // _id, e.g. after a disconnect/resync) — a raw <select>
+                  // whose value matches no <option> falls back to displaying
+                  // the FIRST option, which misleadingly looked "selected" when
+                  // a same-named vendor happened to be first in the list. Only
+                  // ever pass a value that's actually in `vendors`; otherwise
+                  // show the real "nothing selected" placeholder.
+                  (() => {
+                    const vendorIsStale = Boolean(linkedVendorId) && !linkedVendorExists && !vendorsLoading;
+                    return (
+                      <>
+                        <div className="flex justify-end">
+                          <CreatableCombobox
+                            floating
+                            options={vendors.map((v) => ({ id: v._id, label: v.displayName }))}
+                            noun="vendor"
+                            ariaLabel="Vendor Name"
+                            value={linkedVendorExists ? linkedVendorId : ""}
+                            error={fieldErrors.vendor}
+                            onSelect={handleVendorSelect}
+                            onAddNew={(name) => {
+                              // Never prefill a name a vendor already has (it would make a duplicate).
+                              setAddVendorName(name || (exactNameVendor ? "" : invoice.vendor || ""));
                               setAddVendorOpen(true);
                             }}
-                            className="mt-[var(--space-xs)] block text-right text-caption font-semibold text-accent hover:underline"
-                          >
-                            + Create “{invoice.vendor.trim()}”
-                          </button>
+                            suggestedNew={!linkedVendorExists && !exactNameVendor ? invoice.vendor?.trim() : undefined}
+                            picks={suggestedMatches.map((v) => ({
+                              id: v._id,
+                              reason: v._id === exactNameVendor?._id ? "Same name as on the invoice" : `Similar to the scanned name “${invoice.vendor?.trim()}”`,
+                            }))}
+                            className="max-w-[18rem]"
+                          />
+                          {!linkedVendorExists && !exactNameVendor && invoice.vendor?.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAddVendorName(invoice.vendor.trim());
+                                setAddVendorOpen(true);
+                              }}
+                              className="mt-[var(--space-xs)] block text-right text-caption font-semibold text-accent hover:underline"
+                            >
+                              + Create “{invoice.vendor.trim()}”
+                            </button>
+                          )}
+                        </div>
+                        {bestMatch && (
+                          <div className="mt-[var(--space-xs)] flex justify-end">
+                            <span className="relative inline-flex max-w-[18rem]">
+                              <button
+                                type="button"
+                                onClick={() => handleVendorSelect(bestMatch._id)}
+                                className="inline-flex min-h-[44px] min-w-0 items-center truncate rounded-md border border-dashed border-accent bg-surface px-[var(--space-sm)] text-caption font-semibold text-accent-text-on-bg hover:bg-surface-alt"
+                              >
+                                <span className="truncate">Use {bestMatch.displayName}</span>
+                              </button>
+                              {/* The same name isn't a guess, so no AI sign on it. */}
+                              {bestMatch._id !== exactNameVendor?._id && <AiSign reason={`Similar to the scanned name “${invoice.vendor?.trim()}”`} />}
+                            </span>
+                          </div>
                         )}
-                      </div>
-                      {vendorIsStale && (
-                        <p className="mt-[var(--space-xs)] text-right text-caption font-medium text-status-warning-text">
-                          Linked vendor record no longer exists (it may have been deleted and re-synced) — please
-                          re-select the vendor above.
-                        </p>
-                      )}
-                    </>
-                  );
-                })()
-              ) : (
-                // Not editable outside pending review — the vendor is already
-                // linked to a QB vendor record with no safe way to change it here.
-                <span className="block w-full text-right text-body-sm font-bold text-content-primary">{invoice.vendor || "—"}</span>
-              )}
-              {fieldErrors.vendor && (
-                <p className="mt-[var(--space-xs)] text-right text-caption font-semibold text-status-danger-text">
-                  {fieldErrors.vendor}
-                </p>
-              )}
-            </FieldRow>
-            <FieldRow id="field-invoiceNumber" label="Invoice Number" required>
-              <InlineEditField
-                ariaLabel="Invoice Number"
-                value={invoice.invoiceNumber}
-                onCommit={(v) => updateField("invoiceNumber", v)}
-                placeholder="Enter Invoice Number"
-                error={fieldErrors.invoiceNumber}
-                className="text-right"
-              />
-            </FieldRow>
-            <FieldRow label="Invoice Date">
-              <div className="flex justify-end">
-                <input
-                  type="date"
-                  value={toDateInputValue(invoice.invoiceDate)}
-                  onChange={(e) => updateField("invoiceDate", e.target.value)}
-                  className="rounded-md border border-border bg-surface px-[var(--space-sm)] py-[var(--space-xs)] text-right text-body-sm font-medium text-content-primary focus:outline-none focus:ring-2 focus:ring-accent/40"
-                />
-              </div>
-              {!toDateInputValue(invoice.invoiceDate) && cleanValue(invoice.invoiceDate) && (
-                <p className="mt-1 text-right text-caption text-content-muted">
-                  Extracted: {invoice.invoiceDate} — pick a date above to fix the format
-                </p>
-              )}
-            </FieldRow>
-            <FieldRow label="Due Date">
-              <div className="flex justify-end">
-                <input
-                  type="date"
-                  value={toDateInputValue(invoice.dueDate)}
-                  onChange={(e) => updateField("dueDate", e.target.value)}
-                  className="rounded-md border border-border bg-surface px-[var(--space-sm)] py-[var(--space-xs)] text-right text-body-sm font-medium text-content-primary focus:outline-none focus:ring-2 focus:ring-accent/40"
-                />
-              </div>
-              {!toDateInputValue(invoice.dueDate) && cleanValue(invoice.dueDate) && (
-                <p className="mt-1 text-right text-caption text-content-muted">
-                  Extracted: {invoice.dueDate} — pick a date above to fix the format
-                </p>
-              )}
-            </FieldRow>
-            <FieldRow id="field-currency" label="Currency" required>
-              <div className="flex justify-end">
-                <SelectDropdown
-                  uiSize="sm"
-                  error={fieldErrors.currency}
-                  value={invoice.currency}
-                  onChange={(e) => updateField("currency", e.target.value)}
-                  className="w-32"
-                >
-                  <option value="" disabled>
-                    Select Currency
-                  </option>
-                  {CURRENCY_OPTIONS.map((code) => (
-                    <option key={code} value={code}>
-                      {code}
-                    </option>
-                  ))}
-                </SelectDropdown>
-              </div>
-              {fieldErrors.currency && (
-                <p className="mt-[var(--space-xs)] text-right text-caption font-semibold text-status-danger-text">
-                  {fieldErrors.currency}
-                </p>
-              )}
-            </FieldRow>
-            <FieldRow id="field-glAccountId" label="GL Code / Category (vendor default)" required>
-              <div className="flex justify-end">
-                <CreatableCombobox
-                  floating
-                  // A fixed asset posts to a fixed-asset account only.
-                  options={glAccounts.filter((a) => !fixedAssetOn || faTags.faCostIds.has(a.qbAccountId)).map((a) => ({ id: a.qbAccountId, label: a.name }))}
-                  noun="GL account"
-                  ariaLabel="GL Code / Category"
-                  // Mixed: no single account applies, so nothing is selected
-                  // in the list and the box just says so.
-                  value={glAccountsMixedAcrossLines ? "" : invoice.glAccountId}
-                  valueLabel={glAccountsMixedAcrossLines ? "Multiple GLs selected" : undefined}
-                  error={glAccountsMixedAcrossLines ? undefined : fieldErrors.glAccountId}
-                  placeholder={
-                    glAccountsLoading
-                      ? "Loading accounts…"
-                      : resolvedGlAccountName ||
-                        (!glAccountsError && glAccounts.length === 0 ? "No GL accounts configured" : "Select GL Account")
-                  }
-                  onSelect={(id) => {
-                    if (!id) return;
-                    handleGlAccountSelect(id);
-                    // Only the vendor's own default brings a tax code (its saved one); learned picks carry none (18 Nov).
-                    const tax = suggestions.picks.find((p) => p.pick.glAccountId === id)?.pick.taxCodeId;
-                    if (tax && !invoice.taxCodeId) handleTaxCodeSelect(tax);
-                  }}
-                  picks={suggestions.picks.map((p) => ({ id: p.pick.glAccountId, reason: p.reason, badge: <ConfidenceLabel level={p.pick.confidence} ai={p.pick.step === "ai"} /> }))}
-                  onAddNew={(name) => {
-                    setAddGlName(name);
-                    setAddGlOpen(true);
-                  }}
-                  className="max-w-[18rem]"
-                />
-              </div>
-              {fieldErrors.glAccountId && (
-                <p className="mt-[var(--space-xs)] text-right text-caption font-semibold text-status-danger-text">
-                  {fieldErrors.glAccountId}
-                </p>
-              )}
-              {glAccountsMixedAcrossLines && (
-                <p className="mt-[var(--space-xs)] text-right text-caption font-medium text-status-warning-text">
-                  Multiple GL codes selected across line items, extra charges and discounts — picking one here replaces all of them.
-                </p>
-              )}
-              {glAccountsErrorDisplay && (
-                <div className="mt-[var(--space-xs)] text-right">
-                  <p className="text-caption font-semibold text-status-danger-text">
-                    Couldn&apos;t load GL accounts — {glAccountsErrorDisplay.message}
+                        {vendorIsStale && (
+                          <p className="mt-[var(--space-xs)] text-right text-caption font-medium text-status-warning-text">
+                            Linked vendor record no longer exists (it may have been deleted and re-synced) — please
+                            re-select the vendor above.
+                          </p>
+                        )}
+                      </>
+                    );
+                  })()
+                ) : (
+                  // Not editable outside pending review — the vendor is already
+                  // linked to a QB vendor record with no safe way to change it here.
+                  <span className="block w-full text-right text-body-sm font-bold text-content-primary">{invoice.vendor || "—"}</span>
+                )}
+                {fieldErrors.vendor && (
+                  <p className="mt-[var(--space-xs)] text-right text-caption font-semibold text-status-danger-text">
+                    {fieldErrors.vendor}
                   </p>
-                </div>
-              )}
-            </FieldRow>
-            <FieldRow label="Tax Code (vendor default)">
-              <div className="flex justify-end">
-                <CreatableCombobox
-                  floating
-                  options={taxCodes.map((code) => ({ id: getTaxCodeId(code), label: getTaxCodeLabel(code) }))}
-                  noun="tax code"
-                  ariaLabel="Tax Code"
-                  value={invoice.taxCodeId}
-                  clearLabel="No tax code"
-                  placeholder={
-                    taxCodesLoading
-                      ? "Loading tax codes…"
-                      : resolvedTaxCodeName ||
-                        (!taxCodesError && taxCodes.length === 0 ? "No tax codes configured" : "Select Tax Code (optional)")
-                  }
-                  onSelect={handleTaxCodeSelect}
-                  className="max-w-[18rem]"
-                />
-              </div>
-              {taxCodesMixedAcrossLines && (
-                <p className="mt-[var(--space-xs)] text-right text-caption font-medium text-status-warning-text">
-                  Multiple tax codes selected across line items — picking one here replaces all of them.
-                </p>
-              )}
-              {taxCodesErrorDisplay && (
-                <div className="mt-[var(--space-xs)] text-right">
-                  <p className="text-caption font-semibold text-status-danger-text">
-                    Couldn&apos;t load tax codes — {taxCodesErrorDisplay.message}
-                  </p>
-                </div>
-              )}
-            </FieldRow>
-            {/* <FieldRow label="Uploaded By">
-              <span className="block w-full text-right text-body-sm font-bold text-content-primary">
-                {getUserDisplayName(invoiceObject?.uploadedBy) || "—"}
-              </span>
-            </FieldRow> */}
-            <div className="border-t border-border px-[var(--space-md)] py-[var(--space-sm)] text-caption text-content-muted">
-              {lastModifiedByName && <>Last modified by {lastModifiedByName}</>}
-              {lastModifiedByName && realmId && " · "}
-              {realmId && <>Linked to {provider.name} ({provider.companyIdLabel}): {realmId}</>}
-              {!lastModifiedByName && !realmId && "—"}
-            </div>
-          </SectionCard>
-
-          {/* Prepayment and fixed asset: shown only when detected, switched on or asked for. */}
-          {!isClaimReceipt && !prepaymentRelevant && !(faTags.ready && faRelevant) && (
-            <button
-              type="button"
-              onClick={() => setShowTreatments(true)}
-              className="self-start text-caption font-semibold text-accent hover:underline"
-            >
-              Prepayment or fixed asset? Set it up
-            </button>
-          )}
-
-          {/* Prepayment — service period and the prepaid-account switch */}
-          {!isClaimReceipt && prepaymentRelevant && (
-            <div id="field-servicePeriod">
-              <SectionCard
-                title="Service Period & Prepayment"
-                defaultOpen
-                forceOpen={!!fieldErrors.servicePeriod || prepaymentOn === true}
-                badge={prepaymentOn === true ? <Badge variant="warning">Prepayment</Badge> : undefined}
-              >
-                <PrepaymentFields
-                  start={prepayment.start}
-                  end={prepayment.end}
-                  on={prepaymentOn}
-                  detected={!!invoiceObject?.prepaymentDetected}
-                  expenseAccountName={resolvedGlAccountName}
-                  onChange={editPrepayment}
-                />
-              </SectionCard>
-            </div>
-          )}
-
-          {/* Fixed asset — the GL's fixed-asset tag (or the scan's suggestion) drives the banner and the switch */}
-          {!isClaimReceipt && faTags.ready && faRelevant && (
-            <SectionCard
-              title="Fixed Asset"
-              defaultOpen
-              forceOpen={fixedAssetOn}
-              badge={fixedAssetOn ? <Badge variant="warning">Fixed asset</Badge> : undefined}
-            >
-              <FixedAssetFields
-                on={fixedAssetOn}
-                glFaCost={glFaCost}
-                detected={!!invoiceObject?.fixedAssetDetected}
-                suggested={!!invoiceObject?.fixedAssetSuggested}
-                hasFaAccount={faTags.faCostIds.size > 0}
-                detection={faTags.detection}
-                glAccountName={resolvedGlAccountName}
-                onChange={editFixedAsset}
-              />
-            </SectionCard>
-          )}
-
-          {/* Financial Summary */}
-          <SectionCard
-            title="Financial Summary"
-            badge={
-              !isBalanced ? (
-                <Badge variant="warning">Mismatch</Badge>
-              ) : originalExtractedTotal !== null && originalExtractedTotal > 0 ? (
-                // Only when there was a scanned total to actually compare against.
-                <Badge variant="success">Match</Badge>
-              ) : null
-            }
-            defaultOpen={false}
-            forceOpen={Boolean(fieldErrors.amountBeforeTax || fieldErrors.taxAmount || fieldErrors.totalAfterTax)}
-          >
-            <FieldRow id="field-amountBeforeTax" label="Before Tax" required={!hasLineItemsForTotal}>
-              {hasLineItemsForTotal ? (
-                // Not independently editable once line items exist — always
-                // their sum. Add/edit/remove a line item to change this.
-                <ReadOnlyAmount>{formatDetailAmount(invoice.amountBeforeTax || null, currencyForAmount)}</ReadOnlyAmount>
-              ) : (
+                )}
+              </FieldRow>
+              <FieldRow id="field-invoiceNumber" label="Invoice Number" required>
                 <InlineEditField
-                  ariaLabel="Amount Before Tax"
-                  value={invoice.amountBeforeTax}
-                  onCommit={(v) => updateField("amountBeforeTax", v)}
-                  placeholder="Enter Amount Before Tax"
-                  inputMode="decimal"
-                  error={fieldErrors.amountBeforeTax}
-                  formatDisplay={(v) => formatDetailAmount(v || null, currencyForAmount)}
+                  ariaLabel="Invoice Number"
+                  value={invoice.invoiceNumber}
+                  onCommit={(v) => updateField("invoiceNumber", v)}
+                  placeholder="Enter Invoice Number"
+                  error={fieldErrors.invoiceNumber}
                   className="text-right"
                 />
-              )}
-            </FieldRow>
-            {/* Read-only here — these amounts are edited in their own
-                dedicated sections below (Extra Charges / Discounts). Shown
-                only when non-zero, so an invoice with neither doesn't carry
-                two empty rows for no reason. */}
-            {extraChargesSum > 0 && (
-              <FieldRow label="Extra Charges">
-                <ReadOnlyAmount>+ {formatDetailAmount(extraChargesSum, currencyForAmount)}</ReadOnlyAmount>
               </FieldRow>
-            )}
-            {discountsSum > 0 && (
-              <FieldRow label="Discounts">
-                <ReadOnlyAmount className="text-status-success-text">− {formatDetailAmount(discountsSum, currencyForAmount)}</ReadOnlyAmount>
+              <FieldRow label="Invoice Date">
+                <div className="flex justify-end">
+                  <input
+                    type="date"
+                    value={toDateInputValue(invoice.invoiceDate)}
+                    onChange={(e) => updateField("invoiceDate", e.target.value)}
+                    className="rounded-md border border-border bg-surface px-[var(--space-sm)] py-[var(--space-xs)] text-right text-body-sm font-medium text-content-primary focus:outline-none focus:ring-2 focus:ring-accent/40"
+                  />
+                </div>
+                {!toDateInputValue(invoice.invoiceDate) && cleanValue(invoice.invoiceDate) && (
+                  <p className="mt-1 text-right text-caption text-content-muted">
+                    Extracted: {invoice.invoiceDate} — pick a date above to fix the format
+                  </p>
+                )}
               </FieldRow>
+              <FieldRow label="Due Date">
+                <div className="flex justify-end">
+                  <input
+                    type="date"
+                    value={toDateInputValue(invoice.dueDate)}
+                    onChange={(e) => updateField("dueDate", e.target.value)}
+                    className="rounded-md border border-border bg-surface px-[var(--space-sm)] py-[var(--space-xs)] text-right text-body-sm font-medium text-content-primary focus:outline-none focus:ring-2 focus:ring-accent/40"
+                  />
+                </div>
+                {!toDateInputValue(invoice.dueDate) && cleanValue(invoice.dueDate) && (
+                  <p className="mt-1 text-right text-caption text-content-muted">
+                    Extracted: {invoice.dueDate} — pick a date above to fix the format
+                  </p>
+                )}
+              </FieldRow>
+              <FieldRow id="field-currency" label="Currency" required>
+                <div className="flex justify-end">
+                  <SelectDropdown
+                    uiSize="sm"
+                    error={fieldErrors.currency}
+                    value={invoice.currency}
+                    onChange={(e) => updateField("currency", e.target.value)}
+                    className="w-32"
+                  >
+                    <option value="" disabled>
+                      Select Currency
+                    </option>
+                    {CURRENCY_OPTIONS.map((code) => (
+                      <option key={code} value={code}>
+                        {code}
+                      </option>
+                    ))}
+                  </SelectDropdown>
+                </div>
+                {fieldErrors.currency && (
+                  <p className="mt-[var(--space-xs)] text-right text-caption font-semibold text-status-danger-text">
+                    {fieldErrors.currency}
+                  </p>
+                )}
+              </FieldRow>
+              <FieldRow id="field-glAccountId" label={linkedVendorExists ? "GL Code / Category (vendor default)" : "GL Code / Category"} required>
+                <div className="relative flex justify-end">
+                  <CreatableCombobox
+                    floating
+                    tone={aiFilled?.gl ? "suggested" : "default"}
+                    // A fixed asset posts to a fixed-asset account only.
+                    options={glAccounts.filter((a) => !fixedAssetOn || faTags.faCostIds.has(a.qbAccountId)).map((a) => ({ id: a.qbAccountId, label: a.name }))}
+                    noun="GL account"
+                    ariaLabel="GL Code / Category"
+                    // Mixed: no single account applies, so nothing is selected
+                    // in the list and the box just says so.
+                    value={glAccountsMixedAcrossLines ? "" : invoice.glAccountId}
+                    valueLabel={glAccountsMixedAcrossLines ? "Multiple GLs selected" : undefined}
+                    error={glAccountsMixedAcrossLines ? undefined : fieldErrors.glAccountId}
+                    placeholder={
+                      glAccountsLoading
+                        ? "Loading accounts…"
+                        : resolvedGlAccountName ||
+                          (!glAccountsError && glAccounts.length === 0 ? "No GL accounts configured" : "Select GL Account")
+                    }
+                    onSelect={applyGlPick}
+                    picks={suggestions.picks.map((p) => ({ id: p.pick.glAccountId, reason: p.reason, badge: <ConfidenceLabel level={p.pick.confidence} ai={p.pick.step === "ai"} /> }))}
+                    onAddNew={(name) => {
+                      setAddGlName(name);
+                      setAddGlOpen(true);
+                    }}
+                    className="max-w-[18rem]"
+                  />
+                  {aiFilled?.gl && <AiSign reason={aiFilled.gl.reason} />}
+                </div>
+                {fieldErrors.glAccountId && (
+                  <p className="mt-[var(--space-xs)] text-right text-caption font-semibold text-status-danger-text">
+                    {fieldErrors.glAccountId}
+                  </p>
+                )}
+                {glAccountsMixedAcrossLines && (
+                  <p className="mt-[var(--space-xs)] text-right text-caption font-medium text-status-warning-text">
+                    Multiple GL codes selected across line items, extra charges and discounts — picking one here replaces all of them.
+                  </p>
+                )}
+                {glAccountsErrorDisplay && (
+                  <div className="mt-[var(--space-xs)] text-right">
+                    <p className="text-caption font-semibold text-status-danger-text">
+                      Couldn&apos;t load GL accounts — {glAccountsErrorDisplay.message}
+                    </p>
+                  </div>
+                )}
+              </FieldRow>
+              <FieldRow id="field-taxCodeId" label={linkedVendorExists ? "Tax Code (vendor default)" : "Tax Code"}>
+                <div className="relative flex justify-end">
+                  <CreatableCombobox
+                    floating
+                    tone={aiFilled?.tax ? "suggested" : "default"}
+                    options={taxOptions}
+                    noun="tax code"
+                    ariaLabel="Tax Code"
+                    value={invoice.taxCodeId}
+                    clearLabel="No tax code"
+                    placeholder={
+                      taxCodesLoading
+                        ? "Loading tax codes…"
+                        : resolvedTaxCodeName ||
+                          (!taxCodesError && taxCodes.length === 0 ? "No tax codes configured" : "Select Tax Code (optional)")
+                    }
+                    onSelect={handleTaxCodeSelect}
+                    picks={lastTax ? [{ id: lastTax.taxCodeId, reason: `Used on ${linkedVendorName}'s last invoice${lastTax.number ? ` #${lastTax.number}` : ""}` }] : undefined}
+                    className="max-w-[18rem]"
+                  />
+                  {aiFilled?.tax && <AiSign reason={aiFilled.tax.reason} />}
+                </div>
+                {taxCodesMixedAcrossLines && (
+                  <p className="mt-[var(--space-xs)] text-right text-caption font-medium text-status-warning-text">
+                    Multiple tax codes selected across line items — picking one here replaces all of them.
+                  </p>
+                )}
+                {taxCodesErrorDisplay && (
+                  <div className="mt-[var(--space-xs)] text-right">
+                    <p className="text-caption font-semibold text-status-danger-text">
+                      Couldn&apos;t load tax codes — {taxCodesErrorDisplay.message}
+                    </p>
+                  </div>
+                )}
+              </FieldRow>
+              {/* <FieldRow label="Uploaded By">
+                <span className="block w-full text-right text-body-sm font-bold text-content-primary">
+                  {getUserDisplayName(invoiceObject?.uploadedBy) || "—"}
+                </span>
+              </FieldRow> */}
+              <div className="border-t border-border px-[var(--space-md)] py-[var(--space-sm)] text-caption text-content-muted">
+                {lastModifiedByName && <>Last modified by {lastModifiedByName}</>}
+                {lastModifiedByName && realmId && " · "}
+                {realmId && <>Linked to {provider.name} ({provider.companyIdLabel}): {realmId}</>}
+                {!lastModifiedByName && !realmId && "—"}
+              </div>
+            </SectionCard>
+
+            {/* Prepayment and fixed asset: shown only when detected, switched on or asked for. */}
+            {!isClaimReceipt && !prepaymentRelevant && !(faTags.ready && faRelevant) && (
+              <button
+                type="button"
+                onClick={() => setShowTreatments(true)}
+                className="self-start text-caption font-semibold text-accent hover:underline"
+              >
+                Prepayment or fixed asset? Set it up
+              </button>
             )}
-            {/* Not independently editable — each line item × its tax code's
-                QuickBooks rate (vendor default unless the line overrides it),
-                less discounts that carry a tax code. Extra charges are never taxed. With more than one
-                rate charged, each gets its own row, then the total. */}
-            {taxBreakdown.length > 1 &&
-              taxBreakdown.map((entry) => (
-                <FieldRow key={entry.rateId} label={taxRateRowLabel(entry)}>
-                  <ReadOnlyAmount>{formatDetailAmount(entry.amount, currencyForAmount)}</ReadOnlyAmount>
-                </FieldRow>
-              ))}
-            <FieldRow id="field-taxAmount" label={taxTotalRowLabel}>
-              <ReadOnlyAmount>{formatDetailAmount(computedTax, currencyForAmount)}</ReadOnlyAmount>
-              {taxAddedAsLine ? (
-                <p className="mt-[var(--space-xs)] text-right text-caption text-content-secondary">
-                  Tax as scanned — no tax code on any line, so it goes on the claim&apos;s bill as its own line.
-                </p>
-              ) : hasLineItemsForTotal && lineItemsTax.usedCodeIds.length === 0 && (
-                <p className="mt-[var(--space-xs)] text-right text-caption text-content-secondary">
-                  No tax code on any line item.
-                </p>
-              )}
-              {lineItemsTax.hasUnknownRate && (
-                <p className="mt-[var(--space-xs)] text-right text-caption font-medium text-status-warning-text">
-                  A tax code on these line items has no rate from {provider.name} yet — sync tax codes, or its tax is counted
-                  as 0.
-                </p>
-              )}
-            </FieldRow>
-            <FieldRow id="field-totalAfterTax" label="Total" highlight>
-              {/* Not independently editable — always line items (or 0) plus
-                  tax plus extra charges minus discounts. The only way to
-                  change it is to change one of those. */}
-              <ReadOnlyAmount className="font-black text-content-primary">
-                {formatDetailAmount(invoice.totalAfterTax || null, currencyForAmount)}
-              </ReadOnlyAmount>
-              <p className="mt-[var(--space-xs)] text-right text-tiny text-content-muted">
-                {hasLineItemsForTotal
-                  ? "Computed from line items + tax + extra charges − discounts"
-                  : "No line items yet — add at least one to compute a total"}
-              </p>
-            </FieldRow>
-            {totalMismatch && (
-              <div className="mx-[var(--space-md)] mb-[var(--space-md)] mt-[var(--space-sm)] flex items-start gap-[var(--space-xs)] rounded-md border border-status-warning-border bg-status-warning-bg p-[var(--space-sm)]">
-                <AlertTriangle size={16} strokeWidth={2} className="mt-0.5 shrink-0 text-status-warning-text" />
-                <p className="text-caption font-medium text-status-warning-text">
-                  Posting <strong className="text-content-primary">{formatDetailAmount(computedTotal, currencyForAmount)}</strong>, but the scan showed{" "}
-                  <strong className="text-content-primary">{formatDetailAmount(originalExtractedTotal, currencyForAmount)}</strong>. Please double-check before posting.
-                </p>
+
+            {/* Prepayment — service period and the prepaid-account switch */}
+            {!isClaimReceipt && prepaymentRelevant && (
+              <div id="field-servicePeriod">
+                <SectionCard
+                  title="Service Period & Prepayment"
+                  defaultOpen
+                  forceOpen={!!fieldErrors.servicePeriod || prepaymentOn === true}
+                  badge={prepaymentOn === true ? <Badge variant="warning">Prepayment</Badge> : undefined}
+                >
+                  <PrepaymentFields
+                    start={prepayment.start}
+                    end={prepayment.end}
+                    on={prepaymentOn}
+                    detected={!!invoiceObject?.prepaymentDetected}
+                    expenseAccountName={resolvedGlAccountName}
+                    onChange={editPrepayment}
+                  />
+                </SectionCard>
               </div>
             )}
-          </SectionCard>
-        </div>
 
-        {/* Column-width drag handle — only the grip pill is draggable (the
-            thin track around it is just a visual divider). */}
-        <div className="hidden shrink-0 items-start justify-center self-stretch rounded-md bg-surface-alt lg:flex lg:w-2">
-          {/* Sticky so the grip stays at mid-screen however tall the page is. */}
-          <div
-            onPointerDown={handleAsideResizeStart}
-            onPointerMove={handleAsideResizeMove}
-            onPointerUp={handleAsideResizeEnd}
-            onPointerCancel={handleAsideResizeEnd}
-            onDoubleClick={() => setAsideWidth(ASIDE_DEFAULT_WIDTH)}
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize panel"
-            title="Drag to resize · double-click to reset"
-            className="sticky top-[45vh] z-10 flex h-10 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-full border border-border-strong bg-surface text-content-secondary shadow-sm hover:border-accent hover:text-accent active:cursor-grabbing"
-          >
-            <GripVertical size={14} strokeWidth={2.25} />
+            {/* Fixed asset — the GL's fixed-asset tag (or the scan's suggestion) drives the banner and the switch */}
+            {!isClaimReceipt && faTags.ready && faRelevant && (
+              <SectionCard
+                title="Fixed Asset"
+                defaultOpen
+                forceOpen={fixedAssetOn}
+                badge={fixedAssetOn ? <Badge variant="warning">Fixed asset</Badge> : undefined}
+              >
+                <FixedAssetFields
+                  on={fixedAssetOn}
+                  glFaCost={glFaCost}
+                  detected={!!invoiceObject?.fixedAssetDetected}
+                  suggested={!!invoiceObject?.fixedAssetSuggested}
+                  hasFaAccount={faTags.faCostIds.size > 0}
+                  detection={faTags.detection}
+                  glAccountName={resolvedGlAccountName}
+                  glIsGuess={!!aiFilled?.gl}
+                  onChange={editFixedAsset}
+                />
+              </SectionCard>
+            )}
+
+            {/* Financial Summary */}
+            <SectionCard
+              title="Financial Summary"
+              badge={
+                !isBalanced ? (
+                  <Badge variant="warning">Mismatch</Badge>
+                ) : originalExtractedTotal !== null && originalExtractedTotal > 0 ? (
+                  // Only when there was a scanned total to actually compare against.
+                  <Badge variant="success">Match</Badge>
+                ) : null
+              }
+              forceOpen={Boolean(fieldErrors.amountBeforeTax || fieldErrors.taxAmount || fieldErrors.totalAfterTax)}
+            >
+              <FieldRow id="field-amountBeforeTax" label="Before Tax" required={!hasLineItemsForTotal}>
+                {hasLineItemsForTotal ? (
+                  // Not independently editable once line items exist — always
+                  // their sum. Add/edit/remove a line item to change this.
+                  <ReadOnlyAmount>{formatDetailAmount(invoice.amountBeforeTax || null, currencyForAmount)}</ReadOnlyAmount>
+                ) : (
+                  <InlineEditField
+                    ariaLabel="Amount Before Tax"
+                    value={invoice.amountBeforeTax}
+                    onCommit={(v) => updateField("amountBeforeTax", v)}
+                    placeholder="Enter Amount Before Tax"
+                    inputMode="decimal"
+                    error={fieldErrors.amountBeforeTax}
+                    formatDisplay={(v) => formatDetailAmount(v || null, currencyForAmount)}
+                    className="text-right"
+                  />
+                )}
+              </FieldRow>
+              {/* Read-only here — these amounts are edited in their own
+                  dedicated sections below (Extra Charges / Discounts). Shown
+                  only when non-zero, so an invoice with neither doesn't carry
+                  two empty rows for no reason. */}
+              {extraChargesSum > 0 && (
+                <FieldRow label="Extra Charges">
+                  <ReadOnlyAmount>+ {formatDetailAmount(extraChargesSum, currencyForAmount)}</ReadOnlyAmount>
+                </FieldRow>
+              )}
+              {discountsSum > 0 && (
+                <FieldRow label="Discounts">
+                  <ReadOnlyAmount className="text-status-success-text">− {formatDetailAmount(discountsSum, currencyForAmount)}</ReadOnlyAmount>
+                </FieldRow>
+              )}
+              {/* Not independently editable — each line item × its tax code's
+                  QuickBooks rate (vendor default unless the line overrides it),
+                  less discounts that carry a tax code. Extra charges are never taxed. With more than one
+                  rate charged, each gets its own row, then the total. */}
+              {taxBreakdown.length > 1 &&
+                taxBreakdown.map((entry) => (
+                  <FieldRow key={entry.rateId} label={taxRateRowLabel(entry)}>
+                    <ReadOnlyAmount>{formatDetailAmount(entry.amount, currencyForAmount)}</ReadOnlyAmount>
+                  </FieldRow>
+                ))}
+              <FieldRow id="field-taxAmount" label={taxTotalRowLabel}>
+                <ReadOnlyAmount>{formatDetailAmount(computedTax, currencyForAmount)}</ReadOnlyAmount>
+                {taxAddedAsLine ? (
+                  <p className="mt-[var(--space-xs)] text-right text-caption text-content-secondary">
+                    Tax as scanned — no tax code on any line, so it goes on the claim&apos;s bill as its own line.
+                  </p>
+                ) : hasLineItemsForTotal && lineItemsTax.usedCodeIds.length === 0 && (
+                  <p className="mt-[var(--space-xs)] text-right text-caption text-content-secondary">
+                    No tax code on any line item.
+                  </p>
+                )}
+                {lineItemsTax.hasUnknownRate && (
+                  <p className="mt-[var(--space-xs)] text-right text-caption font-medium text-status-warning-text">
+                    A tax code on these line items has no rate from {provider.name} yet — sync tax codes, or its tax is counted
+                    as 0.
+                  </p>
+                )}
+              </FieldRow>
+              <FieldRow id="field-totalAfterTax" label="Total" highlight>
+                {/* Not independently editable — always line items (or 0) plus
+                    tax plus extra charges minus discounts. The only way to
+                    change it is to change one of those. */}
+                <ReadOnlyAmount className="font-black text-content-primary">
+                  {formatDetailAmount(invoice.totalAfterTax || null, currencyForAmount)}
+                </ReadOnlyAmount>
+                <p className="mt-[var(--space-xs)] text-right text-tiny text-content-muted">
+                  {hasLineItemsForTotal
+                    ? "Computed from line items + tax + extra charges − discounts"
+                    : "No line items yet — add at least one to compute a total"}
+                </p>
+              </FieldRow>
+              {totalMismatch && (
+                <div className="mx-[var(--space-md)] mb-[var(--space-md)] mt-[var(--space-sm)] flex items-start gap-[var(--space-xs)] rounded-md border border-status-warning-border bg-status-warning-bg p-[var(--space-sm)]">
+                  <AlertTriangle size={16} strokeWidth={2} className="mt-0.5 shrink-0 text-status-warning-text" />
+                  <p className="text-caption font-medium text-status-warning-text">
+                    Posting <strong className="text-content-primary">{formatDetailAmount(computedTotal, currencyForAmount)}</strong>, but the scan showed{" "}
+                    <strong className="text-content-primary">{formatDetailAmount(originalExtractedTotal, currencyForAmount)}</strong>. Please double-check before posting.
+                    {mismatch && <span className="mt-1 block">Likely cause: {mismatch.text}</span>}
+                    {/* eslint-disable-next-line react-hooks/refs -- the fix touches a ref only when clicked */}
+                    {mismatchFix.action && (
+                      <button
+                        type="button"
+                        onClick={mismatchFix.action.onClick}
+                        className="mt-[var(--space-xs)] block rounded-md bg-accent px-[var(--space-sm)] py-0.5 text-caption font-bold text-accent-ink hover:bg-accent-hover"
+                      >
+                        {mismatchFix.action.label}
+                      </button>
+                    )}
+                  </p>
+                </div>
+              )}
+            </SectionCard>
+
+            {/* Item Description Notes */}
+            <SectionCard
+              title="Item Description Notes"
+              badge={<StickyNote size={14} strokeWidth={2} className="text-content-muted" />}
+              defaultOpen={false}
+            >
+              <div className="px-[var(--space-md)] py-[var(--space-md)]">
+                <InlineEditField
+                  ariaLabel="Item Description Notes"
+                  value={invoice.itemDescriptionsText}
+                  onCommit={(v) => updateField("itemDescriptionsText", v)}
+                  multiline
+                  align="left"
+                  placeholder="Enter item description notes"
+                />
+              </div>
+            </SectionCard>
+
+            {/* Status History */}
+            {statusHistory.length > 0 && (
+              <SectionCard title="Status History" defaultOpen={false}>
+                <div className="flex flex-col gap-[var(--space-md)] px-[var(--space-md)] py-[var(--space-md)]">
+                  {statusHistory.map((entry, index) => {
+                    const isLast = index === statusHistory.length - 1;
+                    const entryReason = translateInvoiceReason(entry.reason);
+                    const changedByName = getUserDisplayName(entry.changedBy);
+                    return (
+                      <div key={index} className="flex gap-[var(--space-sm)]">
+                        <span
+                          className={`mt-1 h-3.5 w-3.5 shrink-0 rounded-full border-2 ${
+                            isLast ? "border-accent bg-accent" : "border-border-strong bg-border"
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-bold text-content-primary">
+                            {entry.postedStatus ? entry.postedStatus.charAt(0).toUpperCase() + entry.postedStatus.slice(1) : "—"}
+                          </p>
+                          {(changedByName || entry.changedAt) && (
+                            <p className="text-caption text-content-secondary">
+                              {changedByName && `By ${changedByName}`}
+                              {changedByName && entry.changedAt && "  ·  "}
+                              {entry.changedAt && formatDetailDateTime(entry.changedAt)}
+                            </p>
+                          )}
+                          {entryReason && <p className="text-caption font-semibold text-accent">{entryReason.message}</p>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </SectionCard>
+            )}
+
+            {/* Vendor Details */}
+            <SectionCard
+              title="Vendor Details"
+              defaultOpen={false}
+            >
+              <FieldRow label="Vendor Address" stacked>
+                <InlineEditField
+                  ariaLabel="Vendor Address"
+                  value={invoice.vendorAddress}
+                  onCommit={(v) => updateField("vendorAddress", v)}
+                  multiline
+                  align="left"
+                  placeholder="Enter Vendor Address"
+                />
+              </FieldRow>
+              <FieldRow label="Bank & Wire Details" stacked>
+                <InlineEditField
+                  ariaLabel="Vendor Bank Details"
+                  value={invoice.vendorBankDetails}
+                  onCommit={(v) => updateField("vendorBankDetails", v)}
+                  multiline
+                  align="left"
+                  placeholder="Enter Vendor Bank Details"
+                />
+              </FieldRow>
+            </SectionCard>
           </div>
         </div>
 
         <div className="flex min-w-0 flex-col gap-[var(--space-md)]">
-          {/* Scanned copy — fixed height (no vertical resize, 2026-12-19);
-              vendor details, notes and history sit under it. */}
-          <div className="flex flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-sm">
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-[var(--space-md)] gap-y-[var(--space-xs)] border-b border-border bg-page px-[var(--space-md)] py-[var(--space-sm)]">
-              <span className="text-caption font-bold uppercase tracking-wide text-content-secondary">Scanned Copy</span>
-              <div className="flex flex-wrap items-center gap-[var(--space-sm)]">
-                {!isPdf && previewUrl && (
-                  <div className="flex items-center gap-[var(--space-xs)]">
-                    <button
-                      type="button"
-                      onClick={() => setScanZoom((z) => Math.max(SCAN_MIN_ZOOM, z - SCAN_ZOOM_STEP))}
-                      disabled={scanZoom <= SCAN_MIN_ZOOM}
-                      aria-label="Zoom out"
-                      className="text-content-secondary disabled:opacity-40"
-                    >
-                      <ZoomOut size={16} strokeWidth={2} />
-                    </button>
-                    <span className="w-9 text-center text-caption font-semibold text-content-secondary">
-                      {Math.round(scanZoom * 100)}%
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setScanZoom((z) => Math.min(SCAN_MAX_ZOOM, z + SCAN_ZOOM_STEP))}
-                      disabled={scanZoom >= SCAN_MAX_ZOOM}
-                      aria-label="Zoom in"
-                      className="text-content-secondary disabled:opacity-40"
-                    >
-                      <ZoomIn size={16} strokeWidth={2} />
-                    </button>
-                  </div>
-                )}
-                {previewUrl && (
-                  <a href={previewUrl} download target="_blank" rel="noopener noreferrer" aria-label="Download scanned copy" className="text-content-secondary hover:text-accent">
-                    <Download size={16} strokeWidth={2} />
-                  </a>
-                )}
-                {previewUrl && (
-                  <button type="button" onClick={handlePrint} aria-label="Print scanned copy" className="text-content-secondary hover:text-accent">
-                    <Printer size={16} strokeWidth={2} />
-                  </button>
-                )}
-                {driveFileUrl && (
-                  <a href={driveFileUrl} target="_blank" rel="noopener noreferrer" aria-label="View in Google Drive">
-                    <BrandIcon name="google-drive" size={16} />
-                  </a>
-                )}
-                {oneDriveFileUrl && (
-                  <a href={oneDriveFileUrl} target="_blank" rel="noopener noreferrer" aria-label="View in OneDrive">
-                    <BrandIcon name="onedrive" size={16} />
-                  </a>
-                )}
-                {previewHref && (
-                  <Link href={previewHref} className="text-caption font-bold text-accent">
-                    Open
-                  </Link>
-                )}
-              </div>
-            </div>
-
-            <div
-              style={{ height: SCAN_PANEL_HEIGHT }}
-              className={`relative min-h-0 bg-page ${scanZoom > 1 ? "overflow-auto" : "overflow-hidden"}`}
-            >
-              {scanLoading && previewUrl && (
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <Spinner size="md" />
-                </div>
-              )}
-              {previewUrl ? (
-                isPdf ? (
-                  <iframe src={previewUrl} title="Invoice scan" className="h-full w-full border-none" onLoad={() => setScanLoading(false)} />
-                ) : scanZoom > 1 ? (
-                  // eslint-disable-next-line @next/next/no-img-element -- arbitrary remote S3 URL, not a static local asset next/image can optimize.
-                  <img
-                    src={previewUrl}
-                    alt="Invoice scan"
-                    style={{ width: `${scanZoom * 100}%`, maxWidth: "none" }}
-                    onLoad={() => setScanLoading(false)}
-                    onError={() => setScanLoading(false)}
-                  />
-                ) : (
-                  // eslint-disable-next-line @next/next/no-img-element -- arbitrary remote S3 URL, not a static local asset next/image can optimize.
-                  <img
-                    src={previewUrl}
-                    alt="Invoice scan"
-                    className="h-full w-full object-contain"
-                    onLoad={() => setScanLoading(false)}
-                    onError={() => setScanLoading(false)}
-                  />
-                )
-              ) : (
-                <div className="flex h-full items-center justify-center px-[var(--space-md)] text-center">
-                  <p className="text-body-sm text-content-secondary">No scanned copy available for this invoice.</p>
-                </div>
-              )}
-            </div>
+          <div className="flex flex-wrap items-center gap-[var(--space-md)]">
+            <label className="flex items-center gap-[var(--space-xs)] text-caption font-semibold text-content-primary">
+              <input
+                type="checkbox"
+                checked={showCharges}
+                onChange={(e) => void toggleSection(e.target.checked, extraCharges.length, "extra charge", setShowCharges, () => editExtraCharges([]))}
+              />
+              Extra charges
+            </label>
+            <label className="flex items-center gap-[var(--space-xs)] text-caption font-semibold text-content-primary">
+              <input
+                type="checkbox"
+                checked={showDiscounts}
+                onChange={(e) => void toggleSection(e.target.checked, discounts.length, "discount", setShowDiscounts, () => editDiscounts([]))}
+              />
+              Discount
+            </label>
           </div>
 
-          {/* Vendor Details */}
-          <SectionCard
-            title="Vendor Details"
-            defaultOpen={false}
-          >
-            <FieldRow label="Vendor Address" stacked>
-              <InlineEditField
-                ariaLabel="Vendor Address"
-                value={invoice.vendorAddress}
-                onCommit={(v) => updateField("vendorAddress", v)}
-                multiline
-                align="left"
-                placeholder="Enter Vendor Address"
-              />
-            </FieldRow>
-            <FieldRow label="Bank & Wire Details" stacked>
-              <InlineEditField
-                ariaLabel="Vendor Bank Details"
-                value={invoice.vendorBankDetails}
-                onCommit={(v) => updateField("vendorBankDetails", v)}
-                multiline
-                align="left"
-                placeholder="Enter Vendor Bank Details"
-              />
-            </FieldRow>
-          </SectionCard>
-
-          {/* Item Description Notes */}
-          <SectionCard
-            title="Item Description Notes"
-            badge={<StickyNote size={14} strokeWidth={2} className="text-content-muted" />}
-            defaultOpen={false}
-          >
-            <div className="px-[var(--space-md)] py-[var(--space-md)]">
-              <InlineEditField
-                ariaLabel="Item Description Notes"
-                value={invoice.itemDescriptionsText}
-                onCommit={(v) => updateField("itemDescriptionsText", v)}
-                multiline
-                align="left"
-                placeholder="Enter item description notes"
-              />
-            </div>
-          </SectionCard>
-
-          {/* Status History */}
-          {statusHistory.length > 0 && (
-            <SectionCard title="Status History" defaultOpen={false}>
-              <div className="flex flex-col gap-[var(--space-md)] px-[var(--space-md)] py-[var(--space-md)]">
-                {statusHistory.map((entry, index) => {
-                  const isLast = index === statusHistory.length - 1;
-                  const entryReason = translateInvoiceReason(entry.reason);
-                  const changedByName = getUserDisplayName(entry.changedBy);
-                  return (
-                    <div key={index} className="flex gap-[var(--space-sm)]">
-                      <span
-                        className={`mt-1 h-3.5 w-3.5 shrink-0 rounded-full border-2 ${
-                          isLast ? "border-accent bg-accent" : "border-border-strong bg-border"
-                        }`}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="font-bold text-content-primary">
-                          {entry.postedStatus ? entry.postedStatus.charAt(0).toUpperCase() + entry.postedStatus.slice(1) : "—"}
-                        </p>
-                        {(changedByName || entry.changedAt) && (
-                          <p className="text-caption text-content-secondary">
-                            {changedByName && `By ${changedByName}`}
-                            {changedByName && entry.changedAt && "  ·  "}
-                            {entry.changedAt && formatDetailDateTime(entry.changedAt)}
-                          </p>
-                        )}
-                        {entryReason && <p className="text-caption font-semibold text-accent">{entryReason.message}</p>}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </SectionCard>
-          )}
-        </div>
-
-        <div className="flex min-w-0 flex-col gap-[var(--space-md)] lg:col-span-3">
           {/* Line Items */}
-          <SectionCard
-            title={`Line Items (${lineItems.length})`}
-            hint="Click a value or its pencil to inline edit."
-          >
-            <div className="flex flex-col gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-md)]">
-              {lineItems.map((item, index) => (
-                <div key={index} className="rounded-md border border-border p-[var(--space-sm)]">
-                  <div className="flex flex-wrap items-center gap-[var(--space-sm)]">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent-bg text-caption font-bold text-accent-text-on-bg">
-                      {index + 1}
-                    </span>
-                    <InlineEditField
-                      ariaLabel={`Line item ${index + 1} description`}
-                      value={item.description}
-                      onCommit={(v) => updateLineItem(index, "description", v)}
-                      onEnter={() => unitPriceFieldRefs.current[index]?.startEdit()}
-                      placeholder="Item description"
-                      align="left"
-                      className="min-w-0 flex-1 font-semibold"
-                    />
-                  </div>
-                  <div className={ROW_FIELDS_CLASS}>
+          <div id="field-lineItems" className="scroll-mt-24">
+            <SectionCard
+              title={`Line Items (${lineItems.length})`}
+              hint="Click a value or its pencil to inline edit."
+            >
+              <div className="flex flex-col px-[var(--space-md)] py-[var(--space-md)]">
+                <LineHeaderRow labels={["Item", "GL account", "Tax", "Qty", "Unit price", "Amount"]} />
+                {lineItems.map((item, index) => (
+                  <div key={index} className={`${LINE_ROW_CLASS} border-b border-border py-[var(--space-sm)]`}>
+                    <div className={ITEM_CELL_CLASS}>
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent-bg text-caption font-bold text-accent-text-on-bg">
+                        {index + 1}
+                      </span>
+                      <InlineEditField
+                        ariaLabel={`Line item ${index + 1} description`}
+                        value={item.description}
+                        onCommit={(v) => updateLineItem(index, "description", v)}
+                        onEnter={() => unitPriceFieldRefs.current[index]?.startEdit()}
+                        placeholder="Item description"
+                        align="left"
+                        className="min-w-0 flex-1 font-semibold"
+                      />
+                    </div>
                     <label className={FIELD_LABEL_CLASS}>
-                      <span className="text-tiny text-content-muted">GL account</span>
-                      <SelectDropdown
-                        uiSize="sm"
+                      <span className={CELL_LABEL_CLASS}>GL account</span>
+                      {/* A line always carries an explicit GL (filled from the vendor on load, or picked here). */}
+                      <CreatableCombobox
+                        floating
+                        options={glOptions}
+                        noun="GL account"
+                        ariaLabel={`Line item ${index + 1} GL account`}
                         value={item.glAccountId || ""}
-                        onChange={(e) => updateLineItemGlAccount(index, e.target.value)}
-                        // A long name ellipsizes (full name on hover and in the open list).
+                        placeholder="Select GL"
                         title={glAccounts.find((a) => a.qbAccountId === item.glAccountId)?.name || "Select GL"}
-                        className="w-full text-tiny"
-                      >
-                        {/* Placeholder only — a line always carries an explicit GL
-                            (filled from the vendor on load, or picked here). */}
-                        <option value="" disabled>
-                          Select GL
-                        </option>
-                        {glAccounts.map((account) => (
-                          <option key={account._id} value={account.qbAccountId}>
-                            {account.name}
-                          </option>
-                        ))}
-                      </SelectDropdown>
+                        onSelect={(id) => updateLineItemGlAccount(index, id)}
+                      />
                     </label>
-                    {/* Editable regardless of postedStatus, same as the GL
-                        dropdown above — editing an already-posted invoice
-                        re-syncs its QuickBooks bill via updateBillInQB, which
-                        reads this same per-line taxCodeId. Empty only when
-                        neither the line nor the vendor has a code (computed
-                        as 0%) — shows the "Select Tax" placeholder. */}
+                    {/* Editable regardless of postedStatus, same as the GL box —
+                        editing an already-posted invoice re-syncs its bill via
+                        updateBillInQB, which reads this same per-line taxCodeId.
+                        For no tax, pick a 0% code (Exempt / Zero-rated / Out of Scope). */}
                     <label className={FIELD_LABEL_CLASS}>
-                      <span className="text-tiny text-content-muted">Tax</span>
-                      <SelectDropdown
-                        uiSize="sm"
+                      <span className={CELL_LABEL_CLASS}>Tax</span>
+                      <CreatableCombobox
+                        floating
+                        options={taxOptions}
+                        noun="tax code"
+                        ariaLabel={`Line item ${index + 1} tax code`}
                         value={item.taxCodeId || ""}
-                        onChange={(e) => updateLineItemTaxCode(index, e.target.value)}
+                        placeholder={taxCodesLoading ? "Loading…" : "Select Tax"}
                         title={(() => {
                           const code = taxCodeById.get(item.taxCodeId || cleanValue(invoice.taxCodeId));
                           return code ? getTaxCodeLabel(code) : "None (0%)";
                         })()}
-                        className="w-full text-tiny"
-                      >
-                        {/* Placeholder only — for no tax, pick a 0% code
-                            (Exempt / Zero-rated / Out of Scope). */}
-                        <option value="" disabled>
-                          {taxCodesLoading ? "Loading…" : "Select Tax"}
-                        </option>
-                        {taxCodes.map((code) => (
-                          <option key={getTaxCodeId(code)} value={getTaxCodeId(code)}>
-                            {getTaxCodeLabel(code)}
-                          </option>
-                        ))}
-                      </SelectDropdown>
+                        onSelect={(id) => updateLineItemTaxCode(index, id)}
+                      />
                     </label>
                     <label className={FIELD_LABEL_CLASS}>
-                      <span className="text-tiny text-content-muted">Qty</span>
+                      <span className={CELL_LABEL_CLASS}>Qty</span>
                       <InlineEditField
                         ariaLabel={`Line item ${index + 1} quantity`}
                         value={String(item.quantity)}
@@ -2309,7 +2648,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                       />
                     </label>
                     <label className={FIELD_LABEL_CLASS}>
-                      <span className="text-tiny text-content-muted">Unit price</span>
+                      <span className={CELL_LABEL_CLASS}>Unit price</span>
                       <InlineEditField
                         ref={(handle) => {
                           unitPriceFieldRefs.current[index] = handle;
@@ -2322,15 +2661,14 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                         className="rounded-md bg-surface-alt"
                       />
                     </label>
-                    <label className={FIELD_LABEL_CLASS}>
-                      <span className="text-tiny text-content-muted">Amount</span>
-                      {/* Not independently editable — always quantity ×
-                          unit price. Change one of those to change this. */}
+                    <div className={FIELD_LABEL_CLASS}>
+                      <span className={CELL_LABEL_CLASS}>Amount</span>
+                      {/* Not independently editable — always quantity × unit price. */}
                       <span className="rounded-md bg-surface-alt px-[var(--space-xs)] py-1 text-right font-bold text-content-primary">
                         {formatDetailAmount(item.amount, currencyForAmount)}
                       </span>
-                    </label>
-                    <div className="col-span-2 flex items-center justify-end gap-[var(--space-xs)] pb-[var(--space-xs)] md:col-span-1">
+                    </div>
+                    <div className={ACTIONS_CELL_CLASS}>
                       <button
                         type="button"
                         onClick={() => duplicateLineItem(index)}
@@ -2349,64 +2687,58 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                       </button>
                     </div>
                   </div>
-                </div>
-              ))}
-              <button
-                type="button"
-                onClick={addLineItem}
-                className="flex items-center justify-center gap-[var(--space-xs)] rounded-md border border-dashed border-border-strong py-[var(--space-sm)] text-body-sm font-semibold text-accent hover:bg-accent-bg/40"
-              >
-                <Plus size={14} strokeWidth={2.5} />
-                Add line item
-              </button>
-            </div>
-          </SectionCard>
+                ))}
+                <button
+                  type="button"
+                  onClick={addLineItem}
+                  className="mt-[var(--space-sm)] flex items-center justify-center gap-[var(--space-xs)] rounded-md border border-dashed border-border-strong py-[var(--space-sm)] text-body-sm font-semibold text-accent hover:bg-accent-bg/40"
+                >
+                  <Plus size={14} strokeWidth={2.5} />
+                  Add line item
+                </button>
+              </div>
+            </SectionCard>
+          </div>
 
           {/* Extra Charges */}
-          <SectionCard
-            title={`Extra Charges (${extraCharges.length})`}
-            defaultOpen={extraCharges.length > 0}
-            hint="Click a value or its pencil to inline edit."
-          >
-            <div className="flex flex-col gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-md)]">
-              {extraCharges.map((charge, index) => (
-                <div key={index} className="rounded-md border border-border p-[var(--space-sm)]">
-                  <div className="flex flex-wrap items-center gap-[var(--space-sm)]">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent-bg text-caption font-bold text-accent-text-on-bg">
-                      {index + 1}
-                    </span>
-                    <InlineEditField
-                      ariaLabel={`Extra charge ${index + 1} description`}
-                      value={charge.description}
-                      onCommit={(v) => updateExtraChargeDescription(index, v)}
-                      onEnter={() => extraChargeAmountFieldRefs.current[index]?.startEdit()}
-                      placeholder="Charge description"
-                      align="left"
-                      className="min-w-0 flex-1 font-semibold"
-                    />
-                  </div>
-                  <div className={ROW_FIELDS_CLASS}>
+          {showCharges && (
+            <SectionCard
+              title={`Extra Charges (${extraCharges.length})`}
+              hint="Click a value or its pencil to inline edit."
+            >
+              <div className="flex flex-col px-[var(--space-md)] py-[var(--space-md)]">
+                {extraCharges.length > 0 && <LineHeaderRow labels={["Charge", "GL account", "", "", "", "Amount"]} />}
+                {extraCharges.map((charge, index) => (
+                  <div key={index} className={`${LINE_ROW_CLASS} border-b border-border py-[var(--space-sm)]`}>
+                    <div className={ITEM_CELL_CLASS}>
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent-bg text-caption font-bold text-accent-text-on-bg">
+                        {index + 1}
+                      </span>
+                      <InlineEditField
+                        ariaLabel={`Extra charge ${index + 1} description`}
+                        value={charge.description}
+                        onCommit={(v) => updateExtraChargeDescription(index, v)}
+                        onEnter={() => extraChargeAmountFieldRefs.current[index]?.startEdit()}
+                        placeholder="Charge description"
+                        align="left"
+                        className="min-w-0 flex-1 font-semibold"
+                      />
+                    </div>
                     <label className={FIELD_LABEL_CLASS}>
-                      <span className="text-tiny text-content-muted">GL account</span>
-                      <SelectDropdown
-                        uiSize="sm"
+                      <span className={CELL_LABEL_CLASS}>GL account</span>
+                      <CreatableCombobox
+                        floating
+                        options={glOptions}
+                        noun="GL account"
+                        ariaLabel={`Extra charge ${index + 1} GL account`}
                         value={charge.glAccountId || ""}
-                        onChange={(e) => updateExtraChargeGlAccount(index, e.target.value)}
+                        placeholder="Select GL"
                         title={glAccounts.find((a) => a.qbAccountId === charge.glAccountId)?.name || "Select GL"}
-                        className="w-full text-tiny"
-                      >
-                        <option value="" disabled>
-                          Select GL
-                        </option>
-                        {glAccounts.map((account) => (
-                          <option key={account._id} value={account.qbAccountId}>
-                            {account.name}
-                          </option>
-                        ))}
-                      </SelectDropdown>
+                        onSelect={(id) => updateExtraChargeGlAccount(index, id)}
+                      />
                     </label>
-                    <label className={`${FIELD_LABEL_CLASS} md:col-start-5`}>
-                      <span className="text-tiny text-content-muted">Amount</span>
+                    <label className={`${FIELD_LABEL_CLASS} md:col-start-5 xl:col-start-6`}>
+                      <span className={CELL_LABEL_CLASS}>Amount</span>
                       <InlineEditField
                         ref={(handle) => {
                           extraChargeAmountFieldRefs.current[index] = handle;
@@ -2419,7 +2751,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                         className={`rounded-md bg-surface-alt font-bold ${TIER_CLASSES[tier].text}`}
                       />
                     </label>
-                    <div className="col-span-2 flex items-center justify-end gap-[var(--space-xs)] pb-[var(--space-xs)] md:col-span-1">
+                    <div className={ACTIONS_CELL_CLASS}>
                       <button
                         type="button"
                         onClick={() => duplicateExtraCharge(index)}
@@ -2438,85 +2770,76 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                       </button>
                     </div>
                   </div>
-                </div>
-              ))}
-              <button
-                type="button"
-                onClick={addExtraCharge}
-                className="flex items-center justify-center gap-[var(--space-xs)] rounded-md border border-dashed border-border-strong py-[var(--space-sm)] text-body-sm font-semibold text-accent hover:bg-accent-bg/40"
-              >
-                <Plus size={14} strokeWidth={2.5} />
-                Add extra charge
-              </button>
-            </div>
-          </SectionCard>
+                ))}
+                <button
+                  type="button"
+                  onClick={addExtraCharge}
+                  className="mt-[var(--space-sm)] flex items-center justify-center gap-[var(--space-xs)] rounded-md border border-dashed border-border-strong py-[var(--space-sm)] text-body-sm font-semibold text-accent hover:bg-accent-bg/40"
+                >
+                  <Plus size={14} strokeWidth={2.5} />
+                  Add extra charge
+                </button>
+              </div>
+            </SectionCard>
+          )}
 
           {/* Discounts */}
-          <SectionCard
-            title={`Discounts (${discounts.length})`}
-            defaultOpen={discounts.length > 0}
-            hint="Click a value or its pencil to inline edit."
-          >
-            <div className="flex flex-col gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-md)]">
-              {discounts.map((discount, index) => (
-                <div key={index} className="rounded-md border border-border p-[var(--space-sm)]">
-                  <div className="flex flex-wrap items-center gap-[var(--space-sm)]">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent-bg text-caption font-bold text-accent-text-on-bg">
-                      {index + 1}
-                    </span>
-                    <InlineEditField
-                      ariaLabel={`Discount ${index + 1} description`}
-                      value={discount.description}
-                      onCommit={(v) => updateDiscountDescription(index, v)}
-                      onEnter={() => discountAmountFieldRefs.current[index]?.startEdit()}
-                      placeholder="Discount description"
-                      align="left"
-                      className="min-w-0 flex-1 font-semibold"
-                    />
-                  </div>
-                  <div className={ROW_FIELDS_CLASS}>
+          {showDiscounts && (
+            <SectionCard
+              title={`Discounts (${discounts.length})`}
+              hint="Click a value or its pencil to inline edit."
+            >
+              <div className="flex flex-col px-[var(--space-md)] py-[var(--space-md)]">
+                {discounts.length > 0 && <LineHeaderRow labels={["Discount", "GL account", "Tax", "", "", "Amount"]} />}
+                {discounts.map((discount, index) => (
+                  <div key={index} className={`${LINE_ROW_CLASS} border-b border-border py-[var(--space-sm)]`}>
+                    <div className={ITEM_CELL_CLASS}>
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-accent-bg text-caption font-bold text-accent-text-on-bg">
+                        {index + 1}
+                      </span>
+                      <InlineEditField
+                        ariaLabel={`Discount ${index + 1} description`}
+                        value={discount.description}
+                        onCommit={(v) => updateDiscountDescription(index, v)}
+                        onEnter={() => discountAmountFieldRefs.current[index]?.startEdit()}
+                        placeholder="Discount description"
+                        align="left"
+                        className="min-w-0 flex-1 font-semibold"
+                      />
+                    </div>
                     <label className={FIELD_LABEL_CLASS}>
-                      <span className="text-tiny text-content-muted">GL account</span>
-                      <SelectDropdown
-                        uiSize="sm"
+                      <span className={CELL_LABEL_CLASS}>GL account</span>
+                      <CreatableCombobox
+                        floating
+                        options={glOptions}
+                        noun="GL account"
+                        ariaLabel={`Discount ${index + 1} GL account`}
                         value={discount.glAccountId || ""}
-                        onChange={(e) => updateDiscountGlAccount(index, e.target.value)}
+                        placeholder="Select GL"
                         title={glAccounts.find((a) => a.qbAccountId === discount.glAccountId)?.name || "Select GL"}
-                        className="w-full text-tiny"
-                      >
-                        <option value="" disabled>
-                          Select GL
-                        </option>
-                        {glAccounts.map((account) => (
-                          <option key={account._id} value={account.qbAccountId}>
-                            {account.name}
-                          </option>
-                        ))}
-                      </SelectDropdown>
+                        onSelect={(id) => updateDiscountGlAccount(index, id)}
+                      />
                     </label>
                     <label className={FIELD_LABEL_CLASS}>
-                      <span className="text-tiny text-content-muted">Tax</span>
-                      <SelectDropdown
-                        uiSize="sm"
+                      <span className={CELL_LABEL_CLASS}>Tax</span>
+                      {/* Optional — a discount with no code leaves tax unchanged. */}
+                      <CreatableCombobox
+                        floating
+                        options={taxOptions}
+                        noun="tax code"
+                        ariaLabel={`Discount ${index + 1} tax code`}
                         value={discount.taxCodeId || ""}
-                        onChange={(e) => updateDiscountTaxCode(index, e.target.value)}
+                        clearLabel="No tax adjustment"
+                        placeholder={taxCodesLoading ? "Loading…" : "Select Tax"}
                         title={(() => {
                           const code = taxCodeById.get(discount.taxCodeId || "");
                           return code ? getTaxCodeLabel(code) : "No tax adjustment";
                         })()}
-                        className="w-full text-tiny"
-                      >
-                        {/* Optional — a discount with no code leaves tax unchanged. */}
-                        <option value="">{taxCodesLoading ? "Loading…" : "Select Tax"}</option>
-                        {taxCodes.map((code) => (
-                          <option key={getTaxCodeId(code)} value={getTaxCodeId(code)}>
-                            {getTaxCodeLabel(code)}
-                          </option>
-                        ))}
-                      </SelectDropdown>
+                        onSelect={(id) => updateDiscountTaxCode(index, id)}
+                      />
                     </label>
-                    <label className={`${FIELD_LABEL_CLASS} md:col-start-5`}>
-                      <span className="text-tiny text-content-muted">Amount</span>
+                    <label className={`${FIELD_LABEL_CLASS} md:col-start-5 xl:col-start-6`}>
+                      <span className={CELL_LABEL_CLASS}>Amount</span>
                       <InlineEditField
                         ref={(handle) => {
                           discountAmountFieldRefs.current[index] = handle;
@@ -2529,7 +2852,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                         className="rounded-md bg-surface-alt font-bold text-status-success-text"
                       />
                     </label>
-                    <div className="col-span-2 flex items-center justify-end gap-[var(--space-xs)] pb-[var(--space-xs)] md:col-span-1">
+                    <div className={ACTIONS_CELL_CLASS}>
                       <button
                         type="button"
                         onClick={() => duplicateDiscount(index)}
@@ -2548,28 +2871,32 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
                       </button>
                     </div>
                   </div>
-                </div>
-              ))}
-              <button
-                type="button"
-                onClick={addDiscount}
-                className="flex items-center justify-center gap-[var(--space-xs)] rounded-md border border-dashed border-border-strong py-[var(--space-sm)] text-body-sm font-semibold text-accent hover:bg-accent-bg/40"
-              >
-                <Plus size={14} strokeWidth={2.5} />
-                Add discount
-              </button>
-            </div>
-          </SectionCard>
+                ))}
+                <button
+                  type="button"
+                  onClick={addDiscount}
+                  className="mt-[var(--space-sm)] flex items-center justify-center gap-[var(--space-xs)] rounded-md border border-dashed border-border-strong py-[var(--space-sm)] text-body-sm font-semibold text-accent hover:bg-accent-bg/40"
+                >
+                  <Plus size={14} strokeWidth={2.5} />
+                  Add discount
+                </button>
+              </div>
+            </SectionCard>
+          )}
         </div>
-
       </div>
 
       <AddVendorModalV2
         open={addVendorOpen}
         onClose={() => setAddVendorOpen(false)}
         initialName={addVendorName}
-        initialGlAccountId={vendorSuggestion?.glAccountId ?? ""}
-        initialTaxCodeId={vendorSuggestion?.taxCodeId ?? ""}
+        initialGlAccountId={ownGl || pickGl}
+        initialTaxCodeId={ownTax || pickTax}
+        suggestion={
+          newVendorPick && (pickGl || pickTax)
+            ? { reason: newVendorReason, glAccountId: pickGl || undefined, taxCodeId: pickTax || undefined }
+            : undefined
+        }
         onCreated={(vendor) => {
           updateField("vendor", vendor.displayName);
           dispatch(setSelectedVendor({ forInvoiceId: invoiceId, ...vendor }));

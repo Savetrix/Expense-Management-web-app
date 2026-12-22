@@ -201,10 +201,20 @@ const RAW_REASON_SIGNS: RegExp[] = [
 ];
 
 const KNOWN_REASON_TRANSLATIONS: { test: RegExp; message: string }[] = [
+  // 6000 is QuickBooks' catch-all "business validation" code — read the
+  // detail before naming a cause.
   {
-    test: /\(code:\s*6000\)/i,
+    test: /items need a tax rate/i,
+    message: "A line on this invoice has no tax code. Set a tax code on every line (Exempt for untaxed charges) and post again.",
+  },
+  {
+    test: /currency[\s\S]*\(code:\s*6000\)/i,
     message:
       "This invoice's currency doesn't match what your accounting software expects for this vendor. Update the currency or contact support.",
+  },
+  {
+    test: /\(code:\s*6000\)/i,
+    message: "Your accounting software refused this bill. Check the vendor, currency, GL accounts and tax codes, then post again.",
   },
   {
     test: /invalid_grant|invalid_token|refresh token/i,

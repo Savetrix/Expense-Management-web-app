@@ -54,17 +54,23 @@ export function useFixedAssetTags(enabled: boolean) {
   const dispatch = useAppDispatch();
   const { accounts, loaded } = useMonthEndAccounts(enabled);
   const [detection, setDetection] = useState<boolean | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     void dispatch(fetchMonthEndSettings()).then((r) => {
-      if (!cancelled) setDetection(fetchMonthEndSettings.fulfilled.match(r) ? r.payload.fixedAssetDetection !== false : null);
+      if (cancelled) return;
+      setDetection(fetchMonthEndSettings.fulfilled.match(r) ? r.payload.fixedAssetDetection !== false : null);
+      // Rate-limited (5s window): try again rather than hide the card for good.
+      if (fetchMonthEndSettings.rejected.match(r) && r.payload?.statusCode === 429 && attempt < 2) retry = setTimeout(() => setAttempt((a) => a + 1), 5000);
     });
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
-  }, [dispatch, enabled]);
+  }, [dispatch, enabled, attempt]);
 
   const faCostIds = useMemo(() => new Set(accounts.filter((a) => a.uses.includes("fa_cost")).map((a) => a.qbAccountId)), [accounts]);
   return { ready: enabled && loaded && detection !== null, faCostIds, detection: detection === true };
@@ -83,11 +89,13 @@ interface Props {
   /** The company detects fixed assets (Month-End settings). */
   detection: boolean;
   glAccountName: string;
+  /** The GL is only an unsaved AI suggestion, so nothing was "detected" yet. */
+  glIsGuess?: boolean;
   disabled?: boolean;
   onChange: (on: boolean) => void;
 }
 
-export function FixedAssetFields({ on, glFaCost, detected, suggested = false, hasFaAccount = true, detection, glAccountName, disabled, onChange }: Props) {
+export function FixedAssetFields({ on, glFaCost, detected, suggested = false, hasFaAccount = true, detection, glAccountName, glIsGuess = false, disabled, onChange }: Props) {
   const banner = detection && (glFaCost || detected || suggested);
   return (
     <div className="flex flex-col gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-sm)]">
@@ -95,9 +103,9 @@ export function FixedAssetFields({ on, glFaCost, detected, suggested = false, ha
         <div className="flex items-start gap-[var(--space-sm)] rounded-md border border-warning/40 bg-warning/10 p-[var(--space-sm)]">
           <Monitor size={18} strokeWidth={2} className="mt-0.5 shrink-0 text-content-primary" />
           <div className="min-w-0 flex-1 text-body-sm text-content-primary">
-            <p className="font-bold">{glFaCost || detected ? "Fixed asset detected" : "Looks like a fixed asset"}</p>
+            <p className="font-bold">{(glFaCost && !glIsGuess) || detected ? "Fixed asset detected" : "Looks like a fixed asset"}</p>
             <p className="text-caption text-content-secondary">
-              {glFaCost ? `${glAccountName || "The GL account"} is a fixed-asset account. ` : suggested && !on ? "The scan reads this as equipment. " : ""}
+              {glFaCost ? `${glAccountName || "The GL account"}${glIsGuess ? " (suggested)" : ""} is a fixed-asset account. ` : suggested && !on ? "The scan reads this as equipment. " : ""}
               {on
                 ? "Posting it makes a depreciation schedule for you to finish on Month-End → Fixed assets."
                 : !hasFaAccount
