@@ -8,7 +8,7 @@ import { hasVendorErrors, NO_CURRENCY, validateVendorForm, type VendorFieldError
 import { showToast } from "@/lib/dialogManager";
 import { taxCodeId as getTaxCodeId, taxCodeLabel as formatTaxCodeLabel } from "@/lib/quickbooks/taxCode";
 import { AddGlAccountModalV2 } from "@/components/v2/glTaxCode/AddGlAccountModalV2";
-import { CreatableCombobox, Modal, SelectDropdown } from "@/components/v2/ui";
+import { AiSign, CreatableCombobox, Modal, SelectDropdown } from "@/components/v2/ui";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import {
   createQuickBooksVendor,
@@ -43,12 +43,14 @@ interface AddVendorModalV2Props {
   initialTaxCodeId?: string;
   /** A currency to offer in the list even if it isn't a usual one (a bank line: its bank account's currency). Never picked for the person. */
   initialCurrency?: string;
+  /** The initial GL/tax that came from a ScanTrix pick (not the person's own choice): signed while unchanged. */
+  suggestion?: { reason: string; glAccountId?: string; taxCodeId?: string };
   onCreated: (vendor: CreatedVendorRecord) => void;
 }
 
 // Create-only twin of the Add Vendor sheet on the Vendors page, for opening
 // in place from other screens (e.g. the invoice review vendor dropdown).
-export function AddVendorModalV2({ open, onClose, initialName = "", initialGlAccountId = "", initialTaxCodeId = "", initialCurrency, onCreated }: AddVendorModalV2Props) {
+export function AddVendorModalV2({ open, onClose, initialName = "", initialGlAccountId = "", initialTaxCodeId = "", initialCurrency, suggestion, onCreated }: AddVendorModalV2Props) {
   const dispatch = useAppDispatch();
   const provider = useActiveProvider();
   const accessToken = useAppSelector((state) => state.auth.user?.data?.accessToken);
@@ -74,6 +76,8 @@ export function AddVendorModalV2({ open, onClose, initialName = "", initialGlAcc
   const [saving, setSaving] = useState(false);
   const [addGlOpen, setAddGlOpen] = useState(false);
   const [addGlName, setAddGlName] = useState("");
+  const glSuggested = !!suggestion?.glAccountId && glAccountId === suggestion.glAccountId;
+  const taxSuggested = !!suggestion?.taxCodeId && taxCodeId === suggestion.taxCodeId;
   // A bank account's currency that isn't in the usual list is offered too.
   const currencyChoices: readonly string[] =
     initialCurrency && !CURRENCY_OPTIONS.includes(initialCurrency.toUpperCase() as (typeof CURRENCY_OPTIONS)[number]) ? [initialCurrency.toUpperCase(), ...CURRENCY_OPTIONS] : CURRENCY_OPTIONS;
@@ -214,10 +218,12 @@ export function AddVendorModalV2({ open, onClose, initialName = "", initialGlAcc
         </div>
 
         <div>
-          <div className="flex flex-col gap-[var(--space-xs)]">
+          <div className="relative flex flex-col gap-[var(--space-xs)]">
+            {glSuggested && <AiSign reason={suggestion!.reason} />}
             <label className={FIELD_LABEL_CLASS}>GL account *</label>
             <CreatableCombobox
               uiSize="md"
+              tone={glSuggested ? "suggested" : "default"}
               options={glAccounts.map((account) => ({ id: account.qbAccountId, label: account.name }))}
               noun="GL account"
               ariaLabel="GL account"
@@ -243,7 +249,8 @@ export function AddVendorModalV2({ open, onClose, initialName = "", initialGlAcc
           )}
         </div>
 
-        <div className="sm:col-span-2">
+        <div className="relative sm:col-span-2">
+          {taxSuggested && <AiSign reason={suggestion!.reason} />}
           <SelectDropdown label="Tax code" value={taxCodeId} onChange={(e) => setTaxCodeId(e.target.value)} disabled={saving}>
             <option value="">
               {`Select tax code (not applicable if your ${provider.companyNoun} doesn't use tax codes)`}
@@ -254,6 +261,11 @@ export function AddVendorModalV2({ open, onClose, initialName = "", initialGlAcc
               </option>
             ))}
           </SelectDropdown>
+          {(glSuggested || taxSuggested) && (
+            <p className="mt-[var(--space-xs)] text-caption text-content-secondary">
+              Suggested by ScanTrix: {suggestion!.reason.replace(/\.$/, "")}. You can change it.
+            </p>
+          )}
         </div>
 
         <div>

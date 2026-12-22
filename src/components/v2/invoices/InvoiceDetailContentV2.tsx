@@ -12,9 +12,16 @@ import { InvoicePrepaymentCard } from "@/components/v2/invoices/InvoicePrepaymen
 import { FIELD_LABEL_CLASS, ROW_FIELDS_CLASS } from "@/components/v2/invoices/InvoiceReviewContentV2";
 import { Spinner } from "@/components/ui/Spinner";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { deleteInvoice, getInvoiceDetails } from "@/store/invoice/invoiceApi";
+import { deleteInvoice, getInvoiceDetails, postInvoiceToQuickBooks } from "@/store/invoice/invoiceApi";
 import { fetchQuickBooksAccounts, fetchQuickBooksTaxCodes } from "@/store/quickBooks/quickBooksApi";
-import { taxCodeId as getTaxCodeId, taxCodeLabel as getTaxCodeLabel } from "@/lib/quickbooks/taxCode";
+import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
+import { billReadiness } from "@/components/v2/bankTransactions/billPay";
+import {
+  computeLineItemsTax,
+  roundMoney,
+  taxCodeId as getTaxCodeId,
+  taxCodeLabel as getTaxCodeLabel,
+} from "@/lib/quickbooks/taxCode";
 import { confirmDialog, showToast } from "@/lib/dialogManager";
 import {
   formatDetailAmount,
@@ -155,7 +162,7 @@ function ItemRowsCard({
   amountClassName,
 }: {
   title: string;
-  emptyText: string;
+  emptyText?: string;
   rows: ItemRow[];
   withTax?: boolean;
   withQty?: boolean;
@@ -167,7 +174,7 @@ function ItemRowsCard({
   return (
     <SectionCard title={`${title} (${rows.length})`} defaultOpen={rows.length > 0}>
       <div className="flex flex-col gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-md)]">
-        {rows.length === 0 && <p className="text-body-sm text-content-secondary">{emptyText}</p>}
+        {rows.length === 0 && emptyText && <p className="text-body-sm text-content-secondary">{emptyText}</p>}
         {rows.map((row, index) => (
           <div key={index} className="rounded-md border border-border p-[var(--space-sm)]">
             <div className="flex items-center gap-[var(--space-sm)]">
@@ -212,7 +219,16 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
   const glAccounts = useAppSelector((state) => state.quickBooks.accounts);
   const taxCodes = useAppSelector((state) => state.quickBooks.taxCodes);
   const taxCodesLoading = useAppSelector((state) => state.quickBooks.taxCodesLoading);
+  const taxCodesError = useAppSelector((state) => state.quickBooks.taxCodesError);
   const deleting = useAppSelector((state) => state.invoice.deleting);
+  const posting = useAppSelector((state) => state.invoice.posting);
+  const provider = useActiveProvider();
+  // Same role rule as the bank screen: contributors never post.
+  const role = useAppSelector((state) => {
+    const { connections, qbConnectionId } = state.quickBooks;
+    const active = connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId);
+    return active?.role?.toLowerCase();
+  });
 
   const [scanLoading, setScanLoading] = useState(true);
   const [scanZoom, setScanZoom] = useState(1);
@@ -370,6 +386,62 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
     }
   };
 
+  // Not `type`: resolveInvoiceDetailType maps processing/unknown statuses to "pending" too.
+  const canActOnPending =
+    invoiceObject?.postedStatus === "pending" && !invoiceObject?.claimReceipt && !invoiceObject?.expenseClaimId && role !== "contributor";
+  const taxCodeById = useMemo(() => new Map(taxCodes.map((code) => [getTaxCodeId(code), code])), [taxCodes]);
+  // Direct Post sends the saved data as is, so anything the review screen would
+  // recompute or ask about sends the user to Edit instead.
+  const directPost = useMemo(() => {
+    if (!canActOnPending || !invoiceObject) return null;
+    const ready = billReadiness(invoiceObject);
+    if (!ready.ok) return { ok: false as const, reason: `${ready.reason} Open Edit to review.` };
+    const d = invoiceObject.extractedData;
+    if (
+      invoiceObject.prepaymentDetected ||
+      invoiceObject.fixedAssetDetected ||
+      invoiceObject.fixedAssetSuggested ||
+      d?.isPrepayment ||
+      d?.isFixedAsset
+    ) {
+      return { ok: false as const, reason: "It may be a prepayment or fixed asset. Open Edit to review." };
+    }
+    // The server fills an empty tax code from the vendor's mapping, which this screen can't see.
+    if (!d?.taxCodeId && (d?.lineItems ?? []).some((l) => !l.taxCodeId)) {
+      return { ok: false as const, reason: "Its tax code isn't set. Open Edit to review." };
+    }
+    if (taxCodesLoading) return { ok: false as const, reason: "Loading tax codes…" };
+    if (taxCodesError) return { ok: false as const, reason: "Tax codes couldn't be loaded. Reload the page, or open Edit." };
+    const sum = (rows: { amount?: number | string | null }[] = []) => rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const tax = computeLineItemsTax(d?.lineItems ?? [], d?.taxCodeId || "", taxCodeById, d?.discounts ?? []);
+    const lines = d?.lineItems ?? [];
+    // Same formula as the review screen's computedTotal.
+    const expected = Math.max(0, roundMoney((lines.length > 0 ? sum(lines) : 0) + tax.tax + sum(d?.extraCharges) - sum(d?.discounts)));
+    if (tax.hasUnknownRate) return { ok: false as const, reason: "A tax code's rate isn't known. Re-sync tax codes, or open Edit." };
+    if (Math.abs(expected - (Number(d?.totalAmount) || 0)) > 0.01) {
+      return { ok: false as const, reason: "The saved totals don't add up. Open Edit to review." };
+    }
+    return ready;
+  }, [canActOnPending, invoiceObject, taxCodeById, taxCodesLoading, taxCodesError]);
+
+  const handlePost = async () => {
+    if (!directPost?.ok) return;
+    const confirmed = await confirmDialog({
+      title: `Post to ${provider.name}?`,
+      message: `ScanTrix posts this invoice to ${provider.name} as it is saved.`,
+      confirmLabel: `Post to ${provider.name}`,
+    });
+    if (!confirmed) return;
+    const result = await dispatch(postInvoiceToQuickBooks(directPost.payload as Parameters<typeof postInvoiceToQuickBooks>[0]));
+    if (postInvoiceToQuickBooks.fulfilled.match(result)) {
+      showToast(`Invoice posted to ${provider.name} successfully.`, "success");
+    } else {
+      const payload = result.payload as { message?: string } | string | undefined;
+      showToast(typeof payload === "string" ? payload : payload?.message || `Failed to post invoice to ${provider.name}.`, "error");
+    }
+    dispatch(getInvoiceDetails(invoiceId));
+  };
+
   const handlePrint = () => {
     if (!invoiceUrl) return;
     const win = window.open(invoiceUrl, "_blank");
@@ -432,7 +504,7 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
           <button
             type="button"
             onClick={() => router.back()}
-            className="inline-flex items-center gap-[var(--space-xs)] rounded-md px-[var(--space-xs)] py-[var(--space-xs)] text-body-sm font-bold text-content-secondary hover:bg-surface-alt hover:text-content-primary"
+            className="inline-flex min-h-[44px] items-center gap-[var(--space-xs)] rounded-md px-[var(--space-xs)] py-[var(--space-xs)] text-body-sm font-bold text-content-secondary hover:bg-surface-alt hover:text-content-primary"
           >
             <ChevronLeft size={18} strokeWidth={2.25} />
             Back
@@ -441,28 +513,47 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
           <h1 className="hidden text-caption font-bold uppercase tracking-wide text-content-secondary sm:inline">Invoice Detail</h1>
         </div>
 
-        <div className="flex items-center gap-[var(--space-xs)]">
+        <div className="flex items-start gap-[var(--space-xs)]">
           {/* Editing (auto/manual) syncs the changes back to the linked
               QuickBooks bill but keeps the invoice under its current status —
               reuses the same review/edit screen a pending invoice posts
               through (InvoiceReviewContentV2), same as v1. */}
           {/* A claim receipt's bill is the whole claim's — never edited from one receipt. */}
-          {(type === "auto" || type === "manual") && !invoiceObject?.claimReceipt && (
+          {(((type === "auto" || type === "manual") && !invoiceObject?.claimReceipt) || canActOnPending) && (
             <button
               type="button"
               onClick={() => router.push(`/invoices/${invoiceId}/review`)}
-              className="inline-flex h-9 items-center gap-[var(--space-xs)] rounded-md border border-border bg-surface px-[var(--space-sm)] text-caption font-bold text-content-primary hover:bg-surface-alt"
+              className="inline-flex h-11 items-center gap-[var(--space-xs)] rounded-md border border-border bg-surface px-[var(--space-sm)] text-caption font-bold text-content-primary hover:bg-surface-alt"
             >
               <Pencil size={14} strokeWidth={2.25} />
               Edit
             </button>
+          )}
+          {canActOnPending && (
+            // The reason Post is off is shown, not only in a tooltip (no hover on touch, none for a screen reader).
+            <span className="inline-flex flex-col items-end">
+              <button
+                type="button"
+                onClick={() => void handlePost()}
+                disabled={posting || !directPost?.ok}
+                aria-describedby={directPost && !directPost.ok ? "post-blocked-reason" : undefined}
+                className="h-11 rounded-md bg-accent px-[var(--space-md)] text-caption font-bold text-accent-ink hover:bg-accent-hover disabled:opacity-45"
+              >
+                {posting ? "Posting…" : `Post to ${provider.name}`}
+              </button>
+              {directPost && !directPost.ok && (
+                <span id="post-blocked-reason" className="mt-[var(--space-xs)] max-w-[18rem] text-right text-caption text-content-primary">
+                  {directPost.reason}
+                </span>
+              )}
+            </span>
           )}
           {type === "failed" && (
             <button
               type="button"
               onClick={() => void handleDeleteInvoice()}
               disabled={deleting}
-              className="inline-flex h-9 items-center gap-[var(--space-xs)] rounded-md border border-status-danger-border bg-status-danger-bg px-[var(--space-sm)] text-caption font-bold text-status-danger-text disabled:opacity-45"
+              className="inline-flex h-11 items-center gap-[var(--space-xs)] rounded-md border border-status-danger-border bg-status-danger-bg px-[var(--space-sm)] text-caption font-bold text-status-danger-text disabled:opacity-45"
             >
               <Trash2 size={14} strokeWidth={2.25} />
               {deleting ? "Deleting…" : "Delete"}
@@ -689,25 +780,27 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
             amount={(v) => formatDetailAmount(v, currencyForAmount)}
             amountClassName="text-content-primary"
           />
-          <ItemRowsCard
-            title="Extra Charges"
-            emptyText="No extra charges."
-            rows={extraCharges}
-            glName={glNameFor}
-            taxName={taxNameFor(false)}
-            amount={(v) => formatDetailAmount(v, currencyForAmount)}
-            amountClassName={theme.text}
-          />
-          <ItemRowsCard
-            title="Discounts"
-            emptyText="No discounts."
-            rows={discounts}
-            withTax
-            glName={glNameFor}
-            taxName={taxNameFor(false)}
-            amount={(v) => formatDetailAmount(v, currencyForAmount)}
-            amountClassName="text-status-success-text"
-          />
+          {extraCharges.length > 0 && (
+            <ItemRowsCard
+              title="Extra Charges"
+              rows={extraCharges}
+              glName={glNameFor}
+              taxName={taxNameFor(false)}
+              amount={(v) => formatDetailAmount(v, currencyForAmount)}
+              amountClassName={theme.text}
+            />
+          )}
+          {discounts.length > 0 && (
+            <ItemRowsCard
+              title="Discounts"
+              rows={discounts}
+              withTax
+              glName={glNameFor}
+              taxName={taxNameFor(false)}
+              amount={(v) => formatDetailAmount(v, currencyForAmount)}
+              amountClassName="text-status-success-text"
+            />
+          )}
         </div>
 
         <div className="flex min-w-0 flex-col gap-[var(--space-md)] lg:col-span-3">

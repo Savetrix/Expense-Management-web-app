@@ -34,6 +34,8 @@ function pastBill(inv: InvoiceRecord): PastBill {
 export interface InvoiceSuggestions {
   mode: AutoClassification;
   picks: { pick: SuggestionPick; name: string; reason: string }[];
+  /** The company's "Fill suggestions into the boxes" switch (the bank screen's aiPrefill). */
+  aiPrefill: boolean;
 }
 
 export function useInvoiceSuggestions(args: { invoiceId: string; vendorId: string; vendorName: string; lines?: string[]; amount?: number | null; currency?: string | null; glAccounts: GLAccount[] }): InvoiceSuggestions {
@@ -45,13 +47,17 @@ export function useInvoiceSuggestions(args: { invoiceId: string; vendorId: strin
   // Bills a person posted: postedStatus "manual". Auto-posted ones were never a person's choice.
   const posted = useAppSelector((s) => s.invoice.manualPostedInvoices);
   const [mode, setMode] = useState<AutoClassification>("off");
+  const [aiPrefill, setAiPrefill] = useState(false);
   const [bankVotes, setBankVotes] = useState<{ vendorId: string; votes: MemoryVote[] }>({ vendorId: "", votes: [] });
 
   useEffect(() => {
     if (!qbConnectionId) return;
     let cancelled = false;
     void dispatch(fetchSuggestionSettings()).then((s) => {
-      if (!cancelled) setMode(fetchSuggestionSettings.fulfilled.match(s) ? s.payload.autoClassification : "off");
+      if (cancelled) return;
+      const ok = fetchSuggestionSettings.fulfilled.match(s);
+      setMode(ok ? s.payload.autoClassification : "off");
+      setAiPrefill(ok && s.payload.features?.aiPrefill === true);
     });
     return () => {
       cancelled = true;
@@ -112,5 +118,5 @@ export function useInvoiceSuggestions(args: { invoiceId: string; vendorId: strin
     });
   }, [mode, vendorName, vendor, posted, memoryVendorId, invoiceId, bankVotes, glAccounts, newVendor, similar, similarKey]);
 
-  return { mode, picks };
+  return { mode, picks, aiPrefill };
 }

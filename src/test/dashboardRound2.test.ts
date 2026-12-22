@@ -37,6 +37,15 @@ describe("Invoices never show a raw error or any part of a key", () => {
     assert.equal(translateInvoiceReason("Duplicate of invoice #1042")?.message, "Duplicate of invoice #1042");
     assert.equal(translateInvoiceReason("Rejected by user")?.message, "Rejected by user");
   });
+
+  it("names the cause of a QuickBooks 6000 from its detail, not always currency", () => {
+    const tax = translateInvoiceReason("QuickBooks posting failed: Business Validation Error: All items need a tax rate. (code: 6000)");
+    assert.match(tax?.message ?? "", /no tax code/);
+    const cur = translateInvoiceReason("Business Validation Error: The currency of the transaction (USD) doesn't match the vendor's (CAD). (code: 6000)");
+    assert.match(cur?.message ?? "", /currency doesn't match/);
+    const other = translateInvoiceReason("Business Validation Error: Something else (code: 6000)");
+    assert.match(other?.message ?? "", /refused this bill/);
+  });
 });
 
 // ── rows ─────────────────────────────────────────────────────────────────

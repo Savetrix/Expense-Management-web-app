@@ -146,19 +146,23 @@ export function CreatableCombobox({
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
 
+  // A suggestion is the likelier choice, so Enter takes it rather than "Add new".
+  const firstActive = pickRows.length > 0 ? pickStart : 0;
   useEffect(() => {
-    setActive(0);
-  }, [query, open]);
+    setActive(firstActive);
+  }, [query, open, firstActive]);
 
   // Floating list: placed when it opens, then follows the input while the
   // page or a table scrolls.
   const place = () => {
     const r = rootRef.current?.getBoundingClientRect();
     if (!r) return;
-    const width = Math.max(r.width, 240);
+    const width = Math.min(Math.max(r.width, 240), window.innerWidth - 16);
+    // Kept on screen: a field on the right of a phone screen would push it off the edge.
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
     // Open upward when the list (max 224px) would run off the bottom of the screen.
     const below = window.innerHeight - r.bottom;
-    setAnchor(below < 240 && r.top > below ? { bottom: window.innerHeight - r.top + 4, left: r.left, width } : { top: r.bottom + 4, left: r.left, width });
+    setAnchor(below < 240 && r.top > below ? { bottom: window.innerHeight - r.top + 4, left, width } : { top: r.bottom + 4, left, width });
   };
   const openList = () => {
     if (floating) place();
@@ -220,6 +224,9 @@ export function CreatableCombobox({
     }
   };
 
+  // Rows pick up hover on onMouseMove with real movement, not onMouseEnter: a list
+  // scrolling under a still pointer (goToField's smooth scroll) fires mouseenter
+  // and stole the active row from "Add …" before Enter (#22 at 390px).
   return (
     <div ref={rootRef} className={`relative w-full ${className}`}>
       <div className="relative">
@@ -235,6 +242,10 @@ export function CreatableCombobox({
           value={open ? query : selected?.label || valueLabel || ""}
           placeholder={selected && open ? selected.label : placeholder}
           onFocus={openList}
+          // Focus stays on the input after a pick or Escape, so a second click must open it too.
+          onClick={() => {
+            if (!open) openList();
+          }}
           onChange={(e) => {
             setQuery(e.target.value);
             if (!open) openList();
@@ -248,7 +259,7 @@ export function CreatableCombobox({
             error
               ? "border-status-danger-border bg-status-danger-bg text-content-primary"
               : tone === "suggested"
-                ? "border-dashed border-accent/60 bg-accent/5 text-content-secondary"
+                ? "border-dashed border-accent/60 bg-accent/5 text-content-primary"
                 : "border-border bg-surface text-content-primary"
           }`}
         />
@@ -274,7 +285,7 @@ export function CreatableCombobox({
               aria-selected={false}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(0)}
-              onMouseEnter={() => setActive(0)}
+              onMouseMove={(e) => (e.movementX || e.movementY) && setActive(0)}
               className={`flex cursor-pointer items-center gap-[var(--space-xs)] border-b border-border px-[var(--space-sm)] py-[var(--space-xs)] text-caption font-bold text-accent ${
                 active === 0 ? "bg-surface-alt" : ""
               }`}
@@ -289,7 +300,7 @@ export function CreatableCombobox({
               aria-selected={false}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(clearIndex)}
-              onMouseEnter={() => setActive(clearIndex)}
+              onMouseMove={(e) => (e.movementX || e.movementY) && setActive(clearIndex)}
               className={`cursor-pointer border-b border-border px-[var(--space-sm)] py-[var(--space-xs)] text-caption italic text-content-secondary ${
                 active === clearIndex ? "bg-surface-alt" : ""
               }`}
@@ -312,7 +323,7 @@ export function CreatableCombobox({
                 aria-selected={p.id === value}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(index)}
-                onMouseEnter={() => setActive(index)}
+                onMouseMove={(e) => (e.movementX || e.movementY) && setActive(index)}
                 className={`cursor-pointer px-[var(--space-sm)] py-[var(--space-xs)] text-caption text-content-primary ${active === index ? "bg-surface-alt" : ""} ${
                   i === pickRows.length - 1 ? "border-b border-border" : ""
                 }`}
@@ -335,7 +346,7 @@ export function CreatableCombobox({
                 aria-selected={isSelected}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(index)}
-                onMouseEnter={() => setActive(index)}
+                onMouseMove={(e) => (e.movementX || e.movementY) && setActive(index)}
                 className={`flex cursor-pointer items-center justify-between gap-[var(--space-sm)] px-[var(--space-sm)] py-[var(--space-xs)] text-caption text-content-primary ${
                   active === index ? "bg-surface-alt" : ""
                 } ${isSelected ? "font-bold" : ""}`}
