@@ -16,3 +16,4 @@ export { InlineEditField } from "./InlineEditField";
 export type { InlineEditFieldHandle } from "./InlineEditField";
 export { StatusPill } from "./StatusPill";
 export { CreatableCombobox } from "./CreatableCombobox";
+export { AiSign } from "./AiSign";

@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, ArrowLeftRight, CheckCircle2, ExternalLink, EyeOff, FileQuestion, Landmark, Paperclip, Plus, Send, Sparkles, Undo2 } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, CheckCircle2, ExternalLink, EyeOff, FileQuestion, Landmark, Paperclip, Plus, Send, Undo2 } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 
@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Spinner } from "@/components/ui/Spinner";
 import { AddGlAccountModalV2 } from "@/components/v2/glTaxCode/AddGlAccountModalV2";
-import { CreatableCombobox, DataTable, RoleInfoBanner, SearchInput, SelectDropdown, Tabs } from "@/components/v2/ui";
+import { AiSign, CreatableCombobox, DataTable, RoleInfoBanner, SearchInput, SelectDropdown, Tabs } from "@/components/v2/ui";
 import type { DataTableColumn } from "@/components/v2/ui";
 import { AddVendorModalV2 } from "@/components/v2/vendors/AddVendorModalV2";
 import { confirmDialog, showToast } from "@/lib/dialogManager";
@@ -89,20 +89,6 @@ interface TransactionsTabProps {
   onPostBillAndPay?: (s: StrongSuggestion) => void;
   /** Why a ScanTrix bill can't be posted yet ("Bill waiting in ScanTrix"), or null when it can. */
   billWaiting?: (invoiceId: string) => string | null;
-}
-
-/** The small sign on a box ScanTrix filled in; hover shows why. */
-function AiSign({ reason }: { reason: string }) {
-  return (
-    <span
-      title={reason}
-      aria-label={`Filled in by ScanTrix: ${reason}`}
-      className="absolute -right-1 -top-2 z-10 inline-flex items-center gap-0.5 rounded-full bg-accent px-1 text-[10px] font-bold leading-4 text-white"
-    >
-      <Sparkles size={9} strokeWidth={2.5} />
-      AI
-    </span>
-  );
 }
 
 /** Decided lines that go to QuickBooks/Xero. */

@@ -65,14 +65,17 @@ function evictOldest(map: Map<string, unknown>): void {
  * hammering stays blocked for the full window rather than sliding back under
  * the cap by waiting for its own earliest entry to age out.
  */
-export function isRateLimited(key: string, now: number = Date.now()): boolean {
-  const timestamps = (requestTimestamps.get(key) ?? []).filter(
-    (at) => now - at < RATE_LIMIT_WINDOW_MS,
-  );
+export function isRateLimited(
+  key: string,
+  now: number = Date.now(),
+  max: number = RATE_LIMIT_MAX_REQUESTS,
+  windowMs: number = RATE_LIMIT_WINDOW_MS,
+): boolean {
+  const timestamps = (requestTimestamps.get(key) ?? []).filter((at) => now - at < windowMs);
   timestamps.push(now);
   requestTimestamps.set(key, timestamps);
   evictOldest(requestTimestamps);
-  return timestamps.length > RATE_LIMIT_MAX_REQUESTS;
+  return timestamps.length > max;
 }
 
 /**
