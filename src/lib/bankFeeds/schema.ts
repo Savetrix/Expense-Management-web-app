@@ -258,7 +258,7 @@ export interface PayeeLinkDoc {
 }
 
 /** newDashboard (30 Nov): the chat-first Dashboard and the Invoices top row; switch on Autopilot > Settings (14 Dec). */
-export type FeatureKey = "aiPrefill" | "receiptWarning" | "autoMatch" | "transferSuggestions" | "newDashboard";
+export type FeatureKey = "aiPrefill" | "receiptWarning" | "autoMatch" | "transferSuggestions" | "newDashboard" | "aiPicks";
 
 export interface SuggestionSettingsDoc {
   _id: string;

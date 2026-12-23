@@ -32,13 +32,17 @@ export async function setAutoClassification(db: Db, args: { qbConnectionId: stri
  *   autoMatch           — suggested bill matches, open bills read from QuickBooks/Xero, "Post bill and pay"
  *   transferSuggestions — suggested transfer pairs
  *   newDashboard        — the chat-first Dashboard and the Invoices top row (30 Nov; switch on Autopilot > Settings since 14 Dec)
+ *   aiPicks             — step 4 (the AI pick) for a real company (#54, 21 Dec). OFF unless switched on,
+ *                         and only while the server allows it (SUGGESTIONS_AI_REAL_COMPANIES=true, aiPick.ts)
  */
-export const FEATURE_KEYS: FeatureKey[] = ["aiPrefill", "receiptWarning", "autoMatch", "transferSuggestions", "newDashboard"];
+export const FEATURE_KEYS: FeatureKey[] = ["aiPrefill", "receiptWarning", "autoMatch", "transferSuggestions", "newDashboard", "aiPicks"];
+/** Off unless an owner or admin switches them on; the others are on unless switched off. */
+const OFF_BY_DEFAULT: ReadonlySet<FeatureKey> = new Set(["aiPicks"]);
 export type Features = Record<FeatureKey, boolean>;
 
 export async function readFeatures(db: Db, qbConnectionId: string): Promise<Features> {
   const doc = await db.suggestionSettings.findOne({ _id: qbConnectionId }, { projection: { features: 1 } });
-  return Object.fromEntries(FEATURE_KEYS.map((k) => [k, doc?.features?.[k] !== false])) as Features;
+  return Object.fromEntries(FEATURE_KEYS.map((k) => [k, OFF_BY_DEFAULT.has(k) ? doc?.features?.[k] === true : doc?.features?.[k] !== false])) as Features;
 }
 
 /** Saves the switches given (unknown keys ignored); the others keep their value. */

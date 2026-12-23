@@ -146,7 +146,8 @@ describe("step 4 on real lines", { skip: URL ? false : "BANK_TEST_MONGODB_URI no
     const { picker, calls } = fakeAi(["62", "15", "58"]);
     const out = await run(picker);
     assert.equal(out.asked, 1);
-    assert.deepEqual(calls[0].accounts.map((a) => a.id).sort(), [...ALLOWED].sort(), "only this company's allowed accounts are sent");
+    // Money out: no income account is offered (#56, 21 Dec).
+    assert.deepEqual(calls[0].accounts.map((a) => a.id).sort(), ALLOWED.filter((id) => id !== "79").sort(), "only this company's allowed accounts that fit the direction are sent");
     const v = await view(t.id);
     const s = v.suggestion as Suggestion;
     assert.equal(s.step, "ai");
@@ -254,6 +255,10 @@ describe("step 4 on real lines", { skip: URL ? false : "BANK_TEST_MONGODB_URI no
         assert.equal(ai.calls.length, 0, "nor from the invoice screen");
       }
       process.env.SUGGESTIONS_AI_REAL_COMPANIES = "true";
+      // The server allows it, but the company's own switch is still off (#54, 21 Dec).
+      const notYet = fakeAi(["62"]);
+      assert.equal((await run(notYet.picker)).skipped, "real_company");
+      await db.suggestionSettings.updateOne({ _id: QB }, { $set: { "features.aiPicks": true } }, { upsert: true });
       const allowed = fakeAi(["62"]);
       await run(allowed.picker);
       assert.equal(allowed.calls.length, 1, "allowed by the server: asked");

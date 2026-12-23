@@ -1,8 +1,10 @@
 "use client";
 
-import { AlertTriangle, ArrowLeftRight, CheckCircle2, ExternalLink, EyeOff, FileQuestion, Landmark, Paperclip, Plus, Send, Undo2 } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, CheckCircle2, Download, ExternalLink, EyeOff, FileQuestion, Landmark, Mail, Paperclip, Plus, Send, Undo2 } from "lucide-react";
+import { EmailInvoiceListModal } from "@/components/v2/invoices/EmailInvoiceListModal";
+import { bankExportRows, toCsv, toXlsx } from "@/lib/bankFeeds/export";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -92,6 +94,8 @@ interface TransactionsTabProps {
   /** Money in: the Payee box lists customers (#56, 21 Dec). */
   customers?: CustomerDto[];
   onAddCustomer?: (name: string) => Promise<CustomerDto | null>;
+  /** Step 4 (AI picks) runs for this company (#54). */
+  aiPicksOn?: boolean;
 }
 
 /** Decided lines that go to QuickBooks/Xero. */
@@ -154,6 +158,7 @@ export function TransactionsTab({
   billWaiting,
   customers = [],
   onAddCustomer,
+  aiPicksOn = false,
 }: TransactionsTabProps) {
   const [pickingVendor, setPickingVendor] = useState<Set<string>>(new Set());
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
@@ -165,8 +170,10 @@ export function TransactionsTab({
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const lastClicked = useRef<string | null>(null);
   const [adding, setAdding] = useState<{ txnId: string; kind: "vendor" | "gl"; name: string } | null>(null);
   const [requesting, setRequesting] = useState<BankTransaction[] | null>(null);
+  const [emailing, setEmailing] = useState(false);
   const qbConnectionId = useAppSelector((st) => st.quickBooks.qbConnectionId);
   // The signed-in owner's own name on money in = an owner contribution (#56).
   const ownerName = useAppSelector((st) => {
@@ -331,13 +338,35 @@ export function TransactionsTab({
     if (missing > 0) showToast(`${missing} line${missing === 1 ? "" : "s"} skipped: no GL account yet.`, "info");
     setSelected(new Set());
   };
-  const toggle = (id: string) =>
+  // Shift-click selects every line between the last one clicked and this one (#9).
+  const toggle = (id: string, shift = false) => {
+    const order = listRows.map((r) => r.id);
+    const from = lastClicked.current ? order.indexOf(lastClicked.current) : -1;
+    const to = order.indexOf(id);
+    lastClicked.current = id;
     setSelected((prev) => {
       const next = new Set(prev);
+      if (shift && from >= 0 && to >= 0) {
+        for (const rid of order.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(rid);
+        return next;
+      }
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  };
+  // Set one field on every selected line still to review (#9).
+  const reviewSelected = selectedRows.filter((r) => r.status === "review");
+  const allIn = reviewSelected.length > 0 && reviewSelected.every((r) => r.amount > 0);
+  const allOut = reviewSelected.length > 0 && reviewSelected.every((r) => r.amount < 0);
+  const setForSelected = (patch: Partial<BankTransaction>) => {
+    if (reviewSelected.length === 0) return;
+    onBulkUpdate(
+      reviewSelected.map((r) => r.id),
+      patch,
+    );
+    showToast(`Set on ${reviewSelected.length} line${reviewSelected.length === 1 ? "" : "s"}. Check them, then Post.`, "success");
+  };
 
   /** Saves one field of the row's coding. Picking a vendor fills an empty GL / tax from the vendor's defaults. */
   const setVendor = (t: BankTransaction, vendorId: string) => {
@@ -523,7 +552,13 @@ export function TransactionsTab({
             ariaLabel={`GL account for ${t.description}`}
             value={shown.glAccountId ?? ""}
             tone={glAi ? "suggested" : fieldTone(t)}
-            title={c.reason ?? undefined}
+            // Why a box is empty (#54): an unexplained blank looked like a fault.
+            title={
+              c.reason ??
+              (!shown.glAccountId
+                ? `No suggestion yet: no past coding for this payee.${aiPicksOn ? "" : " AI picks are off for this company (Autopilot > Settings)."}`
+                : undefined)
+            }
             placeholder="GL account"
             clearLabel="No GL account"
             picks={picksFor(t, lookups, glName).map((p) => ({ id: p.pick.glAccountId, reason: p.reason, badge: <ConfidenceLabel level={p.pick.confidence} ai={p.pick.step === "ai"} /> }))}
@@ -757,6 +792,34 @@ export function TransactionsTab({
     return c.suggestion?.payee || suggestedVendorName(t.merchantName, t.description);
   }
 
+  // Export what's on screen: this tab, with its filters and search (#4, 21 Dec).
+  const download = (kind: "csv" | "xlsx") => {
+    const lines = listRows.map((t) => {
+      const c = codingFor(t);
+      const tax = c.taxCodeId ? lookups.taxById.get(c.taxCodeId) : undefined;
+      return {
+        date: t.date,
+        account: t.accountName ?? "",
+        description: t.description,
+        payee: (t.amount > 0 ? customerName(t.customerId) : c.vendorId ? lookups.vendorById.get(c.vendorId)?.displayName : undefined) ?? c.payee ?? t.payee ?? "",
+        glAccount: glName(c.glAccountId) ?? "",
+        tax: tax ? taxCodeLabel(tax) : "",
+        amount: t.amount,
+        currency: t.currency ?? "",
+        status: TAB_LABEL[tabOf(t)],
+      };
+    });
+    const rows = bankExportRows(lines);
+    const blob = kind === "csv" ? new Blob(["\uFEFF" + toCsv(rows)], { type: "text/csv;charset=utf-8" }) : new Blob([toXlsx(rows) as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `bank-lines-${new Date().toISOString().slice(0, 10)}.${kind}`;
+    a.click();
+    // Revoking at once can cancel the download in older Safari/Firefox.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   return (
     <div>
       <div className="flex flex-col gap-[var(--space-sm)] border-b border-border bg-page p-[var(--space-md)]">
@@ -793,6 +856,22 @@ export function TransactionsTab({
             </div>
           )}
           {bounds && period !== "custom" && <span className="text-caption text-content-secondary">{bounds.from} to {bounds.to}</span>}
+          {listRows.length > 0 && (
+            <div className="flex items-center gap-[var(--space-xs)] lg:ml-auto">
+              <Button size="sm" variant="outline" onClick={() => download("csv")} title="Download the lines on screen as a CSV file">
+                <Download size={13} strokeWidth={2.25} />
+                CSV
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => download("xlsx")} title="Download the lines on screen as an Excel file">
+                <Download size={13} strokeWidth={2.25} />
+                Excel
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setEmailing(true)} title="Email the lines on screen to someone">
+                <Mail size={13} strokeWidth={2.25} />
+                Email
+              </Button>
+            </div>
+          )}
         </div>
         {view === "review" && (
           <RoleInfoBanner>
@@ -849,6 +928,47 @@ export function TransactionsTab({
               <FileQuestion size={14} strokeWidth={2.25} />
               Request paperwork{needsPaperwork.length < selectedRows.length ? ` (${needsPaperwork.length})` : ""}
             </Button>
+          )}
+          {reviewSelected.length > 0 && (
+            <div className="flex flex-wrap items-center gap-[var(--space-sm)]">
+              <span className="text-caption text-content-secondary">Set for {reviewSelected.length}:</span>
+              <div className="w-44">
+                <CreatableCombobox
+                  floating
+                  options={allIn ? glOptionsFor(reviewSelected[0]) : glOptionsFor(reviewSelected.find((r) => r.amount < 0) ?? reviewSelected[0])}
+                  noun="GL account"
+                  ariaLabel="GL account for the selected lines"
+                  value=""
+                  placeholder="GL account"
+                  onSelect={(id) => id && setForSelected({ categoryId: id })}
+                />
+              </div>
+              {(allOut || allIn) && (
+                <div className="w-44">
+                  <CreatableCombobox
+                    floating
+                    options={allIn ? customerOptions : vendorOptions}
+                    noun={allIn ? "customer" : "vendor"}
+                    ariaLabel={allIn ? "Customer for the selected lines" : "Vendor for the selected lines"}
+                    value=""
+                    placeholder={allIn ? "Customer" : "Vendor"}
+                    onSelect={(id) =>
+                      id &&
+                      setForSelected(
+                        allIn
+                          ? { customerId: id, payee: customerName(id) }
+                          : { vendorId: id, payee: lookups.vendorById.get(id)?.displayName },
+                      )
+                    }
+                  />
+                </div>
+              )}
+              {taxOptions.length > 0 && (
+                <div className="w-36">
+                  <CreatableCombobox floating options={taxOptions} noun="tax code" ariaLabel="Tax for the selected lines" value="" placeholder="Tax" onSelect={(id) => id && setForSelected({ taxCodeId: id })} />
+                </div>
+              )}
+            </div>
           )}
           <Button size="sm" variant="outline" onClick={() => setSelected(new Set())}>
             Clear
@@ -924,9 +1044,12 @@ export function TransactionsTab({
           bordered={false}
           maxHeightClassName="max-h-[640px]"
           selectedKeys={selected}
-          onToggleRow={(t) => toggle(t.id)}
+          onToggleRow={(t, shift) => toggle(t.id, shift)}
+          onToggleAll={(checked) => setSelected(checked ? new Set(listRows.map((r) => r.id)) : new Set())}
         />
       )}
+
+      {emailing && <EmailInvoiceListModal invoiceIds={listRows.map((t) => t.id)} endpoint="/api/bank-transactions/email-list" idsField="ids" noun="bank line" onClose={() => setEmailing(false)} />}
 
       {requesting && (
         <RequestPaperworkModal

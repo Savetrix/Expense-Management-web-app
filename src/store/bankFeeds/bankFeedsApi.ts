@@ -403,10 +403,10 @@ export const fetchVendorMemory = createAsyncThunk<MemoryVote[], string, { state:
   },
 );
 
-export type FeatureKey = "aiPrefill" | "receiptWarning" | "autoMatch" | "transferSuggestions" | "newDashboard";
+export type FeatureKey = "aiPrefill" | "receiptWarning" | "autoMatch" | "transferSuggestions" | "newDashboard" | "aiPicks";
 export type FeaturesDto = Record<FeatureKey, boolean>;
 /** Before the settings load (or on an older server): everything off, as for a company that never switched them on. */
-export const ALL_FEATURES_OFF: FeaturesDto = { aiPrefill: false, receiptWarning: false, autoMatch: false, transferSuggestions: false, newDashboard: false };
+export const ALL_FEATURES_OFF: FeaturesDto = { aiPrefill: false, receiptWarning: false, autoMatch: false, transferSuggestions: false, newDashboard: false, aiPicks: false };
 
 export interface SuggestionSettingsDto {
   autoClassification: AutoClassification;
@@ -414,6 +414,8 @@ export interface SuggestionSettingsDto {
   features?: FeaturesDto;
   /** Owner or Admin. */
   canChange: boolean;
+  /** AI picks (#54): "sandbox" always on; "allowed" = the company's switch decides; "off" = this server allows none for real companies. */
+  aiPicksServer?: "sandbox" | "allowed" | "off";
 }
 
 export const fetchSuggestionSettings = createAsyncThunk<SuggestionSettingsDto, void, { state: RootState; rejectValue: BankRequestError }>(

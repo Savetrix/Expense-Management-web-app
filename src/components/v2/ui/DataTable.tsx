@@ -23,7 +23,10 @@ interface DataTableProps<T> {
   onRowClick?: (row: T) => void;
   /** Renders a leading checkbox column (dashboard's bulk-select pattern). */
   selectedKeys?: Set<string>;
-  onToggleRow?: (row: T) => void;
+  /** shiftKey: the person shift-clicked, to select a range (#9, 21 Dec). */
+  onToggleRow?: (row: T, shiftKey: boolean) => void;
+  /** Shows a select-all box in the header. */
+  onToggleAll?: (checked: boolean) => void;
   emptyState?: ReactNode;
   /** false when the caller already supplies the surrounding
    *  border/rounded/bg chrome (e.g. Invoices' shared filter-toolbar +
@@ -52,6 +55,7 @@ export function DataTable<T>({
   onRowClick,
   selectedKeys,
   onToggleRow,
+  onToggleAll,
   emptyState,
   bordered = true,
   maxHeightClassName,
@@ -83,7 +87,9 @@ export function DataTable<T>({
             <input
               type="checkbox"
               checked={selected}
-              onChange={() => onToggleRow?.(row)}
+              aria-label="Select line"
+              onChange={() => {}}
+              onClick={(event) => onToggleRow?.(row, event.shiftKey)}
               className="rounded border-border-strong text-accent focus:ring-accent"
             />
           </td>
@@ -115,7 +121,19 @@ export function DataTable<T>({
         </colgroup>
         <thead className="border-b border-border bg-page">
           <tr>
-            {selectable && <th className="sticky top-0 z-10 bg-page px-[var(--space-sm)] py-[var(--space-sm)]" />}
+            {selectable && (
+              <th className="sticky top-0 z-10 bg-page px-[var(--space-sm)] py-[var(--space-sm)]">
+                {onToggleAll && rows.length > 0 && (
+                  <input
+                    type="checkbox"
+                    aria-label="Select all"
+                    checked={rows.every((r) => selectedKeys?.has(getRowKey(r)))}
+                    onChange={(event) => onToggleAll(event.target.checked)}
+                    className="rounded border-border-strong text-accent focus:ring-accent"
+                  />
+                )}
+              </th>
+            )}
             {columns.map((col) => (
               <th
                 key={col.key}

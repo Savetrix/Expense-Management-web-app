@@ -604,6 +604,7 @@ export function BankTransactionsContentV2() {
             billWaiting={billWaiting}
             customers={customers}
             onAddCustomer={addCustomer}
+            aiPicksOn={settings?.aiPicksServer === "sandbox" || (settings?.aiPicksServer === "allowed" && features.aiPicks)}
             lookups={lookups}
             loading={!bank.transactionsLoaded && bank.transactionsLoading}
             ledger={ledger}

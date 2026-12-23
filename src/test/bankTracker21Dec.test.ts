@@ -271,3 +271,96 @@ describe("21 Dec tracker items, on the database", { skip: URL ? false : "BANK_TE
     assert.equal((calls[0] as { customerId?: string }).customerId, "9");
   });
 });
+
+describe("#4: export and email the list", () => {
+  const line = { date: "2026-12-15", account: "Wise USD", description: "Petro-Canada ()", payee: "Petro-Canada", glAccount: "Fuel", tax: "HST ON", amount: -40.5, currency: "USD", status: "To review" };
+
+  it("rows have the screen's columns, no empty brackets, and a formula-safe CSV", async () => {
+    const { bankExportRows, toCsv } = await import("../lib/bankFeeds/export");
+    const rows = bankExportRows([line, { ...line, description: "=HYPERLINK(\"x\")" }]);
+    assert.deepEqual(rows[0], ["Date", "Account", "Description", "Payee", "GL account", "Tax", "Amount", "Currency", "Status"]);
+    assert.equal(rows[1][2], "Petro-Canada");
+    assert.equal(rows[1][6], "-40.50");
+    assert.match(toCsv(rows), /"'=HYPERLINK/);
+  });
+
+  it("the Excel file is a valid zip with the sheet inside, amounts as numbers", async () => {
+    const { bankExportRows, toXlsx } = await import("../lib/bankFeeds/export");
+    const bytes = toXlsx(bankExportRows([line]));
+    const view = new DataView(bytes.buffer);
+    assert.equal(view.getUint32(0, true), 0x04034b50, "starts with a zip entry");
+    const end = bytes.length - 22;
+    assert.equal(view.getUint32(end, true), 0x06054b50, "ends with the zip directory");
+    assert.equal(view.getUint16(end + 10, true), 5, "five files");
+    const text = new TextDecoder().decode(bytes);
+    assert.match(text, /<c r="G2"><v>-40.50<\/v><\/c>/);
+    assert.match(text, /<t xml:space="preserve">Petro-Canada<\/t>/);
+  });
+
+  it("the email attaches the CSV and never reaches Resend in tests", async () => {
+    const { bankExportRows, bankListEmail } = await import("../lib/bankFeeds/export");
+    const { sendEmail } = await import("../lib/email/send");
+    const mail = bankListEmail({ companyName: "Sandbox Co", senderName: "Nikhil", note: "", rows: bankExportRows([line]), total: 1 });
+    assert.equal(mail.subject, "1 bank line from Sandbox Co");
+    const real = globalThis.fetch;
+    let sent: Record<string, unknown> | null = null;
+    globalThis.fetch = (async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ id: "fake" }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const out = await sendEmail({ from: "a@b.co", to: ["c@d.co"], subject: mail.subject, text: mail.text, html: mail.html, attachments: [{ filename: "x.csv", content: Buffer.from(mail.csv).toString("base64") }] }, "test-key");
+      assert.ok(out.ok);
+    } finally {
+      globalThis.fetch = real;
+    }
+    const attachments = (sent as unknown as { attachments: { filename: string; content: string }[] }).attachments;
+    assert.equal(attachments[0].filename, "x.csv");
+    assert.match(Buffer.from(attachments[0].content, "base64").toString("utf8"), /Petro-Canada/);
+  });
+});
+
+describe("#54: AI picks for a real company need both switches", { skip: URL ? false : "BANK_TEST_MONGODB_URI not set" }, () => {
+  let db: Db;
+  const REAL = "qb-real-ai";
+  before(async () => {
+    await resetBankTestDatabase(URL as string);
+    await __closeBankDbForTests();
+    db = await openTestDb(URL as string);
+  });
+  after(async () => {
+    delete process.env.SUGGESTIONS_AI_REAL_COMPANIES;
+    await __closeBankDbForTests();
+  });
+
+  it("off by default; on only with the server switch AND the company switch; a sandbox always", async () => {
+    const { aiAllowedFor } = await import("../lib/bankFeeds/aiPick");
+    const { readFeatures, setFeatures } = await import("../lib/bankFeeds/settings");
+    await clearBankTestData(db);
+    await db.companyLists.updateOne({ _id: REAL }, { $set: { environment: "production" } }, { upsert: true });
+    await db.companyLists.updateOne({ _id: "qb-sandbox-ai" }, { $set: { environment: "sandbox" } }, { upsert: true });
+    delete process.env.SUGGESTIONS_AI_REAL_COMPANIES;
+    assert.equal((await readFeatures(db, REAL)).aiPicks, false, "off by default");
+    assert.equal((await readFeatures(db, REAL)).aiPrefill, true, "the others stay on by default");
+    await setFeatures(db, { qbConnectionId: REAL, userId: "u1", features: { aiPicks: true } });
+    assert.equal(await aiAllowedFor(db, REAL), false, "the server switch is the kill switch");
+    process.env.SUGGESTIONS_AI_REAL_COMPANIES = "true";
+    assert.equal(await aiAllowedFor(db, REAL), true);
+    await setFeatures(db, { qbConnectionId: REAL, userId: "u1", features: { aiPicks: false } });
+    assert.equal(await aiAllowedFor(db, REAL), false, "the company switch decides");
+    delete process.env.SUGGESTIONS_AI_REAL_COMPANIES;
+    assert.equal(await aiAllowedFor(db, "qb-sandbox-ai"), true);
+  });
+
+  it("step 4 offers only accounts that fit the direction", async () => {
+    const { accountsForDirection } = await import("../lib/suggestions/aiPick");
+    const accts = [
+      { id: "1", name: "Sales", type: "Income", description: null },
+      { id: "2", name: "Meals", type: "Expense", description: null },
+      { id: "3", name: "Due to Shareholders", type: "Other Current Liability", description: null },
+      { id: "4", name: "Cost of sales", type: "DIRECTCOSTS", description: null },
+    ];
+    assert.deepEqual(accountsForDirection(accts, true).map((a) => a.id), ["2", "3", "4"]);
+    assert.deepEqual(accountsForDirection(accts, false).map((a) => a.id), ["1", "3"]);
+  });
+});
