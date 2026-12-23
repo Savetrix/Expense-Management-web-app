@@ -1,6 +1,7 @@
 import { createAsyncThunk } from "@reduxjs/toolkit";
 
 import api from "../../lib/api";
+import { getQbConnectionId } from "../../lib/qbConnection";
 import { RootState } from "..";
 import type { InvoiceRecord } from "./invoiceSlice";
 import { PROVIDERS, providerIdOf } from "../../lib/accountingProvider";
@@ -131,10 +132,13 @@ export const getInvoices = createAsyncThunk(
 
   // Options are read by the slice via action.meta.arg, not here.
   async (_options: GetInvoicesOptions | void, thunkAPI) => {
+    // Pin the company this load started for, so a switch mid-load can't send later pages elsewhere.
+    const qbId = getQbConnectionId();
+    const config = qbId ? { headers: { "X-QB-Id": qbId } } : undefined;
     try {
       console.log("========== GET ALL INVOICES ==========");
 
-      const firstResponse = await api.get("/invoices?page=1&limit=100");
+      const firstResponse = await api.get("/invoices?page=1&limit=100", config);
       const firstData = firstResponse.data?.data;
       const totalPages = firstData?.pagination?.totalPages || 1;
       const allInvoices: InvoiceRecord[] = [...(firstData?.invoices || [])];
@@ -143,7 +147,7 @@ export const getInvoices = createAsyncThunk(
         const pageRequests = [];
 
         for (let page = 2; page <= totalPages; page++) {
-          pageRequests.push(api.get(`/invoices?page=${page}&limit=100`));
+          pageRequests.push(api.get(`/invoices?page=${page}&limit=100`, config));
         }
 
         const remainingResponses = await Promise.all(pageRequests);
@@ -184,7 +188,13 @@ export const getInvoices = createAsyncThunk(
     // `invoicesFetchPending` is dedicated to this thunk (unlike the shared
     // `loading` flag), so this can't falsely block on an unrelated
     // getInvoiceDetails call that happens to be in flight at the same time.
-    condition: (_, { getState }) => !(getState() as RootState).invoice.invoicesFetchPending,
+    // Only a load for the same company is de-duplicated: one for another
+    // company goes through, and the slice drops the older reply by requestId.
+    getPendingMeta: () => ({ qbId: getQbConnectionId() }),
+    condition: (_, { getState }) => {
+      const inv = (getState() as RootState).invoice;
+      return !(inv.invoicesFetchPending && inv.invoicesFetchQbId === getQbConnectionId());
+    },
   },
 );
 

@@ -179,6 +179,12 @@ interface InvoiceState {
   // invoiceApi.ts's `condition` can block a genuine duplicate in-flight
   // request without touching `loading`'s existing (broader) meaning.
   invoicesFetchPending: boolean;
+  /** The latest getInvoices request, the only one whose reply is stored. */
+  invoicesRequestId: string | null;
+  /** The company (X-QB-Id) that request is for. */
+  invoicesFetchQbId: string | null;
+  /** The company the invoice list belongs to. */
+  invoicesQbId: string | null;
   /** When the invoice list last loaded (ms), for "Last synced" (30 Nov). */
   lastFetchedAt: number | null;
   /** Which invoiceId getInvoiceDetails currently has in flight, or null. */
@@ -213,6 +219,9 @@ interface InvoiceState {
 const initialState: InvoiceState = {
   loading: false,
   invoicesFetchPending: false,
+  invoicesRequestId: null,
+  invoicesFetchQbId: null,
+  invoicesQbId: null,
   lastFetchedAt: null,
   invoiceDetailsFetchId: null,
   invoiceDetailsErrorFor: null,
@@ -315,16 +324,32 @@ const invoiceSlice = createSlice({
     // ======================================
 
     builder.addCase(getInvoices.pending, (state, action) => {
+      const qbId = (action.meta as { qbId?: string | null }).qbId ?? null;
       state.invoicesFetchPending = true;
+      state.invoicesRequestId = action.meta.requestId;
+      state.invoicesFetchQbId = qbId;
+      if (qbId !== state.invoicesQbId) {
+        // Another company's list: don't show it (or act on it) while this one loads.
+        state.invoices = [];
+        state.autoPostedInvoices = [];
+        state.manualPostedInvoices = [];
+        state.pendingInvoices = [];
+        state.failedInvoices = [];
+        state.invoicesQbId = qbId;
+      }
       if (action.meta?.arg?.background) return;
       state.loading = true;
       state.error = null;
     });
 
     builder.addCase(getInvoices.fulfilled, (state, action) => {
+      // Only the latest request's reply is stored (an older one may be for the
+      // previous company); raw actions without meta (tests) still apply.
+      const stale = (action.meta?.requestId ?? null) !== state.invoicesRequestId;
       // A background poll never set `loading`, so it mustn't clear it either —
       // it's shared with getInvoiceDetails, which may still be in flight.
       if (!action.meta?.arg?.background) state.loading = false;
+      if (stale) return;
       state.invoicesFetchPending = false;
       state.lastFetchedAt = Date.now();
       state.invoices = action.payload || [];
@@ -344,13 +369,15 @@ const invoiceSlice = createSlice({
     });
 
     builder.addCase(getInvoices.rejected, (state, action) => {
-      state.invoicesFetchPending = false;
+      const stale = (action.meta?.requestId ?? null) !== state.invoicesRequestId;
+      if (!stale) state.invoicesFetchPending = false;
       // A failed background poll (network blip, 429) keeps what's on screen —
       // clearing it blanked the dashboard and, with no "processing" invoices
       // left in the list, silently stopped the poll itself. An expired
       // session is handled by the api.ts refresh/sign-out path instead.
       if (action.meta?.arg?.background) return;
       state.loading = false;
+      if (stale) return;
       state.error = action.payload;
       // A failed fetch (e.g. token expiry, or a genuinely disconnected
       // account getting a 400 for missing X-QB-Id) must not leave a
