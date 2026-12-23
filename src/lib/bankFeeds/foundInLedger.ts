@@ -12,6 +12,7 @@
 //     more than one fits, or one entry fits two lines → the line stays in To
 //       review with the candidates, and a person picks
 //   "Not this" puts a linked line back and never links that entry to it again.
+//   an entry ScanTrix posted from another feed is offered as a candidate only (M-29).
 import type { Db } from "./db";
 import type { LedgerAdapter, LedgerContext, LedgerEntry } from "./ledger/types";
 import { ledgerAccountFor } from "./ledgerMappings";
@@ -81,13 +82,21 @@ export function matchEntries(lines: LineToCheck[], entries: LedgerEntry[], taken
 
 const toFound = (e: LedgerEntry): FoundEntry => ({ key: e.key, entity: e.entity, id: e.id, label: e.label, name: e.name, date: e.date, amountCents: e.amountCents, url: e.url });
 
-/** Entries already linked to a line of this company: ScanTrix's own (by id) and found ones (by key). */
-async function takenEntries(db: Db, qbConnectionId: string): Promise<Set<string>> {
-  const rows = await db.txns.find({ qbConnectionId, "posting.externalId": { $ne: null } }, { projection: { posting: 1 } }).toArray();
-  const taken = new Set<string>();
+/** Where a line came from: its Plaid account, or the label of a file import. */
+const feedOf = (r: Pick<TxnDoc, "accountId" | "accountLabel">) => r.accountId ?? `label:${r.accountLabel}`;
+
+/**
+ * Entries already linked to a line of this company: ScanTrix's own (by id) and
+ * found ones (by key), each with the feeds of the lines holding it.
+ */
+async function takenEntries(db: Db, qbConnectionId: string): Promise<Map<string, Set<string>>> {
+  const rows = await db.txns.find({ qbConnectionId, "posting.externalId": { $ne: null } }, { projection: { posting: 1, accountId: 1, accountLabel: 1 } }).toArray();
+  const taken = new Map<string, Set<string>>();
   for (const r of rows) {
-    if (r.posting?.found) taken.add(r.posting.found.key);
-    else if (r.posting?.externalId) taken.add(r.posting.externalId);
+    const k = r.posting?.found ? r.posting.found.key : r.posting?.externalId;
+    if (!k) continue;
+    if (!taken.has(k)) taken.set(k, new Set());
+    taken.get(k)!.add(feedOf(r));
   }
   return taken;
 }
@@ -179,7 +188,20 @@ export async function findInLedger(
   if (inRange.length > 0) {
     const oldest = inRange.reduce((min, l) => (l.date < min ? l.date : min), newest);
     const entries = await ledger.adapter.entriesBetween(ledger.ctx, shiftDays(oldest, -FOUND_WINDOW_DAYS), shiftDays(newest, FOUND_WINDOW_DAYS));
-    matches = matchEntries(inRange, entries, await takenEntries(db, qbConnectionId));
+    const held = await takenEntries(db, qbConnectionId);
+    matches = matchEntries(inRange, entries, new Set(held.keys()));
+    // M-29: an entry ScanTrix posted from ANOTHER feed (a file import, or an earlier login of the same bank)
+    // may be this very line arriving twice: offered to a person, never linked by itself.
+    const heldEntries = entries.filter((e) => held.has(e.id) || held.has(e.key));
+    for (const l of inRange) {
+      if (matches.links.has(l.id) || matches.possible.has(l.id)) continue;
+      const feed = feedOf(l.doc);
+      const others = heldEntries.filter((e) => !held.get(e.id)?.has(feed) && !held.get(e.key)?.has(feed));
+      const m = matchEntries([l], others, new Set());
+      const found = m.links.get(l.id) ?? null;
+      const candidates = found ? [found] : m.possible.get(l.id);
+      if (candidates?.length) matches.possible.set(l.id, candidates);
+    }
   }
 
   let linked = 0;
@@ -215,7 +237,8 @@ export async function linkFoundEntry(db: Db, args: { qbConnectionId: string; id:
   const entry = (doc.ledgerCandidates ?? []).find((c) => c.key === args.key);
   if (!entry) return { ok: false, status: 400, error: "Pick one of the entries ScanTrix found for this line." };
   const taken = await takenEntries(db, args.qbConnectionId);
-  if (taken.has(entry.key) || taken.has(entry.id)) return { ok: false, status: 409, error: "That entry is already linked to another bank line." };
+  const holders = [...(taken.get(entry.key) ?? []), ...(taken.get(entry.id) ?? [])];
+  if (holders.includes(feedOf(doc))) return { ok: false, status: 409, error: "That entry is already linked to another bank line." };
   const updated = await linkLine(db, doc, entry, { provider: args.provider, userId: args.userId, auto: false });
   if (!updated) return { ok: false, status: 409, error: "Someone changed this line a moment ago. Refresh and try again." };
   return { ok: true, txn: toView(updated) };
