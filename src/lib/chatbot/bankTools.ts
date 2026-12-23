@@ -7,6 +7,7 @@
 //
 // Ids go to the model only so it can pass them to its next call; the system
 // prompt forbids showing them to the person.
+import { tidyBankText } from "@/lib/bankText";
 import { after } from "next/server";
 
 import { accountCurrency, accountNames, ensureVendorKnown, readLists, shownCurrencies } from "@/lib/bankFeeds/companyLists";
@@ -52,7 +53,7 @@ const MAX_IMPORT_ROWS = 1000;
 const TRANSFER_MAX_DAYS = 3;
 
 /** What a person calls the line: the payee, the shop, or the bank's text. */
-export const lineName = (l: Pick<TxnDoc, "payee" | "merchantName" | "counterpartyName" | "description">) => l.payee || l.merchantName || l.counterpartyName || l.description;
+export const lineName = (l: Pick<TxnDoc, "payee" | "merchantName" | "counterpartyName" | "description">) => tidyBankText(l.payee || l.merchantName || l.counterpartyName || l.description);
 
 /** Work after the answer (learning from a decision), as the screen's routes do; skipped outside a request (tests). */
 function later(task: () => Promise<unknown>): void {
@@ -126,7 +127,7 @@ export function suggestionView(l: TxnDoc, gl: Map<string, string>, vendors: Map<
   // An expense with no GL account, vendor or payee suggests nothing (item 4).
   if (kind === "expense" && !s.glAccountId && !s.vendorId && !s.payee) return null;
   // The reason is written from the bank text; say so when the line shows another name.
-  const about = lineName(l) !== l.description ? ` (about the bank text "${l.description}")` : "";
+  const about = lineName(l) !== tidyBankText(l.description) ? ` (about the bank text "${tidyBankText(l.description)}")` : "";
   return {
     kind: kind === "expense" && l.amountCents > 0 ? "income" : kind,
     glAccount: s.glAccountId ? (gl.get(s.glAccountId) ?? null) : null,
@@ -209,7 +210,7 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
     id: line._id,
     date: line.date,
     description: lineName(line),
-    bankText: line.description,
+    bankText: tidyBankText(line.description),
     amount: line.amountCents / 100,
     currency: (await shownCurrencies(ctx.db, qbConnectionId, [line]))(line) ?? undefined,
     moneyIn: line.amountCents > 0,

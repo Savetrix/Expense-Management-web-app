@@ -8,6 +8,7 @@
 // Ids go to the model only so it can pass them to its next call; the system
 // prompt forbids showing them to the person.
 import { SAVETRIX_API_BASE_URL } from "@/lib/bankFeeds/config";
+import { tidyBankText } from "@/lib/bankText";
 import { accountNames, readLists, shownCurrencies } from "@/lib/bankFeeds/companyLists";
 import { refreshSuggestions, scoredUnderOldRules } from "@/lib/bankFeeds/suggest";
 import { authorizeBank, staleNote } from "@/lib/bankFeeds/door";
@@ -15,7 +16,7 @@ import { bankContext } from "@/lib/bankFeeds/http";
 import { postingServices } from "@/lib/bankFeeds/ledger";
 import { LedgerError } from "@/lib/bankFeeds/ledger/types";
 import { postLines } from "@/lib/bankFeeds/posting";
-import { decide, readPatch } from "@/lib/bankFeeds/transactions";
+import { decide, readPatch, TO_REVIEW_FILTER } from "@/lib/bankFeeds/transactions";
 import { asRequest, learnFromPost, LINE_ID, lineName, refusal, suggestionView } from "./bankTools";
 
 const BACKEND_ID = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -42,9 +43,9 @@ const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The Bank screen's tabs. To review holds lines still to decide, and decided ones not sent yet or refused. */
 const TAB_FILTERS: Record<string, Record<string, unknown>> = {
-  to_review: { $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }] },
+  to_review: TO_REVIEW_FILTER,
   posted: { postingStatus: "posted", status: { $in: ["ready", "review"] } },
-  matched: { status: "matched" },
+  matched: { status: "matched", postingStatus: { $ne: "failed" } },
   transfer: { status: "transfer" },
   excluded: { status: "excluded" },
   all: {},
@@ -83,7 +84,7 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
         id: l._id,
         date: l.date,
         description: lineName(l),
-        bankText: l.description,
+        bankText: tidyBankText(l.description),
         amount: l.amountCents / 100,
         currency: currencyOf(l) ?? undefined,
         moneyIn: l.amountCents > 0,

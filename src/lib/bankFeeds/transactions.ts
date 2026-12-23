@@ -5,6 +5,7 @@
 // `version`, and a stale write (another tab or teammate changed the line in the
 // meantime) gets 409 with the current line instead of silently overwriting it.
 // The check is part of the update's filter, so it is atomic.
+import { tidyBankText } from "@/lib/bankText";
 import { randomUUID } from "node:crypto";
 
 import type { Filter } from "mongodb";
@@ -62,11 +63,20 @@ export interface FoundEntryView {
 }
 const foundView = (e: FoundEntry): FoundEntryView => ({ key: e.key, label: e.label, name: e.name, date: e.date, amount: e.amountCents / 100, url: e.url });
 
+/**
+ * The To review tab on the server (listView.ts tabOf in the browser): lines to
+ * decide, decided lines not in the books yet, and a match the accounting
+ * software refused (#48, 21 Dec: it stays here with the reason, never in Matched).
+ */
+export const TO_REVIEW_FILTER = {
+  $or: [{ status: "review" as const }, { status: "ready" as const, postingStatus: { $nin: ["posted" as const, "processing" as const] } }, { status: "matched" as const, postingStatus: "failed" as const }],
+};
+
 export function toView(r: TxnDoc): BankTransactionView {
   return {
     id: r._id,
     date: r.date,
-    description: r.description,
+    description: tidyBankText(r.description),
     accountName: r.accountLabel,
     accountId: r.accountId,
     amount: r.amountCents / 100,
@@ -81,7 +91,7 @@ export function toView(r: TxnDoc): BankTransactionView {
     taxCodeId: r.taxCodeId ?? undefined,
     vendorId: r.vendorId ?? undefined,
     payee: r.payee ?? undefined,
-    merchantName: r.merchantName ?? r.counterpartyName ?? undefined,
+    merchantName: tidyBankText(r.merchantName ?? r.counterpartyName) || undefined,
     bankCategory: r.categoryDetailed ?? r.categoryPrimary ?? undefined,
     suggestion: r.suggestion ?? undefined,
     postingStatus: r.postingStatus ?? undefined,

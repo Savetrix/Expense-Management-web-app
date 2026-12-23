@@ -12,6 +12,8 @@
 import { SAVETRIX_API_BASE_URL, readBankConfig, readStoreConfig } from "@/lib/bankFeeds/config";
 import { readyDb, type Db } from "@/lib/bankFeeds/db";
 import { shownCurrencies } from "@/lib/bankFeeds/companyLists";
+import { tidyBankText } from "@/lib/bankText";
+import { TO_REVIEW_FILTER } from "@/lib/bankFeeds/transactions";
 import { authorizeBank, can, staleNote, type CallerConnection } from "@/lib/bankFeeds/door";
 import { canOpenPage } from "@/lib/pageAccess";
 
@@ -58,7 +60,7 @@ export function countBankToReview(db: Db, qbConnectionId: string): Promise<numbe
   return db.txns.countDocuments({
     qbConnectionId,
     removedAt: null,
-    $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }],
+    ...TO_REVIEW_FILTER,
   });
 }
 
@@ -146,7 +148,7 @@ async function pendingBank(db: Db, qbConnectionId: string): Promise<Counted> {
   const [count, lines] = await Promise.all([
     countBankToReview(db, qbConnectionId),
     db.txns
-      .find({ qbConnectionId, removedAt: null, $or: [{ status: "review" }, { status: "ready", postingStatus: { $nin: ["posted", "processing"] } }] })
+      .find({ qbConnectionId, removedAt: null, ...TO_REVIEW_FILTER })
       .project<{ _id: string; payee: string | null; merchantName: string | null; counterpartyName: string | null; description: string; amountCents: number; currency: string | null; accountLabel: string; date: string }>({ payee: 1, merchantName: 1, counterpartyName: 1, description: 1, amountCents: 1, currency: 1, accountLabel: 1, date: 1 })
       .sort({ date: -1, _id: 1 })
       .limit(PENDING_ITEMS)
@@ -157,7 +159,7 @@ async function pendingBank(db: Db, qbConnectionId: string): Promise<Counted> {
     count,
     items: lines.map((l) => ({
       id: l._id,
-      title: l.payee || l.merchantName || l.counterpartyName || l.description,
+      title: tidyBankText(l.payee || l.merchantName || l.counterpartyName || l.description),
       ref: null,
       date: l.date,
       amount: l.amountCents / 100,

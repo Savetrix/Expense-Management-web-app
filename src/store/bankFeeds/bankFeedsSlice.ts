@@ -125,7 +125,13 @@ const bankFeedsSlice = createSlice({
       .addCase(fetchBankTransactions.fulfilled, (state, action) => {
         state.transactionsLoading = false;
         state.transactionsLoaded = true;
-        state.transactions = action.payload.transactions;
+        // A reload asked for before a change finished must not undo it (#1, 21 Dec): a posted line
+        // came back as "to review" from a slow reload. Each change raises a line's version; keep the newer copy.
+        const mine = state.transactionsConnectionId === action.payload.qbConnectionId ? new Map(state.transactions.map((t) => [t.id, t])) : null;
+        state.transactions = action.payload.transactions.map((t) => {
+          const kept = mine?.get(t.id);
+          return kept && kept.version > t.version ? kept : t;
+        });
         state.transactionsConnectionId = action.payload.qbConnectionId;
       })
       .addCase(fetchBankTransactions.rejected, (state, action) => {

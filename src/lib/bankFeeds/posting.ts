@@ -13,6 +13,7 @@
 // (timeout, 5xx) the key is kept, so QuickBooks/Xero answer a retry with the
 // entry they already made instead of making a second one.
 import type { Db } from "./db";
+import { readLists } from "./companyLists";
 import { ledgerAccountFor } from "./ledgerMappings";
 import { LedgerError, type LedgerAccount, type LedgerAdapter, type LedgerContext, type Posting } from "./ledger/types";
 import type { PostingRecord, TxnDoc } from "./schema";
@@ -72,6 +73,7 @@ async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, Led
     throw new LineRefused(`"${bank.name}" isn't a bank or card account in ${name} any more. Map "${txn.accountLabel}" again.`);
   }
   const bankAccount = { id: bank.id, isCard: bankAcct.kind === "card" };
+  const currency = bankAcct.currency?.toUpperCase() ?? null;
   // A line from a connected bank carries its real currency. Booked to an account
   // in another currency, the amount would be taken as that currency (a 500 USD
   // card line mapped to a CAD card on the sandbox, 22 Nov). Imported files take
@@ -96,11 +98,20 @@ async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, Led
     if (!txn.matchedInvoiceId) throw new LineRefused("Pick the bill this line paid.");
     const bill = await svc.bill(txn.matchedInvoiceId);
     if (!bill) throw new LineRefused(`The matched bill isn't in ${name} yet. Post the bill first, then send this payment.`);
-    return { kind: "billPayment", date: txn.date, amount, memo, bankAccount, vendorId: bill.vendorId, billId: bill.billId };
+    return { kind: "billPayment", date: txn.date, amount, memo, currency, bankAccount, vendorId: bill.vendorId, billId: bill.billId };
   }
 
   // ready
   if (!txn.glAccountId) throw new LineRefused("Pick a GL account first.");
+  // QuickBooks allows one foreign currency per entry: an account in a third
+  // currency (neither the bank account's nor the home currency) can't be used (21 Dec).
+  const gl = chart.get(txn.glAccountId);
+  const glCurrency = gl?.currency?.toUpperCase();
+  const home = (await readLists(db, txn.qbConnectionId))?.homeCurrency?.toUpperCase();
+  if (gl && glCurrency && currency && home && glCurrency !== currency && glCurrency !== home) {
+    const allowed = currency === home ? currency : `${currency} or ${home}`;
+    throw new LineRefused(`"${gl.name}" is in ${glCurrency}, but this line's bank account "${bankAcct.name}" is in ${currency}. ${name} allows only one foreign currency on an entry, so pick an account in ${allowed}.`);
+  }
   if (!txn.taxCodeId && (await svc.taxRequired?.())) throw new LineRefused(`Pick a tax code. ${name} needs one on every line for a company outside the US.`);
   let vendorId: string | null = null;
   if (txn.vendorId) {
@@ -108,7 +119,7 @@ async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, Led
     if (!vendorId) throw new LineRefused(`This line's vendor isn't in ${name} any more. Pick the vendor again.`);
   }
   const taxRate = txn.taxCodeId ? ((await svc.taxRates()).get(txn.taxCodeId) ?? null) : null;
-  const base = { date: txn.date, amount, memo, bankAccount, vendorId, glAccountId: txn.glAccountId, taxCodeId: txn.taxCodeId, taxRate };
+  const base = { date: txn.date, amount, memo, currency, bankAccount, vendorId, glAccountId: txn.glAccountId, taxCodeId: txn.taxCodeId, taxRate };
   return txn.amountCents < 0 ? { kind: "expense", ...base } : { kind: "deposit", ...base };
 }
 

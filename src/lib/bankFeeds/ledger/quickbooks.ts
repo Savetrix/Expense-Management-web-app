@@ -53,6 +53,9 @@ export function taxDetail(gross: number, net: number, components: readonly TaxCo
   return { TotalTax: totalTax, TaxLine: lines };
 }
 
+/** The entry's currency (types.ts PostingBase.currency), when known. */
+const currencyRef = (posting: Posting) => (posting.currency ? { CurrencyRef: { value: posting.currency.toUpperCase() } } : {});
+
 /** Pure: the HTTP request for one posting. `taxRates`: the rates inside the line's tax code, when known (taxDetail). */
 export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRates?: readonly TaxComponent[] | null): { entity: string; request: LedgerRequest } {
   const query = { requestid: idempotencyKey.slice(0, 50) };
@@ -78,6 +81,7 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
             body: {
               PaymentType: posting.bankAccount.isCard ? "CreditCard" : "Cash",
               AccountRef: { value: posting.bankAccount.id },
+              ...currencyRef(posting),
               ...(refund && { Credit: true }),
               ...(posting.vendorId && { EntityRef: { value: posting.vendorId, type: "Vendor" } }),
               TxnDate: posting.date,
@@ -103,6 +107,7 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
           query,
           body: {
             DepositToAccountRef: { value: posting.bankAccount.id },
+            ...currencyRef(posting),
             TxnDate: posting.date,
             PrivateNote: note,
             ...taxMode,
@@ -132,6 +137,7 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
           query,
           body: {
             VendorRef: { value: posting.vendorId },
+            ...currencyRef(posting),
             TotalAmt: amount,
             TxnDate: posting.date,
             PrivateNote: note,
@@ -158,9 +164,23 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
 
 const APP_PATH: Record<string, string> = { Purchase: "expense", Deposit: "deposit", BillPayment: "billpayment", Transfer: "transfer" };
 
-function qbError(status: number, data: unknown): LedgerError {
+/**
+ * QuickBooks' own words for a refusal. Its Message is often the generic "A
+ * business validation error has occurred while processing your request", with
+ * the real reason in Detail: the reason goes first, so a short view still shows it (21 Dec).
+ */
+export function qbFaultText(data: unknown): string {
   const fault = (data as { Fault?: { Error?: { Message?: string; Detail?: string; code?: string }[] } } | null)?.Fault?.Error?.[0];
-  const detail = fault ? `${fault.Message ?? ""}${fault.Detail ? ` — ${fault.Detail}` : ""}`.trim() : "";
+  if (!fault) return "";
+  const message = (fault.Message ?? "").trim();
+  const detail = (fault.Detail ?? "").replace(/^Business Validation Error:\s*/i, "").trim();
+  if (!detail) return message;
+  if (!message || /business validation error has occurred/i.test(message) || detail.includes(message)) return detail;
+  return `${detail} (${message})`;
+}
+
+export function qbError(status: number, data: unknown): LedgerError {
+  const detail = qbFaultText(data);
   if (status === 401) return new LedgerError("QuickBooks didn't accept the sign-in. Try again; if it keeps failing, reconnect QuickBooks.", "definite", "reconnect");
   if (status === 403) return new LedgerError(detail || "QuickBooks refused this for this company.", "definite", "permission");
   if (status === 429) return new LedgerError("QuickBooks is busy. Try again in a minute.", "definite", "rate_limit");

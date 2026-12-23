@@ -10,7 +10,7 @@ import { taxCodeLabel } from "@/lib/quickbooks/taxCode";
 
 import type { Lookups } from "./coding";
 import { formatAmount } from "./format";
-import type { StrongSuggestion } from "./matching";
+import { payWords, type StrongSuggestion } from "./matching";
 
 /**
  * Column widths shared with the lines table below (TransactionsTab), so a
@@ -135,8 +135,8 @@ export function SuggestedMatches({ suggestions, lookups, providerName, sends, on
                 Post bill &amp; pay
               </Button>
             ) : (
-              <Button size="sm" onClick={() => onAccept(s)} title={sendsThis ? `Match and send the payment to ${providerName}` : "Match only; send it later from Matched"}>
-                {sendsThis ? "Accept & send" : "Accept"}
+              <Button size="sm" onClick={() => onAccept(s)} title={payWords(s.invoice, providerName, sendsThis).title}>
+                {payWords(s.invoice, providerName, sendsThis).label}
               </Button>
             )}
             <Button size="sm" variant="outline" onClick={() => onDismiss(s.txn.id)}>
@@ -158,11 +158,11 @@ export function SuggestedMatches({ suggestions, lookups, providerName, sends, on
           </h3>
           <p className="text-caption text-content-secondary">
             Same amount, within 7 days, same vendor.{" "}
-            {sends ? `Accepting pays the bill in ${providerName} straight away.` : `Accepting matches the line; send it to ${providerName} from Matched.`}
+            {sends ? `Pay bill records the payment against that bill in ${providerName} straight away.` : `Match links the line to the bill; send it to ${providerName} from Matched.`}
           </p>
         </div>
         <Button size="sm" onClick={onAcceptAll}>
-          {sends ? `Accept & send all ${n}` : `Accept all ${n} strong match${n === 1 ? "" : "es"}`}
+          {sends ? `Pay all ${n} bill${n === 1 ? "" : "s"}` : `Match all ${n}`}
         </Button>
       </div>
       <DataTable columns={columns} rows={suggestions} getRowKey={(s) => s.txn.id} bordered={false} maxHeightClassName="max-h-72" />

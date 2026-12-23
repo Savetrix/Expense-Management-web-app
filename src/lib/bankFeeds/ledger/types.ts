@@ -50,6 +50,12 @@ interface PostingBase {
   /** Always positive; the kind says which way the money went. */
   amount: number;
   memo: string;
+  /**
+   * The bank account's currency, when known. QuickBooks is told it on the entry:
+   * left out, it took a USD line as the home currency and refused it with "You
+   * can use one foreign currency per transaction" (Saurabh, 21 Dec).
+   */
+  currency?: string | null;
 }
 
 /**

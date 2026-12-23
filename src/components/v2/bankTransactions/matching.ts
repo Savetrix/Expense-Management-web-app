@@ -143,6 +143,17 @@ export function findStrongSuggestions(txns: BankTransaction[], candidates: Invoi
   return out;
 }
 
+/**
+ * What the button on a suggested match does, in words (#3, 21 Dec: "Accept &
+ * send" didn't say it pays the bill in QuickBooks).
+ */
+export function payWords(c: Pick<InvoiceCandidate, "number" | "vendor">, providerName: string, sends: boolean): { label: string; title: string } {
+  const bill = c.number ? `bill #${c.number}` : `the ${c.vendor} bill`;
+  return sends
+    ? { label: "Pay bill", title: `Records this payment against ${bill} in ${providerName}` }
+    : { label: "Match", title: `Matches this line to ${bill}; it is paid in ${providerName} when you send it from Matched` };
+}
+
 /** Link into the paperwork-request wizard, pre-filled from a money-out bank line. */
 export function paperworkHref(txn: Pick<BankTransaction, "description" | "amount" | "date">): string {
   const params = new URLSearchParams({

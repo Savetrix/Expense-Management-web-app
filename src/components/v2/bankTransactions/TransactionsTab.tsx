@@ -187,29 +187,34 @@ export function TransactionsTab({
   const invoiceById = useMemo(() => new Map(invoices.map((i) => [i.id, i])), [invoices]);
 
   const bounds = dateBounds(period, { from, to }, localToday());
-  // Counts follow the date filter, so each tab's number is what it shows.
-  const counts = useMemo(() => {
-    const dated = txns.filter((t) => inDates(t.date, bounds));
-    const by = (tab: ListTab) => dated.filter((t) => tabOf(t) === tab).length;
-    return { all: dated.length, review: by("review"), posted: by("posted"), matched: by("matched"), transfers: by("transfers") };
+  // Every count and suggestion on the page follows the account and date filters (#2, #34, 21 Dec):
+  // with Wise CAD picked, the tabs, suggested matches, transfers and the "sure" group show Wise CAD only.
+  const filtered = useMemo(
+    () => txns.filter((t) => (!account || t.accountName === account) && inDates(t.date, bounds)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txns, bounds?.from, bounds?.to]);
-  const suggestions = useMemo(
-    () => findStrongSuggestions(txns, invoices, closedBills).filter((s) => !dismissed.has(s.txn.id)),
-    [txns, invoices, closedBills, dismissed],
+    [txns, account, bounds?.from, bounds?.to],
   );
+  const counts = useMemo(() => {
+    const by = (tab: ListTab) => filtered.filter((t) => tabOf(t) === tab).length;
+    return { all: filtered.length, review: by("review"), posted: by("posted"), matched: by("matched"), transfers: by("transfers") };
+  }, [filtered]);
+  const suggestions = useMemo(
+    () => findStrongSuggestions(filtered, invoices, closedBills).filter((s) => !dismissed.has(s.txn.id)),
+    [filtered, invoices, closedBills, dismissed],
+  );
+  const shownPairs = useMemo(() => {
+    const ids = new Set(filtered.map((t) => t.id));
+    return pairs.filter((p) => ids.has(p.out.id) || ids.has(p.in.id));
+  }, [pairs, filtered]);
   const accountNames = useMemo(() => Array.from(new Set(txns.map((t) => t.accountName).filter(Boolean))).sort(), [txns]);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return txns
+    return filtered
       .filter((t) => inTab(t, view))
-      .filter((t) => !account || t.accountName === account)
-      .filter((t) => inDates(t.date, bounds))
       .filter((t) => !q || `${t.description} ${t.accountName} ${t.payee ?? ""} ${t.merchantName ?? ""}`.toLowerCase().includes(q))
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txns, view, account, bounds?.from, bounds?.to, search]);
+  }, [filtered, view, search]);
   // "ScanTrix is sure": lines to review it filled in, or would ("Suggest only"),
   // shown in their own section on top and not again below. A line in the
   // suggested bill matches stays there instead.
@@ -274,11 +279,11 @@ export function TransactionsTab({
     const n = suggestions.length;
     const waiting = sendsNow ? suggestions.filter((s) => !s.invoice.billId).length : 0;
     const ok = await confirmDialog({
-      title: sendsNow ? `Accept and send ${n} match${n === 1 ? "" : "es"}?` : `Accept ${n} strong match${n === 1 ? "" : "es"}?`,
+      title: sendsNow ? `Pay ${n} bill${n === 1 ? "" : "s"} in ${providerName}?` : `Match ${n} line${n === 1 ? "" : "s"} to their bills?`,
       message: sendsNow
         ? `Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days, and the payment is sent to ${providerName} on that bill. A sent line can only be changed in ${providerName}.${waiting > 0 ? ` ${waiting} of them will wait in Matched: their bill isn't in ${providerName} yet.` : ""}`
         : "Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days. You can still change a match afterwards.",
-      confirmLabel: sendsNow ? "Accept & send all" : "Accept all",
+      confirmLabel: sendsNow ? `Pay all ${n} bill${n === 1 ? "" : "s"}` : `Match all ${n}`,
     });
     if (!ok) return;
     onAcceptMatches(suggestions);
@@ -344,7 +349,8 @@ export function TransactionsTab({
           {t.postingStatus === "failed" && (
             <span className="flex items-start gap-0.5 font-semibold text-status-danger-text" title={t.posting?.error ?? undefined}>
               <AlertTriangle size={12} strokeWidth={2.25} className="mt-0.5 shrink-0" />
-              <span className="line-clamp-2">Not sent to {providerName}: {t.posting?.error ?? "try again."}</span>
+              {/* The whole reason, never cut off (21 Dec: "A business validation error has occurred…"). */}
+              <span className="whitespace-normal break-words">Not sent to {providerName}: {t.posting?.error ?? "try again."}</span>
             </span>
           )}
           {t.status === "review" && (t.ledgerCandidates?.length ?? 0) > 0 && (
@@ -818,14 +824,14 @@ export function TransactionsTab({
         />
       )}
 
-      {view === "review" && pairs.length > 0 && (
+      {view === "review" && shownPairs.length > 0 && (
         <section className="border-b border-border bg-surface-alt" aria-label="Suggested transfers">
           <p className="flex items-center gap-[var(--space-xs)] px-[var(--space-md)] pt-[var(--space-sm)] text-caption font-semibold text-content-primary">
             <ArrowLeftRight size={14} strokeWidth={2.25} />
-            Suggested transfers ({pairs.length}): the same amount left one of your accounts and arrived in another within 3 days.
+            Suggested transfers ({shownPairs.length}): the same amount left one of your accounts and arrived in another within 3 days.
           </p>
           <ul className="divide-y divide-border">
-            {pairs.map((p) => (
+            {shownPairs.map((p) => (
               <li key={`${p.out.id}:${p.in.id}`} className="flex flex-wrap items-center justify-between gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-sm)]">
                 <span className="min-w-0 text-body-sm text-content-primary">
                   <span className="font-semibold">
