@@ -37,6 +37,7 @@ import {
   type AuthorizationInput,
 } from "../lib/inboundEmail/authorization";
 import {
+  ALLOWED_MIME_TYPES,
   checkEnvelopeLimits,
   detectForbiddenFormat,
   detectMimeType,
@@ -522,6 +523,21 @@ describe("validateAttachment", () => {
     const r = validateAttachment(attachment(), Buffer.alloc(0));
     assert.equal(r.ok, false);
     if (!r.ok) assert.equal(r.code, "unsupported_file_type");
+  });
+
+  it("refuses TIFF and GIF, which the invoice API can't take (L-21)", () => {
+    const tiff = Buffer.concat([Buffer.from([0x49, 0x49, 0x2a, 0x00]), Buffer.alloc(40)]);
+    const gif = Buffer.concat([Buffer.from("GIF89a"), Buffer.alloc(40)]);
+    for (const [bytes, mime, name] of [[tiff, "image/tiff", "scan.tif"], [gif, "image/gif", "scan.gif"]] as const) {
+      const r = validateAttachment(attachment({ reportedMimeType: mime, filename: name }), bytes);
+      assert.equal(r.ok, false, mime);
+      if (!r.ok) { assert.equal(r.code, "unsupported_file_type"); assert.equal(r.detail, mime); }
+    }
+  });
+
+  it("the allow-list is exactly the API's", () => {
+    // Scantrix_API/src/middlewares/invoice.upload.middleware.js ALLOWED_TYPES
+    assert.deepEqual([...ALLOWED_MIME_TYPES].sort(), ["application/pdf", "image/heic", "image/heif", "image/jpeg", "image/png", "image/webp"]);
   });
 });
 

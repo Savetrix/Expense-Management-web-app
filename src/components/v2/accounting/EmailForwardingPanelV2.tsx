@@ -62,7 +62,7 @@ const REJECTION_COPY: Record<string, string> = {
   no_supported_attachments: "No invoice attachment found — only images or inline logos.",
   forwarded_as_attachment:
     "This was forwarded as an attachment, so the invoice is nested inside another email. Forward it normally instead, or attach the invoice file directly.",
-  unsupported_file_type: "Attachment wasn't a PDF or an image.",
+  unsupported_file_type: "Attachment wasn't a PDF, JPEG, PNG, WebP or HEIC file.",
   content_type_mismatch: "Attachment's contents didn't match its file type.",
   file_too_large: "Attachment was too large.",
   too_many_attachments: "Too many attachments in one email.",
