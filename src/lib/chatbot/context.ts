@@ -41,7 +41,7 @@ export interface InvoiceDetailChatContext extends InvoiceChatContext {
   glAccountId?: string | null;
   taxCodeId?: string | null;
   description?: string | null;
-  lineItems?: { description: string; quantity: number; unitPrice: number; amount: number; glAccountId?: string }[];
+  lineItems?: { description: string; quantity: number; unitPrice: number; amount: number; glAccountId?: string | null; taxCodeId?: string | null }[];
 }
 
 // Deliberately omits: file.s3Url/s3Key, googleDrive ids, confidenceBreakdown,
@@ -63,6 +63,7 @@ export function toInvoiceDetailChatContext(invoice: InvoiceRecord): InvoiceDetai
       unitPrice: item.unitPrice,
       amount: item.amount,
       glAccountId: item.glAccountId,
+      taxCodeId: item.taxCodeId,
     })),
   };
 }

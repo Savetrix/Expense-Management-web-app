@@ -846,6 +846,7 @@ export const SHARED_TOOLS = [
                         },
                         "lineItems": {
                             "type": "array",
+                            "description": "Replaces every line on the invoice. Send all of them, each with the glAccountId and taxCodeId it already has, changing only what the person asked for.",
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -862,7 +863,16 @@ export const SHARED_TOOLS = [
                                         "type": "number"
                                     },
                                     "glAccountId": {
-                                        "type": "string"
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "taxCodeId": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
                                     }
                                 }
                             }
@@ -954,6 +964,7 @@ export const SHARED_TOOLS = [
                         },
                         "lineItems": {
                             "type": "array",
+                            "description": "Replaces every line on the invoice. Send all of them, each with the glAccountId and taxCodeId it already has, changing only what the person asked for.",
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -970,7 +981,16 @@ export const SHARED_TOOLS = [
                                         "type": "number"
                                     },
                                     "glAccountId": {
-                                        "type": "string"
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "taxCodeId": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
                                     }
                                 }
                             }

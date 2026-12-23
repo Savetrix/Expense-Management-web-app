@@ -345,6 +345,7 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
               vendorAddress: { type: ["string", "null"] },
               lineItems: {
                 type: "array",
+                description: "Replaces every line on the invoice. Send all of them, each with the glAccountId and taxCodeId it already has, changing only what the person asked for.",
                 items: {
                   type: "object",
                   properties: {
@@ -352,7 +353,8 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
                     quantity: { type: "number" },
                     unitPrice: { type: "number" },
                     amount: { type: "number" },
-                    glAccountId: { type: "string" },
+                    glAccountId: { type: ["string", "null"] },
+                    taxCodeId: { type: ["string", "null"] },
                   },
                 },
               },
@@ -394,6 +396,7 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
               vendorAddress: { type: ["string", "null"] },
               lineItems: {
                 type: "array",
+                description: "Replaces every line on the invoice. Send all of them, each with the glAccountId and taxCodeId it already has, changing only what the person asked for.",
                 items: {
                   type: "object",
                   properties: {
@@ -401,7 +404,8 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
                     quantity: { type: "number" },
                     unitPrice: { type: "number" },
                     amount: { type: "number" },
-                    glAccountId: { type: "string" },
+                    glAccountId: { type: ["string", "null"] },
+                    taxCodeId: { type: ["string", "null"] },
                   },
                 },
               },

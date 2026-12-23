@@ -300,3 +300,15 @@ test("qb_status names the company, its status and what to do, without the realm 
   assert.equal("realmId" in body, false);
   mock.restore();
 });
+
+test("line items keep their tax code and accept a null GL", () => {
+  for (const name of ["update_invoice", "post_invoice_to_qb"]) {
+    const schema = toZod(SHARED_TOOLS.find((t) => t.name === name)!.parameters as never);
+    const parsed: any = schema.parse({
+      invoiceId: "inv1",
+      vendorId: "v1",
+      extractedData: { lineItems: [{ description: "x", quantity: 1, unitPrice: 1, amount: 1, glAccountId: null, taxCodeId: "EXEMPT" }] },
+    });
+    assert.equal(parsed.extractedData.lineItems[0].taxCodeId, "EXEMPT", name);
+  }
+});
