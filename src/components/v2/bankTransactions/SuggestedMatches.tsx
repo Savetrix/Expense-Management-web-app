@@ -30,6 +30,14 @@ export const LINE_COLUMN_WIDTH = {
 } as const;
 // The px columns alone need ~530px: below this width the % columns (description, vendor, GL, tax) shrank to nothing on a phone.
 export const LINE_TABLE_MIN_WIDTH = "min-w-[1100px]";
+// Row buttons (23 Dec): one 36px height and the design system's 8px corner for every action in a line, so Post, Match
+// and the icons line up; the ::before strip makes each tap area 44px tall without making the rows taller.
+const ROW_BASE =
+  "relative inline-flex h-9 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-sm border px-[var(--space-sm)] text-caption font-semibold before:absolute before:inset-x-0 before:-inset-y-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-not-allowed";
+export const ROW_BTN = `${ROW_BASE} border-border bg-surface text-content-primary hover:bg-surface-alt disabled:opacity-50`;
+export const ROW_ICON_BTN = `${ROW_BTN} w-9 px-0`;
+/** The line's main action. Off, it turns grey rather than a faded teal that still looks clickable. */
+export const ROW_PRIMARY = `${ROW_BASE} border-transparent bg-primary text-accent-ink hover:opacity-90 disabled:border-border disabled:bg-surface-alt disabled:text-content-secondary disabled:hover:opacity-100`;
 
 interface SuggestedMatchesProps {
   suggestions: StrongSuggestion[];
@@ -201,7 +209,7 @@ export function SuggestedMatches({
       render: (s) => {
         const sendsThis = sends && Boolean(s.invoice.billId);
         return (
-          <span className="inline-flex items-center gap-[var(--space-xs)]">
+          <span className="inline-flex items-center gap-[var(--space-sm)]">
             {sends &&
             !s.invoice.billId &&
             onPostBillAndPay &&
@@ -214,29 +222,31 @@ export function SuggestedMatches({
                 Bill waiting in ScanTrix
               </Link>
             ) : sends && !s.invoice.billId && onPostBillAndPay ? (
-              <Button
-                size="sm"
+              <button
+                type="button"
+                className={ROW_PRIMARY}
                 onClick={() => onPostBillAndPay(s)}
                 title={`Post this bill to ${providerName}, then pay it with this bank line`}
               >
                 Post bill &amp; pay
-              </Button>
+              </button>
             ) : (
-              <Button
-                size="sm"
+              <button
+                type="button"
+                className={ROW_PRIMARY}
                 onClick={() => onAccept(s)}
                 title={payWords(s.invoice, providerName, sendsThis).title}
               >
                 {payWords(s.invoice, providerName, sendsThis).label}
-              </Button>
+              </button>
             )}
-            <Button
-              size="sm"
-              variant="outline"
+            <button
+              type="button"
+              className={ROW_BTN}
               onClick={() => onDismiss(s.txn.id)}
             >
               Not this
-            </Button>
+            </button>
           </span>
         );
       },
