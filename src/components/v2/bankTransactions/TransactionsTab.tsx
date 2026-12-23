@@ -26,7 +26,7 @@ import type { AutoClassification } from "@/lib/suggestions/match";
 import type { FeaturesDto } from "@/store/bankFeeds/bankFeedsApi";
 import { formatAmount } from "./format";
 import { customerInvoicesFor, findStrongSuggestions, isExactAmount, isLedgerBill, payWords, type StrongSuggestion } from "./matching";
-import { LINE_COLUMN_WIDTH, LINE_TABLE_MIN_WIDTH, SuggestedMatches } from "./SuggestedMatches";
+import { LINE_COLUMN_WIDTH, LINE_TABLE_MIN_WIDTH, ROW_BTN, ROW_ICON_BTN, ROW_PRIMARY, SuggestedMatches } from "./SuggestedMatches";
 import { STATUS_LABEL } from "./TransactionModal";
 import type { CustomerDto, LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
 import { suggestedVendorName } from "@/lib/suggestions/similar";
@@ -114,9 +114,6 @@ export function ledgerBlock(reason: string | null, error: string | null, provide
 
 const DATE_CLASS =
   "h-8 rounded-md border border-border bg-surface px-[var(--space-sm)] text-caption font-semibold text-content-primary focus:outline-none focus:ring-2 focus:ring-accent/40";
-const ROW_BTN =
-  "inline-flex h-8 items-center gap-1 rounded-md border border-border bg-surface px-[var(--space-sm)] text-caption font-semibold text-content-primary hover:bg-surface-alt disabled:cursor-not-allowed disabled:opacity-50";
-
 /** The coding a Post would save: what the row shows, chosen or AI-filled (with what the person kept or changed, for the audit trail). */
 function postPatch(t: BankTransaction, lookups: Lookups, prefill: Prefill | null = null): Partial<BankTransaction> | null {
   const c = shownCoding(t, prefill);
@@ -694,10 +691,10 @@ export function TransactionsTab({
       render: (t) => {
         if (sureIds.has(t.id)) {
           return (
-            <span className="inline-flex items-center gap-[var(--space-xs)]">
-              <Button size="sm" onClick={() => void postSure([t])} title={sendsNow ? `Post to ${providerName} with the vendor, GL and tax shown` : "Save as ready to post, with the vendor, GL and tax shown"}>
+            <span className="inline-flex items-center gap-[var(--space-sm)]">
+              <button type="button" className={ROW_PRIMARY} onClick={() => void postSure([t])} title={sendsNow ? `Post to ${providerName} with the vendor, GL and tax shown` : "Save as ready to post, with the vendor, GL and tax shown"}>
                 Post
-              </Button>
+              </button>
               <button type="button" className={ROW_BTN} onClick={() => onOpen(t.id)} title="Change the vendor, GL account or tax first">
                 Change
               </button>
@@ -710,7 +707,7 @@ export function TransactionsTab({
           if (t.posting?.found) {
             // Entered straight into QuickBooks/Xero; ScanTrix only linked it, so it can be put back.
             return (
-              <span className="inline-flex items-center gap-[var(--space-xs)]">
+              <span className="inline-flex items-center gap-[var(--space-sm)]">
                 {t.posting.url ? (
                   <a href={t.posting.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-caption font-semibold text-status-success-text hover:underline" title={`Open in ${providerName}`}>
                     {label}
@@ -743,20 +740,23 @@ export function TransactionsTab({
           const sending = sendingIds.has(t.id) || t.postingStatus === "processing";
           const failed = t.postingStatus === "failed" ? (t.posting?.error ?? "Couldn't send.") : null;
           return (
-            <span className="inline-flex items-center gap-[var(--space-xs)]">
+            <span className="inline-flex items-center gap-[var(--space-sm)]">
               {failed ? (
                 <span title={failed} className="inline-flex max-w-[96px] items-center gap-0.5 truncate text-caption font-semibold text-status-danger-text">
                   <AlertTriangle size={13} strokeWidth={2.25} className="shrink-0" />
                   Not sent
                 </span>
               ) : (
-                <Badge variant={t.status === "matched" || t.status === "ready" ? "success" : "neutral"}>{STATUS_LABEL[t.status]}</Badge>
+                <Badge variant={t.status === "matched" || t.status === "ready" ? "success" : "neutral"} className="whitespace-nowrap" title={STATUS_LABEL[t.status]}>
+                  {/* Short here: "Ready to post" wrapped onto two lines in the narrow column. */}
+                  {t.status === "ready" ? "Ready" : STATUS_LABEL[t.status]}
+                </Badge>
               )}
               {onSend && SENDABLE.includes(t.status) && (
-                <Button size="sm" disabled={sending || Boolean(blocked)} title={blocked ?? (failed ? `${failed} Fix it and try again.` : `Send to ${providerName}`)} onClick={() => onSend([t.id])}>
+                <button type="button" className={ROW_PRIMARY} disabled={sending || Boolean(blocked)} title={blocked ?? (failed ? `${failed} Fix it and try again.` : `Send to ${providerName}`)} onClick={() => onSend([t.id])}>
                   {sending ? <Spinner size="sm" /> : <Send size={13} strokeWidth={2.25} />}
                   {failed ? "Retry" : "Send"}
-                </Button>
+                </button>
               )}
               <button type="button" className={ROW_BTN} disabled={sending} onClick={() => onUpdate(t.id, undo)} title={t.status === "excluded" ? "Restore" : "Undo"}>
                 <Undo2 size={13} strokeWidth={2.25} />
@@ -768,23 +768,23 @@ export function TransactionsTab({
         const patch = postPatch(t, lookups, prefillOf(t));
         const picked = pickedMatch(t);
         return (
-          <span className="inline-flex items-center gap-[var(--space-xs)]">
+          <span className="inline-flex items-center gap-[var(--space-sm)]">
             {picked ? (
-              <Button size="sm" title={payWords(picked, providerName, true).title} onClick={() => void recordPayment(t, picked)}>
+              <button type="button" className={ROW_PRIMARY} title={payWords(picked, providerName, true).title} onClick={() => void recordPayment(t, picked)}>
                 Record payment
-              </Button>
+              </button>
             ) : (
-              <Button size="sm" disabled={!patch} title={patch ? `Post to ${providerName}` : "Pick a GL account first"} onClick={() => patch && onPost([{ txn: t, patch }])}>
+              <button type="button" className={ROW_PRIMARY} disabled={!patch} title={patch ? `Post to ${providerName}` : "Pick a GL account first"} onClick={() => patch && onPost([{ txn: t, patch }])}>
                 Post
-              </Button>
+              </button>
             )}
             <button type="button" className={ROW_BTN} onClick={() => onOpen(t.id, "match")} title="Match to a bill or an entry already in the books">
               Match
             </button>
-            <button type="button" className={ROW_BTN} onClick={() => onOpen(t.id, "transfer")} title="Money moved between your own accounts">
+            <button type="button" className={ROW_ICON_BTN} onClick={() => onOpen(t.id, "transfer")} title="Money moved between your own accounts" aria-label="Mark as transfer">
               <ArrowLeftRight size={13} strokeWidth={2.25} />
             </button>
-            <button type="button" className={ROW_BTN} onClick={() => onUpdate(t.id, { status: "excluded", matchedInvoiceId: undefined })} title="Exclude: not part of the books">
+            <button type="button" className={ROW_ICON_BTN} onClick={() => onUpdate(t.id, { status: "excluded", matchedInvoiceId: undefined })} title="Exclude: not part of the books" aria-label="Exclude">
               <EyeOff size={13} strokeWidth={2.25} />
             </button>
           </span>
@@ -1045,9 +1045,9 @@ export function TransactionsTab({
                   </span>
                 </span>
                 <span className="inline-flex items-center gap-[var(--space-xs)]">
-                  <Button size="sm" disabled={sendingIds.has(p.out.id)} onClick={() => onPostPair(p)} title={sendsNow ? `One transfer in ${providerName}; both lines move to Transfers` : "Mark both lines as a transfer"}>
+                  <button type="button" className={ROW_PRIMARY} disabled={sendingIds.has(p.out.id)} onClick={() => onPostPair(p)} title={sendsNow ? `One transfer in ${providerName}; both lines move to Transfers` : "Mark both lines as a transfer"}>
                     Post
-                  </Button>
+                  </button>
                   <button type="button" className={ROW_BTN} onClick={() => onRefusePair(p)} title="Not a transfer: keep both lines to review and never pair them again">
                     Not this
                   </button>
