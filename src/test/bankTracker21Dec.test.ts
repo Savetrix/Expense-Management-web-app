@@ -4,13 +4,15 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { tabOf } from "../components/v2/bankTransactions/listView";
-import { payWords } from "../components/v2/bankTransactions/matching";
+import { dialogCandidates, findStrongSuggestions, payWords, withLedgerInvoices } from "../components/v2/bankTransactions/matching";
+import { ownerPrefill, shareholderAccountIn } from "../components/v2/bankTransactions/lineCoding";
+import { buildXeroRequest } from "../lib/bankFeeds/ledger/xero";
 import type { BankTransaction } from "../components/v2/bankTransactions/types";
 import { tidyBankText } from "../lib/bankText";
 import { __closeBankDbForTests, type Db } from "../lib/bankFeeds/db";
 import { setNamedMapping } from "../lib/bankFeeds/ledgerMappings";
-import { buildQbRequest, qbFaultText } from "../lib/bankFeeds/ledger/quickbooks";
-import { LedgerError, type LedgerAccount, type LedgerAdapter, type Posting } from "../lib/bankFeeds/ledger/types";
+import { buildQbRequest, openInvoicesFromQbAnswer, qbFaultText } from "../lib/bankFeeds/ledger/quickbooks";
+import { LedgerError, ledgerInvoiceRef, type LedgerAccount, type LedgerAdapter, type Posting } from "../lib/bankFeeds/ledger/types";
 import { postLines, type PostingServices } from "../lib/bankFeeds/posting";
 import { decide, importCsv, listTransactions, TO_REVIEW_FILTER, toView } from "../lib/bankFeeds/transactions";
 import reducer from "../store/bankFeeds/bankFeedsSlice";
@@ -80,6 +82,61 @@ describe("Part 2: the 'one foreign currency' error", () => {
     assert.deepEqual(deposit.CurrencyRef, { value: "USD" });
     const noCurrency = buildQbRequest({ ...posting, currency: null }, "sx-1-1").request.body as object;
     assert.equal("CurrencyRef" in noCurrency, false);
+  });
+});
+
+describe("#55/#56: money in pays a customer invoice", () => {
+  const deposit = { id: "t1", date: "2026-12-10", amount: 2520, description: "E-TRANSFER ACME LTD", payee: "", status: "review", matchedInvoiceId: undefined } as unknown as BankTransaction;
+  const open = [
+    { invoiceId: "201", customerId: "9", customerName: "Acme Ltd", number: "1042", date: "2026-12-08", balance: 2520 },
+    { invoiceId: "150", customerId: "9", customerName: "Acme Ltd", number: "0007", date: "2020-03-01", balance: 2520 },
+    { invoiceId: "202", customerId: "4", customerName: "Bolt Inc", number: "1043", date: "2026-12-01", balance: 90 },
+  ];
+  const bill = { id: "inv-1", vendor: "Hydro One", number: "B1", date: "2026-12-09", total: 2520, billId: "145", glAccountId: null, taxCodeId: null };
+  const candidates = withLedgerInvoices([bill], open);
+
+  it("the Match list for money in shows customer invoices only, near in amount and date; 2020 only when searched", () => {
+    const shown = dialogCandidates(deposit, candidates, new Set(), "");
+    assert.deepEqual(shown.map((c) => c.number), ["1042"]);
+    assert.ok(dialogCandidates(deposit, candidates, new Set(), "0007").some((c) => c.number === "0007"), "a search finds the old one");
+    const out = { ...deposit, amount: -2520 } as BankTransaction;
+    assert.deepEqual(dialogCandidates(out, candidates, new Set(), "").map((c) => c.vendor), ["Hydro One"], "money out keeps bills");
+  });
+
+  it("one exact fit is suggested; two exact fits are left to the person", () => {
+    const recent = withLedgerInvoices([], open.slice(0, 1));
+    const [s1] = findStrongSuggestions([deposit], recent);
+    assert.equal(s1?.invoice.number, "1042");
+    assert.equal(payWords(s1.invoice, "QuickBooks", true).label, "Record payment");
+    const twin = withLedgerInvoices([], [open[0], { ...open[0], invoiceId: "203", number: "1044" }]);
+    assert.equal(findStrongSuggestions([deposit], twin).length, 0);
+    assert.equal(findStrongSuggestions([{ ...deposit, amount: 2519.99 } as BankTransaction], recent).length, 0, "a different amount is never suggested");
+  });
+
+  it("QuickBooks: a customer payment links the invoice; Xero: a payment on the sales invoice", () => {
+    const posting: Posting = { kind: "customerPayment", date: "2026-12-10", amount: 2520, memo: "E-TRANSFER ACME LTD", currency: "CAD", bankAccount: { id: "91", isCard: false }, customerId: "9", invoiceId: "201" };
+    const qb = buildQbRequest(posting, "sx-1-1");
+    assert.equal(qb.request.path, "/payment");
+    const body = qb.request.body as { CustomerRef: { value: string }; TotalAmt: number; DepositToAccountRef: { value: string }; Line: { LinkedTxn: { TxnId: string; TxnType: string }[] }[] };
+    assert.equal(body.CustomerRef.value, "9");
+    assert.equal(body.TotalAmt, 2520);
+    assert.equal(body.DepositToAccountRef.value, "91");
+    assert.deepEqual(body.Line[0].LinkedTxn[0], { TxnId: "201", TxnType: "Invoice" });
+    const xero = buildXeroRequest(posting, "sx-1-1");
+    assert.match(JSON.stringify(xero.request.body), /"InvoiceID":"201"/);
+  });
+
+  it("reads only open invoices from QuickBooks", () => {
+    const rows = openInvoicesFromQbAnswer({ QueryResponse: { Invoice: [{ Id: "1", CustomerRef: { value: "9", name: "Acme" }, DocNumber: "1", TxnDate: "2026-12-01", Balance: 10 }, { Id: "2", CustomerRef: { value: "9" }, Balance: 0 }] } });
+    assert.deepEqual(rows.map((r) => r.invoiceId), ["1"]);
+  });
+
+  it("the owner's own name on money in suggests Due to Shareholders", () => {
+    const acct = shareholderAccountIn([{ id: "1", name: "Sales" }, { id: "77", name: "Due to Shareholders" }]);
+    const line = { amount: 500, status: "review", postingStatus: undefined, description: "SAURABH KALPASI ()", payee: "", merchantName: "" } as unknown as BankTransaction;
+    assert.equal(ownerPrefill(line, { ownerName: "Saurabh Kalpasi", shareholderAccount: acct, touched: false })?.glAccountId, "77");
+    assert.equal(ownerPrefill({ ...line, amount: -500 } as BankTransaction, { ownerName: "Saurabh Kalpasi", shareholderAccount: acct, touched: false }), null, "money out is not a contribution");
+    assert.equal(ownerPrefill(line, { ownerName: "Saurabh Mehta", shareholderAccount: acct, touched: false }), null, "only the owner's full name");
   });
 });
 
@@ -181,5 +238,36 @@ describe("21 Dec tracker items, on the database", { skip: URL ? false : "BANK_TE
     assert.equal(tabOf(toView(doc) as Pick<BankTransaction, "status" | "postingStatus">), "review");
     assert.equal(await db.txns.countDocuments({ _id: line.id, ...TO_REVIEW_FILTER }), 1);
     assert.match(toView(doc).posting?.error ?? "", /currency of the bill/);
+  });
+
+  it("#55: a money-in line matched to a customer invoice posts one customer payment, once", async () => {
+    const line = await seed("E-TRANSFER ACME LTD", 2520);
+    await decide(db, { qbConnectionId: QB, id: line.id, userId: "u1", patch: { status: "matched", matchedInvoiceId: ledgerInvoiceRef({ invoiceId: "201", customerId: "9" }) } });
+    const { svc, calls } = fake();
+    const [out] = await postLines(db, svc, { qbConnectionId: QB, ids: [line.id, line.id], userId: "u1" });
+    assert.ok(out.ok, out.error);
+    await postLines(db, svc, { qbConnectionId: QB, ids: [line.id], userId: "u1" });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].kind, "customerPayment");
+    assert.deepEqual([(calls[0] as { customerId: string }).customerId, (calls[0] as { invoiceId: string }).invoiceId, calls[0].currency], ["9", "201", "USD"]);
+  });
+
+  it("#55: money in matched to a bill is refused before anything is sent", async () => {
+    const line = await seed("REFUND", 50);
+    await decide(db, { qbConnectionId: QB, id: line.id, userId: "u1", patch: { status: "matched", matchedInvoiceId: "inv-1" } });
+    const { svc, calls } = fake();
+    const [out] = await postLines(db, svc, { qbConnectionId: QB, ids: [line.id], userId: "u1" });
+    assert.equal(out.ok, false);
+    assert.equal(calls.length, 0);
+    assert.match(out.error ?? "", /customer invoice/);
+  });
+
+  it("#56: a deposit with a customer sends the customer, not a vendor", async () => {
+    const line = await seed("STRIPE PAYOUT", 300);
+    await decide(db, { qbConnectionId: QB, id: line.id, userId: "u1", patch: { status: "ready", glAccountId: "7", taxCodeId: "zr", customerId: "9" } });
+    const { svc, calls } = fake();
+    const [out] = await postLines(db, svc, { qbConnectionId: QB, ids: [line.id], userId: "u1" });
+    assert.ok(out.ok, out.error);
+    assert.equal((calls[0] as { customerId?: string }).customerId, "9");
   });
 });

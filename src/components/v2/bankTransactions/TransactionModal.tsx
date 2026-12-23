@@ -18,7 +18,7 @@ import { PicksExplained } from "@/components/v2/suggestions/PicksExplained";
 
 import { codingFor, codingLabel, picksFor, type Lookups } from "./coding";
 import { formatAmount } from "./format";
-import { billsFor, isExactAmount, rankInvoices, vendorAgrees } from "./matching";
+import { dialogCandidates, isExactAmount, vendorAgrees } from "./matching";
 import { TransferModal } from "./TransferModal";
 import type { BankAccount, BankTransaction, InvoiceCandidate } from "./types";
 import { AddVendorModalV2 } from "@/components/v2/vendors/AddVendorModalV2";
@@ -95,18 +95,11 @@ export function TransactionModal({
   const [payee, setPayee] = useState(txn?.payee ?? "");
   const [showChecks, setShowChecks] = useState(false);
 
-  const ranked = useMemo(
-    () => (txn ? rankInvoices(txn, closedBills ? billsFor(txn, invoices, closedBills) : invoices) : []),
-    [txn, invoices, closedBills],
-  );
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return q
-      ? ranked.filter((c) =>
-          `${c.vendor} ${c.number}`.toLowerCase().includes(q),
-        )
-      : ranked;
-  }, [ranked, search]);
+  // Right direction (bills for money out, customer invoices for money in), and
+  // without a search only near amounts and dates (#55, 21 Dec).
+  const visible = useMemo(() => (txn ? dialogCandidates(txn, invoices, closedBills ?? new Set(), search) : []), [txn, invoices, closedBills, search]);
+  const moneyIn = (txn?.amount ?? 0) > 0;
+  const doc = moneyIn ? "customer invoice" : "bill";
   const glChoices = useMemo(
     () => (txn ? bankLineGlChoices({ chart, backendGl: lookups.glAccounts, lineLedgerId: lineLedgerId(txn, bankAccounts, named), moneyIn: txn.amount > 0 }) : []),
     [txn, chart, lookups.glAccounts, bankAccounts, named],
@@ -299,7 +292,7 @@ export function TransactionModal({
           {!inactive && (
             <section className="flex flex-col gap-[var(--space-sm)]">
               <h3 className="text-body font-bold text-content-primary">
-                {payBill ? "Pay a bill" : "Match to a bill"}
+                {payBill ? "Pay a bill" : `Match to a ${doc}`}
               </h3>
               {payBill && (
                 <p className="text-body-sm text-content-secondary">
@@ -319,20 +312,22 @@ export function TransactionModal({
               )}
               {invoices.length === 0 ? (
                 <p className="text-body-sm text-content-secondary">
-                  No bills available to match yet.
+                  No {doc}s available to match yet.
                 </p>
               ) : (
                 <>
                   <SearchInput
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search by vendor or number…"
+                    placeholder={moneyIn ? "Search by customer or number…" : "Search by vendor or number…"}
                     widthClassName="w-full lg:w-full"
                   />
                   <ul className="max-h-52 overflow-y-auto rounded-md border border-border">
                     {visible.length === 0 && (
                       <li className="p-[var(--space-sm)] text-body-sm text-content-secondary">
-                        {search ? "No bills match." : "No unpaid bills to match. Bills already paid, or matched to another line, aren't shown."}
+                        {search
+                          ? `No ${doc}s match.`
+                          : `No open ${doc} with a near amount and date. Search by name or number to see older ones.`}
                       </li>
                     )}
                     {visible.slice(0, 50).map((c, i) => (

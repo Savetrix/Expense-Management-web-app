@@ -64,9 +64,11 @@ interface PostingBase {
  */
 export type Posting =
   | (PostingBase & { kind: "expense"; bankAccount: { id: string; isCard: boolean }; vendorId: string | null; glAccountId: string; taxCodeId: string | null; taxRate: number | null })
-  | (PostingBase & { kind: "deposit"; bankAccount: { id: string; isCard: boolean }; vendorId: string | null; glAccountId: string; taxCodeId: string | null; taxRate: number | null })
+  | (PostingBase & { kind: "deposit"; bankAccount: { id: string; isCard: boolean }; vendorId: string | null; glAccountId: string; taxCodeId: string | null; taxRate: number | null; customerId?: string | null })
   | (PostingBase & { kind: "billPayment"; bankAccount: { id: string; isCard: boolean }; vendorId: string; billId: string })
-  | (PostingBase & { kind: "transfer"; fromAccountId: string; toAccountId: string });
+  | (PostingBase & { kind: "transfer"; fromAccountId: string; toAccountId: string })
+  /** Money in paying a customer's invoice (#55, 21 Dec): a QuickBooks Payment, a Xero payment on the sales invoice. */
+  | (PostingBase & { kind: "customerPayment"; bankAccount: { id: string; isCard: boolean }; customerId: string; invoiceId: string });
 
 export interface PostedEntry {
   externalId: string;
@@ -167,6 +169,37 @@ export interface LedgerAdapter {
   post(ctx: LedgerContext, posting: Posting, idempotencyKey: string): Promise<PostedEntry>;
   /** Bills with something left to pay, dated in the last year: entered in QuickBooks/Xero by hand too, not only through ScanTrix. */
   openBills?(ctx: LedgerContext): Promise<OpenBill[]>;
+  /** Customer invoices with something left to pay, dated in the last year (money in, #55). */
+  openInvoices?(ctx: LedgerContext): Promise<OpenInvoice[]>;
+  /** The company's active customers, for the Payee box on money in (#56). */
+  customers?(ctx: LedgerContext): Promise<LedgerCustomer[]>;
+  /** Adds a customer and returns it (#56: "add a new customer the same way we add a vendor"). */
+  createCustomer?(ctx: LedgerContext, name: string): Promise<LedgerCustomer>;
+}
+
+export interface LedgerCustomer {
+  id: string;
+  name: string;
+  currency: string | null;
+}
+
+/** A customer invoice in QuickBooks/Xero with money still owed on it (a match candidate for money in). */
+export interface OpenInvoice {
+  invoiceId: string;
+  customerId: string;
+  customerName: string;
+  number: string;
+  date: string;
+  /** What is left to pay. */
+  balance: number;
+  currency: string | null;
+}
+
+/** A match to a customer invoice is saved as "ledgerinv:<invoiceId>:<customerId>". */
+export const ledgerInvoiceRef = (i: Pick<OpenInvoice, "invoiceId" | "customerId">) => `ledgerinv:${i.invoiceId}:${i.customerId}`;
+export function parseLedgerInvoiceRef(ref: string | null | undefined): { invoiceId: string; customerId: string } | null {
+  const m = /^ledgerinv:([^:]{1,40}):([^:]{1,40})$/.exec(ref ?? "");
+  return m ? { invoiceId: m[1], customerId: m[2] } : null;
 }
 
 /** A bill in QuickBooks/Xero with money still owed on it (a match candidate). */

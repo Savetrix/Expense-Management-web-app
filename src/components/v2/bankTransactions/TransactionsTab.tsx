@@ -18,7 +18,7 @@ import { taxCodeId, taxCodeLabel } from "@/lib/quickbooks/taxCode";
 import { ConfidenceLabel } from "@/components/v2/suggestions/ConfidenceLabel";
 
 import { codingFor, isSuggestedField, isSureLine, picksFor, surePatch, type Lookups } from "./coding";
-import { aiFillReport, prefillFor, shownCoding, vendorNameKey, type Prefill } from "./lineCoding";
+import { aiFillReport, ownerPrefill, prefillFor, shareholderAccountIn, shownCoding, vendorNameKey, type Prefill } from "./lineCoding";
 import type { TransferPair } from "./transferPairs";
 import type { AutoClassification } from "@/lib/suggestions/match";
 import type { FeaturesDto } from "@/store/bankFeeds/bankFeedsApi";
@@ -26,7 +26,7 @@ import { formatAmount } from "./format";
 import { findStrongSuggestions, isLedgerBill, type StrongSuggestion } from "./matching";
 import { LINE_COLUMN_WIDTH, SuggestedMatches } from "./SuggestedMatches";
 import { STATUS_LABEL } from "./TransactionModal";
-import type { LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
+import type { CustomerDto, LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
 import { suggestedVendorName } from "@/lib/suggestions/similar";
 
 import { bankLineGlChoices, lineCurrency, lineLedgerId, newVendorPatch, vendorFormDefaults } from "./glList";
@@ -89,6 +89,9 @@ interface TransactionsTabProps {
   onPostBillAndPay?: (s: StrongSuggestion) => void;
   /** Why a ScanTrix bill can't be posted yet ("Bill waiting in ScanTrix"), or null when it can. */
   billWaiting?: (invoiceId: string) => string | null;
+  /** Money in: the Payee box lists customers (#56, 21 Dec). */
+  customers?: CustomerDto[];
+  onAddCustomer?: (name: string) => Promise<CustomerDto | null>;
 }
 
 /** Decided lines that go to QuickBooks/Xero. */
@@ -149,6 +152,8 @@ export function TransactionsTab({
   onRefusePair,
   onPostBillAndPay,
   billWaiting,
+  customers = [],
+  onAddCustomer,
 }: TransactionsTabProps) {
   const [pickingVendor, setPickingVendor] = useState<Set<string>>(new Set());
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
@@ -163,8 +168,17 @@ export function TransactionsTab({
   const [adding, setAdding] = useState<{ txnId: string; kind: "vendor" | "gl"; name: string } | null>(null);
   const [requesting, setRequesting] = useState<BankTransaction[] | null>(null);
   const qbConnectionId = useAppSelector((st) => st.quickBooks.qbConnectionId);
+  // The signed-in owner's own name on money in = an owner contribution (#56).
+  const ownerName = useAppSelector((st) => {
+    const conns = st.quickBooks.connections;
+    const active = conns.length === 1 ? conns[0] : conns.find((c) => c._id === st.quickBooks.qbConnectionId);
+    const u = st.auth.user?.data?.user;
+    return active?.role?.toLowerCase() === "owner" && u ? `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() : null;
+  });
 
   const vendorOptions = useMemo(() => lookups.vendors.map((v) => ({ id: v._id, label: v.displayName })), [lookups.vendors]);
+  const customerOptions = useMemo(() => customers.map((c) => ({ id: c.id, label: c.name })), [customers]);
+  const customerName = (id: string | undefined) => (id ? customers.find((c) => c.id === id)?.name : undefined);
   // The other side of the line's entry: the full chart of accounts without
   // Bank-type accounts or the line's own account (glList.ts).
   const ledgerNameById = useMemo(() => new Map(ledger.accounts.map((a) => [a.id, a.name])), [ledger.accounts]);
@@ -234,8 +248,13 @@ export function TransactionsTab({
       vendorIdByName: (name: string) => vendorIdByName.get(vendorNameKey(name)),
       reasonFor: (t: BankTransaction, gl: string) => picksFor(t, lookups, (id) => lookups.glById.get(id)?.name ?? ledgerNameById.get(id)).find((p) => p.pick.glAccountId === gl)?.reason,
     };
-    return new Map(rows.filter((t) => !paired.has(t.id)).map((t) => [t.id, prefillFor(t, ctx)]));
-  }, [rows, pairs, mode, features.aiPrefill, lookups, vendorIdByName, ledgerNameById]);
+    const shareholderAccount = shareholderAccountIn(ledger.accounts);
+    return new Map(
+      rows
+        .filter((t) => !paired.has(t.id))
+        .map((t) => [t.id, prefillFor(t, ctx) ?? (features.aiPrefill ? ownerPrefill(t, { ownerName, shareholderAccount, touched: !!(t.categoryId || t.customerId || t.vendorId) }) : null)]),
+    );
+  }, [rows, pairs, mode, features.aiPrefill, lookups, vendorIdByName, ledgerNameById, ledger.accounts, ownerName]);
   const prefillOf = (t: BankTransaction) => prefills.get(t.id) ?? null;
   const sureIds = useMemo(() => new Set(sureLines.map((t) => t.id)), [sureLines]);
   // One list: the lines ScanTrix picked first, lightly highlighted, then the rest (Saurabh, 13 Nov).
@@ -371,9 +390,36 @@ export function TransactionsTab({
     },
     {
       key: "vendor",
-      header: "Vendor",
+      header: "Payee",
       width: LINE_COLUMN_WIDTH.vendor,
       render: (t) => {
+        // Money in: the payee is a customer, as in QuickBooks (#56).
+        if (t.amount > 0 && !sureIds.has(t.id)) {
+          const name = customerName(t.customerId) ?? t.payee;
+          if (!editable(t)) return <span className="block truncate text-content-secondary">{name || "—"}</span>;
+          return (
+            <CreatableCombobox
+              floating
+              options={customerOptions}
+              noun="customer"
+              ariaLabel={`Customer for ${t.description}`}
+              value={t.customerId ?? ""}
+              valueLabel={!t.customerId ? t.payee : undefined}
+              tone={fieldTone(t)}
+              placeholder="Customer"
+              clearLabel="No customer"
+              onSelect={(id) => onUpdate(t.id, { customerId: id || undefined, payee: customerName(id) ?? undefined })}
+              suggestedNew={newVendorName(t)}
+              onAddNew={
+                onAddCustomer
+                  ? (typed) => {
+                      void onAddCustomer(typed || newVendorName(t)).then((c) => c && onUpdate(t.id, { customerId: c.id, payee: c.name }));
+                    }
+                  : undefined
+              }
+            />
+          );
+        }
         if (sureIds.has(t.id)) {
           const v = sureValues(t);
           const name = (v.vendorId && lookups.vendorById.get(v.vendorId)?.displayName) || v.payee;

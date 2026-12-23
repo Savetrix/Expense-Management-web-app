@@ -131,6 +131,8 @@ export interface TxnDoc {
   glAccountId: string | null;
   taxCodeId: string | null;
   vendorId: string | null;
+  /** Money in: the customer who paid, in QuickBooks/Xero's own ids (#56, 21 Dec). Absent on older lines. */
+  customerId?: string | null;
   payee: string | null;
   decidedBy: string | null;
   decidedAt: Date | null;
@@ -200,7 +202,7 @@ export interface LedgerMappingDoc {
 /** What was sent to QuickBooks/Xero for one line (TxnDoc.posting). */
 export interface PostingRecord {
   provider: string;
-  kind: "expense" | "deposit" | "billPayment" | "transfer";
+  kind: "expense" | "deposit" | "billPayment" | "transfer" | "customerPayment";
   /** Sent as QuickBooks' requestid / Xero's Idempotency-Key; changes only after a definite failure. */
   idempotencyKey: string;
   attempt: number;

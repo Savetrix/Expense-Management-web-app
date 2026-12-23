@@ -83,6 +83,7 @@ async function bankPreview(name: string, args: Record<string, unknown>, accessTo
       return `Put the bank line ${text} back in To review.`;
     case "match_bank_line_to_bill": {
       const ref = str(args.billId) ?? "";
+      if (ref.startsWith("ledgerinv:")) return `Match the bank line ${text} to the customer invoice picked in ${provider}, and send it to ${provider} as that customer's payment.`;
       const ledger = parseLedgerBillRef(ref);
       const invoice = ledger ? null : await quiet(lookups.invoice(ref));
       const bill = invoice ? `the bill from ${invoice.vendor ?? "the vendor"}${invoice.invoiceNumber ? ` #${invoice.invoiceNumber}` : ""} (${money(invoice.totalAmount ?? invoice.amount, invoice.currency)})` : `the bill picked in ${provider}`;

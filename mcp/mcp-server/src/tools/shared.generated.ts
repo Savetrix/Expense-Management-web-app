@@ -108,7 +108,7 @@ export const SHARED_TOOLS: SharedTool[] = [
   {
     "name": "match_bank_line_to_bill",
     "title": "Match bank line to bill",
-    "description": "Match a money-out bank line to the bill it paid, then send it to the accounting software as the bill's payment, as the bank screen's Match does. billId comes from savetrix_get_bank_line's billsItMayPay. The person sees what will change and says yes first. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
+    "description": "Match a bank line to what it paid, then send it to the accounting software, as the bank screen's Match does. Money out pays a bill: billId comes from savetrix_get_bank_line's billsItMayPay. Money in pays a customer invoice: billId is the invoiceId from savetrix_get_bank_line's invoicesItMayPay, sent as the customer's payment. The person sees what will change and says yes first. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -118,7 +118,7 @@ export const SHARED_TOOLS: SharedTool[] = [
         },
         "billId": {
           "type": "string",
-          "description": "The billId from savetrix_get_bank_line's billsItMayPay."
+          "description": "The billId from savetrix_get_bank_line's billsItMayPay, or for money in the invoiceId from its invoicesItMayPay."
         },
         "confirmationToken": {
           "type": "string",

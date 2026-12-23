@@ -15,7 +15,7 @@
 import type { Db } from "./db";
 import { readLists } from "./companyLists";
 import { ledgerAccountFor } from "./ledgerMappings";
-import { LedgerError, type LedgerAccount, type LedgerAdapter, type LedgerContext, type Posting } from "./ledger/types";
+import { LedgerError, parseLedgerInvoiceRef, type LedgerAccount, type LedgerAdapter, type LedgerContext, type Posting } from "./ledger/types";
 import type { PostingRecord, TxnDoc } from "./schema";
 import { logEvent } from "./store";
 import { toView, type BankTransactionView } from "./transactions";
@@ -93,8 +93,15 @@ async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, Led
       : { kind: "transfer", date: txn.date, amount, memo, fromAccountId: other.id, toAccountId: bank.id };
   }
 
+  if (txn.status === "matched" && txn.amountCents > 0) {
+    // Money in pays a customer's invoice (#55, 21 Dec): a customer payment, never a bill payment.
+    const invoice = parseLedgerInvoiceRef(txn.matchedInvoiceId);
+    if (!invoice) throw new LineRefused("Money coming in pays a customer invoice, not a bill. Undo the match and pick the invoice.");
+    if (bankAccount.isCard) throw new LineRefused(`A customer payment can't go into a card account in ${name}. Map "${txn.accountLabel}" to a bank account.`);
+    return { kind: "customerPayment", date: txn.date, amount, memo, currency, bankAccount, customerId: invoice.customerId, invoiceId: invoice.invoiceId };
+  }
+
   if (txn.status === "matched") {
-    if (txn.amountCents > 0) throw new LineRefused("Money coming in can't pay a bill. Undo the match.");
     if (!txn.matchedInvoiceId) throw new LineRefused("Pick the bill this line paid.");
     const bill = await svc.bill(txn.matchedInvoiceId);
     if (!bill) throw new LineRefused(`The matched bill isn't in ${name} yet. Post the bill first, then send this payment.`);
@@ -120,7 +127,7 @@ async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, Led
   }
   const taxRate = txn.taxCodeId ? ((await svc.taxRates()).get(txn.taxCodeId) ?? null) : null;
   const base = { date: txn.date, amount, memo, currency, bankAccount, vendorId, glAccountId: txn.glAccountId, taxCodeId: txn.taxCodeId, taxRate };
-  return txn.amountCents < 0 ? { kind: "expense", ...base } : { kind: "deposit", ...base };
+  return txn.amountCents < 0 ? { kind: "expense", ...base } : { kind: "deposit", ...base, customerId: txn.customerId ?? null };
 }
 
 /** The other side of a transfer: same amount the other way, a few days apart, pointing back at this account. */
@@ -294,7 +301,7 @@ export async function postLines(db: Db, svc: PostingServices, args: { qbConnecti
           postingStatus: "failed",
           posting: {
             provider: svc.ledger.provider,
-            kind: prev?.kind ?? (current.status === "matched" ? "billPayment" : current.status === "transfer" ? "transfer" : current.amountCents < 0 ? "expense" : "deposit"),
+            kind: prev?.kind ?? (current.status === "matched" ? (current.amountCents > 0 ? "customerPayment" : "billPayment") : current.status === "transfer" ? "transfer" : current.amountCents < 0 ? "expense" : "deposit"),
             idempotencyKey: prev?.idempotencyKey ?? "",
             attempt: prev?.attempt ?? 0,
             externalId: null,

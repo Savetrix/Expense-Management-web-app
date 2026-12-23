@@ -35,6 +35,7 @@ export interface BankTransactionView {
   categoryId?: string;
   taxCodeId?: string;
   vendorId?: string;
+  customerId?: string;
   payee?: string;
   merchantName?: string;
   bankCategory?: string;
@@ -90,6 +91,7 @@ export function toView(r: TxnDoc): BankTransactionView {
     categoryId: r.glAccountId ?? undefined,
     taxCodeId: r.taxCodeId ?? undefined,
     vendorId: r.vendorId ?? undefined,
+    customerId: r.customerId ?? undefined,
     payee: r.payee ?? undefined,
     merchantName: tidyBankText(r.merchantName ?? r.counterpartyName) || undefined,
     bankCategory: r.categoryDetailed ?? r.categoryPrimary ?? undefined,
@@ -152,6 +154,8 @@ export interface DecisionPatch {
   glAccountId?: string | null;
   taxCodeId?: string | null;
   vendorId?: string | null;
+  /** Money in only: the customer who paid (#56). */
+  customerId?: string | null;
   payee?: string | null;
 }
 
@@ -205,6 +209,7 @@ export function readPatch(body: Record<string, unknown>): DecisionPatch | string
   patch.glAccountId = str(body.categoryId, 64);
   patch.taxCodeId = str(body.taxCodeId, 64);
   patch.vendorId = str(body.vendorId, 64);
+  patch.customerId = str(body.customerId, 64);
   patch.payee = str(body.payee);
   return patch;
 }

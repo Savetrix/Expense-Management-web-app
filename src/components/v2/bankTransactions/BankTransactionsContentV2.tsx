@@ -22,6 +22,11 @@ import {
   updateBankTransaction,
   fetchSuggestionSettings,
   fetchOpenBills,
+  fetchOpenInvoices,
+  fetchCustomers,
+  createCustomer,
+  type CustomerDto,
+  type OpenInvoiceDto,
   refuseTransferPair,
   syncDueBanks,
   type OpenBillDto,
@@ -39,7 +44,7 @@ import { ConnectBankModal } from "./ConnectBankModal";
 import { ConnectedAccountsTab } from "./ConnectedAccountsTab";
 import { tabOf } from "./listView";
 import { ImportFileModal } from "./ImportFileModal";
-import { closedBills, toCandidates, withLedgerBills, type StrongSuggestion } from "./matching";
+import { closedBills, toCandidates, withLedgerBills, withLedgerInvoices, type StrongSuggestion } from "./matching";
 import { fetchPaperwork } from "./paperworkClient";
 import { PaperworkTab } from "./PaperworkTab";
 import { TransactionModal } from "./TransactionModal";
@@ -199,13 +204,38 @@ export function BankTransactionsContentV2() {
 
   // Bills entered straight into QuickBooks/Xero are candidates too (24 Nov), read when the page opens and every 5 minutes.
   const [ledgerBills, setLedgerBills] = useState<OpenBillDto[]>([]);
+  // Money in is matched to open customer invoices (#55, 21 Dec), read alongside the bills.
+  const [ledgerInvoices, setLedgerInvoices] = useState<OpenInvoiceDto[]>([]);
   const candidates = useMemo(
-    () => withLedgerBills(toCandidates(pendingInvoices, autoPostedInvoices, manualPostedInvoices), ledgerBills),
-    [pendingInvoices, autoPostedInvoices, manualPostedInvoices, ledgerBills],
+    () => withLedgerInvoices(withLedgerBills(toCandidates(pendingInvoices, autoPostedInvoices, manualPostedInvoices), ledgerBills), ledgerInvoices),
+    [pendingInvoices, autoPostedInvoices, manualPostedInvoices, ledgerBills, ledgerInvoices],
   );
+  // The Payee box on money in lists customers (#56); a new one is added in QuickBooks/Xero.
+  const [customers, setCustomers] = useState<CustomerDto[]>([]);
+  useEffect(() => {
+    setCustomers([]);
+    if (!qbConnectionId || !canPost) return;
+    let cancelled = false;
+    void dispatch(fetchCustomers()).then((r) => {
+      if (!cancelled && fetchCustomers.fulfilled.match(r)) setCustomers(r.payload);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dispatch, qbConnectionId, canPost]);
+  const addCustomer = async (name: string): Promise<CustomerDto | null> => {
+    const r = await dispatch(createCustomer(name));
+    if (!createCustomer.fulfilled.match(r)) {
+      showToast(r.payload?.message ?? `Couldn't add the customer in ${provider.name}.`, "error");
+      return null;
+    }
+    setCustomers((prev) => [...prev, r.payload].sort((a, b) => a.name.localeCompare(b.name)));
+    showToast(`${r.payload.name} added as a customer in ${provider.name}.`, "success");
+    return r.payload;
+  };
   // Bills paid in QuickBooks/Xero (or matched to a line already) aren't offered
   // for a match. Asked once per set of bills; on failure every bill is offered.
-  const billIdsKey = useMemo(() => Array.from(new Set(candidates.map((c) => c.billId).filter(Boolean))).sort().join(","), [candidates]);
+  const billIdsKey = useMemo(() => Array.from(new Set(candidates.filter((c) => c.kind !== "invoice").map((c) => c.billId).filter(Boolean))).sort().join(","), [candidates]);
   const [paidBills, setPaidBills] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     if (!qbConnectionId || !billIdsKey) return;
@@ -236,13 +266,18 @@ export function BankTransactionsContentV2() {
   useEffect(() => {
     if (!qbConnectionId || !canPost || !features.autoMatch) {
       setLedgerBills([]);
+      setLedgerInvoices([]);
       return;
     }
     let cancelled = false;
-    const read = () =>
+    const read = () => {
       void dispatch(fetchOpenBills()).then((r) => {
         if (!cancelled && fetchOpenBills.fulfilled.match(r)) setLedgerBills(r.payload);
       });
+      void dispatch(fetchOpenInvoices()).then((r) => {
+        if (!cancelled && fetchOpenInvoices.fulfilled.match(r)) setLedgerInvoices(r.payload);
+      });
+    };
     read();
     const timer = window.setInterval(() => document.visibilityState === "visible" && read(), 5 * 60_000);
     return () => {
@@ -567,6 +602,8 @@ export function BankTransactionsContentV2() {
             onRefusePair={(p) => void refusePair(p)}
             onPostBillAndPay={(x) => void postBillAndPay(x)}
             billWaiting={billWaiting}
+            customers={customers}
+            onAddCustomer={addCustomer}
             lookups={lookups}
             loading={!bank.transactionsLoaded && bank.transactionsLoading}
             ledger={ledger}

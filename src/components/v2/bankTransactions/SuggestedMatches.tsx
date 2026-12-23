@@ -48,21 +48,52 @@ interface SuggestedMatchesProps {
  * date and vendor. Each one shows the same details as a line below — the bill's
  * vendor, GL account and tax code — so the person sees where the money goes.
  */
-export function SuggestedMatches({ suggestions, lookups, providerName, sends, onAccept, onDismiss, onAcceptAll, onPostBillAndPay, billWaiting }: SuggestedMatchesProps) {
+export function SuggestedMatches({
+  suggestions,
+  lookups,
+  providerName,
+  sends,
+  onAccept,
+  onDismiss,
+  onAcceptAll,
+  onPostBillAndPay,
+  billWaiting,
+}: SuggestedMatchesProps) {
   if (suggestions.length === 0) return null;
   const n = suggestions.length;
 
   const columns: DataTableColumn<StrongSuggestion>[] = [
-    { key: "select", header: "", width: LINE_COLUMN_WIDTH.select, render: () => <Sparkles size={14} strokeWidth={2.25} className="text-accent" aria-hidden /> },
-    { key: "date", header: "Date", width: LINE_COLUMN_WIDTH.date, render: (s) => <span className="whitespace-nowrap">{s.txn.date}</span> },
+    {
+      key: "select",
+      header: "",
+      width: LINE_COLUMN_WIDTH.select,
+      render: () => (
+        <Sparkles
+          size={14}
+          strokeWidth={2.25}
+          className="text-accent"
+          aria-hidden
+        />
+      ),
+    },
+    {
+      key: "date",
+      header: "Date",
+      width: LINE_COLUMN_WIDTH.date,
+      render: (s) => <span className="whitespace-nowrap">{s.txn.date}</span>,
+    },
     {
       key: "description",
       header: "Description",
       width: LINE_COLUMN_WIDTH.description,
       render: (s) => (
         <>
-          <span className="block truncate font-semibold text-content-primary">{s.txn.description || "—"}</span>
-          <span className="block truncate text-content-secondary">{s.txn.accountName || "—"}</span>
+          <span className="block truncate font-semibold text-content-primary">
+            {s.txn.description || "—"}
+          </span>
+          <span className="block truncate text-content-secondary">
+            {s.txn.accountName || "—"}
+          </span>
         </>
       ),
     },
@@ -71,26 +102,51 @@ export function SuggestedMatches({ suggestions, lookups, providerName, sends, on
       header: "Amount",
       width: LINE_COLUMN_WIDTH.amount,
       align: "right",
-      render: (s) => <span className="font-semibold text-status-danger-text">{formatAmount(s.txn.amount)}</span>,
+      render: (s) => (
+        <span className="font-semibold text-status-danger-text">
+          {formatAmount(s.txn.amount)}
+        </span>
+      ),
     },
-    { key: "vendor", header: "Vendor", width: LINE_COLUMN_WIDTH.vendor, render: (s) => <span className="block truncate">{s.invoice.vendor}</span> },
+    {
+      key: "vendor",
+      header: "Payee",
+      width: LINE_COLUMN_WIDTH.vendor,
+      render: (s) => <span className="block truncate">{s.invoice.vendor}</span>,
+    },
     {
       key: "gl",
       header: "GL account",
       width: LINE_COLUMN_WIDTH.gl,
       render: (s) => {
-        const gl = s.invoice.glAccountId ? lookups.glById.get(s.invoice.glAccountId)?.name : undefined;
-        const bill = `Pays bill${s.invoice.number ? ` #${s.invoice.number}` : ""} · ${s.invoice.date}`;
+        const gl = s.invoice.glAccountId
+          ? lookups.glById.get(s.invoice.glAccountId)?.name
+          : undefined;
+        // Customer payments read differently from bill payments (#56, 21 Dec).
+        const bill =
+          s.invoice.kind === "invoice"
+            ? `Customer payment · invoice${s.invoice.number ? ` #${s.invoice.number}` : ""} · ${s.invoice.date}`
+            : `Pays bill${s.invoice.number ? ` #${s.invoice.number}` : ""} · ${s.invoice.date}`;
         return (
           <>
             <span className="block truncate">{gl || "—"}</span>
             {s.invoice.billId ? (
-              <span className="block truncate text-content-secondary" title={bill}>
+              <span
+                className="block truncate text-content-secondary"
+                title={bill}
+              >
                 {bill}
               </span>
             ) : (
-              <span className="flex items-center gap-0.5 truncate font-semibold text-status-warning-text" title={`Post the bill to ${providerName} first; until then this payment can't be sent.`}>
-                <AlertTriangle size={12} strokeWidth={2.25} className="shrink-0" />
+              <span
+                className="flex items-center gap-0.5 truncate font-semibold text-status-warning-text"
+                title={`Post the bill to ${providerName} first; until then this payment can't be sent.`}
+              >
+                <AlertTriangle
+                  size={12}
+                  strokeWidth={2.25}
+                  className="shrink-0"
+                />
                 Bill not in {providerName} yet
               </span>
             )}
@@ -103,19 +159,37 @@ export function SuggestedMatches({ suggestions, lookups, providerName, sends, on
       header: "Tax",
       width: LINE_COLUMN_WIDTH.tax,
       render: (s) => {
-        const tax = s.invoice.taxCodeId ? lookups.taxById.get(s.invoice.taxCodeId) : undefined;
-        return <span className="block truncate">{tax ? taxCodeLabel(tax) : "—"}</span>;
+        const tax = s.invoice.taxCodeId
+          ? lookups.taxById.get(s.invoice.taxCodeId)
+          : undefined;
+        return (
+          <span className="block truncate">
+            {tax ? taxCodeLabel(tax) : "—"}
+          </span>
+        );
       },
     },
     {
       key: "paperwork",
-      header: <Paperclip size={13} strokeWidth={2.25} aria-label="Invoice or receipt" />,
-      width: LINE_COLUMN_WIDTH.paperwork,
-      render: (s) => (
-        <Link href={`/invoices/${s.invoice.id}`} title={`${s.invoice.vendor}${s.invoice.number ? ` #${s.invoice.number}` : ""} in ScanTrix`} className="inline-flex text-accent hover:opacity-80">
-          <Paperclip size={16} strokeWidth={2.25} />
-        </Link>
+      header: (
+        <Paperclip
+          size={13}
+          strokeWidth={2.25}
+          aria-label="Invoice or receipt"
+        />
       ),
+      width: LINE_COLUMN_WIDTH.paperwork,
+      render: (s) =>
+        // A customer invoice lives only in the accounting software, not in ScanTrix.
+        s.invoice.kind === "invoice" ? null : (
+          <Link
+            href={`/invoices/${s.invoice.id}`}
+            title={`${s.invoice.vendor}${s.invoice.number ? ` #${s.invoice.number}` : ""} in ScanTrix`}
+            className="inline-flex text-accent hover:opacity-80"
+          >
+            <Paperclip size={16} strokeWidth={2.25} />
+          </Link>
+        ),
     },
     {
       key: "actions",
@@ -126,20 +200,39 @@ export function SuggestedMatches({ suggestions, lookups, providerName, sends, on
         const sendsThis = sends && Boolean(s.invoice.billId);
         return (
           <span className="inline-flex items-center gap-[var(--space-xs)]">
-            {sends && !s.invoice.billId && onPostBillAndPay && billWaiting?.(s.invoice.id) ? (
-              <Link href={`/invoices/${s.invoice.id}`} className="text-caption font-semibold text-accent hover:underline" title={billWaiting(s.invoice.id) ?? undefined}>
+            {sends &&
+            !s.invoice.billId &&
+            onPostBillAndPay &&
+            billWaiting?.(s.invoice.id) ? (
+              <Link
+                href={`/invoices/${s.invoice.id}`}
+                className="text-caption font-semibold text-accent hover:underline"
+                title={billWaiting(s.invoice.id) ?? undefined}
+              >
                 Bill waiting in ScanTrix
               </Link>
             ) : sends && !s.invoice.billId && onPostBillAndPay ? (
-              <Button size="sm" onClick={() => onPostBillAndPay(s)} title={`Post this bill to ${providerName}, then pay it with this bank line`}>
+              <Button
+                size="sm"
+                onClick={() => onPostBillAndPay(s)}
+                title={`Post this bill to ${providerName}, then pay it with this bank line`}
+              >
                 Post bill &amp; pay
               </Button>
             ) : (
-              <Button size="sm" onClick={() => onAccept(s)} title={payWords(s.invoice, providerName, sendsThis).title}>
+              <Button
+                size="sm"
+                onClick={() => onAccept(s)}
+                title={payWords(s.invoice, providerName, sendsThis).title}
+              >
                 {payWords(s.invoice, providerName, sendsThis).label}
               </Button>
             )}
-            <Button size="sm" variant="outline" onClick={() => onDismiss(s.txn.id)}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onDismiss(s.txn.id)}
+            >
               Not this
             </Button>
           </span>
@@ -149,7 +242,10 @@ export function SuggestedMatches({ suggestions, lookups, providerName, sends, on
   ];
 
   return (
-    <section className="border-b border-border bg-surface-alt" aria-label="Suggested matches">
+    <section
+      className="border-b border-border bg-surface-alt"
+      aria-label="Suggested matches"
+    >
       <div className="flex flex-wrap items-center justify-between gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-sm)]">
         <div>
           <h3 className="flex items-center gap-[var(--space-xs)] text-body-sm font-bold text-content-primary">
@@ -158,14 +254,22 @@ export function SuggestedMatches({ suggestions, lookups, providerName, sends, on
           </h3>
           <p className="text-caption text-content-secondary">
             Same amount, within 7 days, same vendor.{" "}
-            {sends ? `Pay bill records the payment against that bill in ${providerName} straight away.` : `Match links the line to the bill; send it to ${providerName} from Matched.`}
+            {sends
+              ? `Pay bill records the payment against that bill in ${providerName} straight away.`
+              : `Match links the line to the bill; send it to ${providerName} from Matched.`}
           </p>
         </div>
         <Button size="sm" onClick={onAcceptAll}>
           {sends ? `Pay all ${n} bill${n === 1 ? "" : "s"}` : `Match all ${n}`}
         </Button>
       </div>
-      <DataTable columns={columns} rows={suggestions} getRowKey={(s) => s.txn.id} bordered={false} maxHeightClassName="max-h-72" />
+      <DataTable
+        columns={columns}
+        rows={suggestions}
+        getRowKey={(s) => s.txn.id}
+        bordered={false}
+        maxHeightClassName="max-h-72"
+      />
     </section>
   );
 }

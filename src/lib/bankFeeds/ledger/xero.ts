@@ -8,7 +8,7 @@
 // (Scantrix_API xero/auth.js DEFAULT_SCOPES); without them Xero answers 401
 // insufficient_scope and the company has to sign in to Xero again once.
 import { ledgerFetch, round2 } from "./http";
-import { LedgerError, type LedgerAccount, type LedgerAdapter, type LedgerContext, type LedgerEntry, type LedgerRequest, type OpenBill, type PostedEntry, type Posting } from "./types";
+import { LedgerError, type LedgerAccount, type LedgerAdapter, type LedgerContext, type LedgerCustomer, type LedgerEntry, type LedgerRequest, type OpenBill, type OpenInvoice, type PostedEntry, type Posting } from "./types";
 
 /** XERO_API_BASE replaces the host in tests against a stand-in; never set in production. */
 const apiBase = () => process.env.XERO_API_BASE?.trim() || "https://api.xero.com/api.xro/2.0";
@@ -20,8 +20,9 @@ export function buildXeroRequest(posting: Posting, idempotencyKey: string): { co
   switch (posting.kind) {
     case "expense":
     case "deposit": {
-      // Xero needs a contact on every spend/receive money entry.
-      if (!posting.vendorId) throw new LedgerError("Xero needs a contact on every bank entry. Pick a vendor for this line first.", "definite", "validation");
+      // Xero needs a contact on every spend/receive money entry: the customer on money in when one was picked (#56), else the vendor.
+      const contactId = (posting.kind === "deposit" && posting.customerId) || posting.vendorId;
+      if (!contactId) throw new LedgerError(`Xero needs a contact on every bank entry. Pick a ${posting.kind === "deposit" ? "payee" : "vendor"} for this line first.`, "definite", "validation");
       return {
         collection: "BankTransactions",
         idField: "BankTransactionID",
@@ -54,6 +55,7 @@ export function buildXeroRequest(posting: Posting, idempotencyKey: string): { co
         },
       };
     }
+    case "customerPayment":
     case "billPayment":
       return {
         collection: "Payments",
@@ -62,7 +64,7 @@ export function buildXeroRequest(posting: Posting, idempotencyKey: string): { co
           method: "PUT",
           path: "/Payments",
           headers,
-          body: { Payments: [{ Invoice: { InvoiceID: posting.billId }, Account: { AccountID: posting.bankAccount.id }, Date: posting.date, Amount: round2(posting.amount), Reference: reference }] },
+          body: { Payments: [{ Invoice: { InvoiceID: posting.kind === "billPayment" ? posting.billId : posting.invoiceId }, Account: { AccountID: posting.bankAccount.id }, Date: posting.date, Amount: round2(posting.amount), Reference: reference }] },
         },
       };
     case "transfer":
@@ -144,6 +146,26 @@ export function buildXeroBillRequests(billIds: string[]): LedgerRequest[] {
 }
 
 /** Pure: one page (100) of approved bills still owed. */
+/** Pure: one page of sales invoices (ACCREC) with money still owed (#55). */
+export function buildXeroOpenInvoicesRequest(page = 1): LedgerRequest {
+  return { method: "GET", path: "/Invoices", query: { where: 'Type=="ACCREC" AND Status=="AUTHORISED"', page: String(page) } };
+}
+
+/** Pure: the sales invoices in an answer with something left to pay. */
+export function openInvoicesFromXeroAnswer(data: Record<string, unknown>): OpenInvoice[] {
+  return ((data.Invoices ?? []) as { InvoiceID?: string; Type?: string; Status?: string; InvoiceNumber?: string; DateString?: string; AmountDue?: number; CurrencyCode?: string; Contact?: { ContactID?: string; Name?: string } }[])
+    .filter((i) => i.InvoiceID && i.Contact?.ContactID && i.Type === "ACCREC" && i.Status === "AUTHORISED" && typeof i.AmountDue === "number" && i.AmountDue > 0)
+    .map((i) => ({
+      invoiceId: i.InvoiceID as string,
+      customerId: i.Contact?.ContactID as string,
+      customerName: i.Contact?.Name ?? "",
+      number: i.InvoiceNumber ?? "",
+      date: (i.DateString ?? "").slice(0, 10),
+      balance: i.AmountDue as number,
+      currency: i.CurrencyCode ?? null,
+    }));
+}
+
 export function buildXeroOpenBillsRequest(page = 1): LedgerRequest {
   return { method: "GET", path: "/Invoices", query: { where: 'Type=="ACCPAY" AND Status=="AUTHORISED"', page: String(page) } };
 }
@@ -283,6 +305,36 @@ export const xero: LedgerAdapter = {
       if (((data.Invoices as unknown[] | undefined) ?? []).length < 100) break;
     }
     return out;
+  },
+
+  async openInvoices(ctx) {
+    const since = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
+    const out: OpenInvoice[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const data = await call(ctx, buildXeroOpenInvoicesRequest(page));
+      out.push(...openInvoicesFromXeroAnswer(data).filter((i) => !i.date || i.date >= since));
+      if (((data.Invoices as unknown[] | undefined) ?? []).length < 100) break;
+    }
+    return out;
+  },
+
+  // Xero has one contact list for customers and suppliers: every active contact can pay.
+  async customers(ctx) {
+    const out: LedgerCustomer[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const data = await call(ctx, { method: "GET", path: "/Contacts", query: { where: 'ContactStatus=="ACTIVE"', page: String(page) } });
+      const rows = (data.Contacts ?? []) as { ContactID?: string; Name?: string; DefaultCurrency?: string }[];
+      out.push(...rows.filter((c) => c.ContactID && c.Name).map((c) => ({ id: c.ContactID as string, name: c.Name as string, currency: c.DefaultCurrency ?? null })));
+      if (rows.length < 100) break;
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  },
+
+  async createCustomer(ctx, name) {
+    const data = await call(ctx, { method: "PUT", path: "/Contacts", body: { Contacts: [{ Name: name.slice(0, 255) }] } });
+    const c = ((data.Contacts ?? []) as { ContactID?: string; Name?: string; DefaultCurrency?: string }[])[0];
+    if (!c?.ContactID) throw new LedgerError("Xero answered without an id for the new contact.", "unknown", "unavailable");
+    return { id: c.ContactID, name: c.Name ?? name, currency: c.DefaultCurrency ?? null };
   },
 
   async paidBills(ctx, billIds) {
