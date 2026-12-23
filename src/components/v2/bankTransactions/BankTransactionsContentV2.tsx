@@ -699,6 +699,8 @@ export function BankTransactionsContentV2() {
           chart={ledger.accounts}
           homeCurrency={homeCurrency}
           onRefreshAccounts={canPost ? refreshAccounts : undefined}
+          customers={customers}
+          onAddCustomer={addCustomer}
         />
       )}
     </div>

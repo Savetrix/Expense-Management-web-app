@@ -239,6 +239,8 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
     postError: line.postingStatus === "failed" ? (line.posting?.error ?? "It wasn't accepted.") : null,
     glAccount: line.glAccountId ? (gl.get(line.glAccountId) ?? "an account not in the saved chart") : null,
     vendor: line.vendorId ? (vendors.get(line.vendorId) ?? null) : null,
+    // The Vendor / Customer column can hold a customer (23 Dec); its name is saved as the payee.
+    ...(line.customerId ? { customer: line.payee ?? "a customer" } : {}),
     taxCodeId: line.taxCodeId ?? null,
     // The name next to the id (21 Dec, item 15); left out when the tax codes can't be read.
     taxCode: line.taxCodeId ? (await listTaxCodes(accessToken, qbConnectionId).catch(() => null))?.taxCodes.find((t) => t.id === line.taxCodeId)?.name : undefined,

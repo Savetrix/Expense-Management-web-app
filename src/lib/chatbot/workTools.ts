@@ -92,6 +92,7 @@ export async function listBankLines(accessToken: string, qbConnectionId: string,
         status: l.postingStatus === "posted" ? "posted" : l.status === "review" ? "to_review" : l.status,
         glAccount: l.glAccountId ? (names.get(l.glAccountId) ?? "an account not in the saved chart") : null,
         vendor: l.vendorId ? (vendorName.get(l.vendorId) ?? null) : null,
+        ...(l.customerId ? { customer: l.payee ?? "a customer" } : {}),
         suggestion: s,
         postFailed: l.postingStatus === "failed",
       };

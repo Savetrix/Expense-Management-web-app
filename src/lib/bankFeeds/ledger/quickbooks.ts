@@ -83,7 +83,7 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
               AccountRef: { value: posting.bankAccount.id },
               ...currencyRef(posting),
               ...(refund && { Credit: true }),
-              ...(posting.vendorId && { EntityRef: { value: posting.vendorId, type: "Vendor" } }),
+              ...(posting.vendorId ? { EntityRef: { value: posting.vendorId, type: "Vendor" } } : posting.customerId ? { EntityRef: { value: posting.customerId, type: "Customer" } } : {}),
               TxnDate: posting.date,
               PrivateNote: note,
               ...taxMode,

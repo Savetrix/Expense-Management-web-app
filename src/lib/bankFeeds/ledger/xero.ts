@@ -20,9 +20,9 @@ export function buildXeroRequest(posting: Posting, idempotencyKey: string): { co
   switch (posting.kind) {
     case "expense":
     case "deposit": {
-      // Xero needs a contact on every spend/receive money entry: the customer on money in when one was picked (#56), else the vendor.
-      const contactId = (posting.kind === "deposit" && posting.customerId) || posting.vendorId;
-      if (!contactId) throw new LedgerError(`Xero needs a contact on every bank entry. Pick a ${posting.kind === "deposit" ? "payee" : "vendor"} for this line first.`, "definite", "validation");
+      // Xero needs a contact on every spend/receive money entry: the customer when one was picked (Vendor / Customer, 23 Dec), else the vendor.
+      const contactId = posting.customerId || posting.vendorId;
+      if (!contactId) throw new LedgerError(`Xero needs a contact on every bank entry. Pick a vendor or customer for this line first.`, "definite", "validation");
       return {
         collection: "BankTransactions",
         idField: "BankTransactionID",
@@ -34,7 +34,7 @@ export function buildXeroRequest(posting: Posting, idempotencyKey: string): { co
             BankTransactions: [
               {
                 Type: posting.kind === "expense" ? "SPEND" : "RECEIVE",
-                Contact: { ContactID: posting.vendorId },
+                Contact: { ContactID: contactId },
                 BankAccount: { AccountID: posting.bankAccount.id },
                 Date: posting.date,
                 Reference: reference,

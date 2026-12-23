@@ -127,7 +127,8 @@ async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, Led
   }
   const taxRate = txn.taxCodeId ? ((await svc.taxRates()).get(txn.taxCodeId) ?? null) : null;
   const base = { date: txn.date, amount, memo, currency, bankAccount, vendorId, glAccountId: txn.glAccountId, taxCodeId: txn.taxCodeId, taxRate };
-  return txn.amountCents < 0 ? { kind: "expense", ...base } : { kind: "deposit", ...base, customerId: txn.customerId ?? null };
+  // A customer can be the payee either way (Vendor / Customer, 23 Dec), as in QuickBooks.
+  return txn.amountCents < 0 ? { kind: "expense", ...base, customerId: txn.customerId ?? null } : { kind: "deposit", ...base, customerId: txn.customerId ?? null };
 }
 
 /** The other side of a transfer: same amount the other way, a few days apart, pointing back at this account. */

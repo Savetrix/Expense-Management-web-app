@@ -63,7 +63,7 @@ interface PostingBase {
  * account in QuickBooks/Xero; ids are the provider's own.
  */
 export type Posting =
-  | (PostingBase & { kind: "expense"; bankAccount: { id: string; isCard: boolean }; vendorId: string | null; glAccountId: string; taxCodeId: string | null; taxRate: number | null })
+  | (PostingBase & { kind: "expense"; bankAccount: { id: string; isCard: boolean }; vendorId: string | null; glAccountId: string; taxCodeId: string | null; taxRate: number | null; customerId?: string | null })
   | (PostingBase & { kind: "deposit"; bankAccount: { id: string; isCard: boolean }; vendorId: string | null; glAccountId: string; taxCodeId: string | null; taxRate: number | null; customerId?: string | null })
   | (PostingBase & { kind: "billPayment"; bankAccount: { id: string; isCard: boolean }; vendorId: string; billId: string })
   | (PostingBase & { kind: "transfer"; fromAccountId: string; toAccountId: string })

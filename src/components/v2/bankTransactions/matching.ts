@@ -146,6 +146,23 @@ export function dialogCandidates(txn: MatchableLine & Pick<BankTransaction, "mat
   return rankInvoices(txn, shown);
 }
 
+/**
+ * The GL account / Match box (Saurabh, 21 Dec, like QuickBooks' "Category or
+ * match"): once a customer is picked on money in, that customer's open
+ * invoices, closest first; none already matched to another line.
+ */
+export function customerInvoicesFor(
+  txn: MatchableLine & Pick<BankTransaction, "id" | "customerId" | "matchedInvoiceId">,
+  candidates: InvoiceCandidate[],
+  closed: ReadonlySet<string>,
+  lines: readonly Pick<BankTransaction, "id" | "status" | "matchedInvoiceId">[],
+): InvoiceCandidate[] {
+  if (txn.amount <= 0 || !txn.customerId) return [];
+  const taken = new Set(lines.filter((l) => l.id !== txn.id && l.status === "matched" && l.matchedInvoiceId).map((l) => l.matchedInvoiceId as string));
+  const mine = billsFor(txn, candidates, closed).filter((c) => c.kind === "invoice" && c.id.split(":")[2] === txn.customerId && !taken.has(c.id));
+  return rankInvoices(txn, mine);
+}
+
 export interface StrongSuggestion {
   txn: BankTransaction;
   invoice: InvoiceCandidate;
