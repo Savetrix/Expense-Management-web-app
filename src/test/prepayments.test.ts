@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 
 import { PREPAYMENT_MIN_DAYS, prepaymentError, servicePeriodDays } from "../components/v2/invoices/PrepaymentFields";
 import { dateLabel, periodCoveredLabel, rangeLabel } from "../components/v2/monthEnd/format";
+import { patchOf } from "../components/v2/monthEnd/PrepaymentScheduleModal";
+import type { PrepaymentDto } from "../store/monthEnd/monthEndApi";
 
 describe("service period", () => {
   it("counts days inclusively and refuses backwards or unreadable periods", () => {
@@ -43,5 +45,14 @@ describe("month-end labels", () => {
     assert.equal(periodCoveredLabel("2026-12-01", "2026-12-31", 31), "Dec 2026");
     assert.equal(periodCoveredLabel("2026-11-13", "2026-11-30", 18), "13–30 Nov 2026 (18 days)");
     assert.equal(periodCoveredLabel("2027-11-01", "2027-11-12", 12), "1–12 Nov 2027 (12 days)");
+  });
+});
+
+describe("schedule editor patch", () => {
+  it("patchOf sends a typed release equal to the shown one when releases need review (R-11)", () => {
+    const base = { kind: "prepayment", startDate: "2026-12-01", endDate: "2027-11-30", releaseFrom: null, pnlAccountId: null, entries: [{ seq: 2, amount: 45 }] };
+    const d = { startDate: "2026-12-01", endDate: "2027-11-30", releaseFrom: "", pnlAccountId: "", balanceAccountId: "", assetName: "", life: "", salvage: "0", amounts: { 2: "45.00" } };
+    assert.deepEqual(patchOf({ ...base, releasesNeedReview: true } as unknown as PrepaymentDto, d), { amounts: [{ seq: 2, amount: 45 }] });
+    assert.deepEqual(patchOf({ ...base, releasesNeedReview: false } as unknown as PrepaymentDto, d), {});
   });
 });
