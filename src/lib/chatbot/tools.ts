@@ -1287,6 +1287,8 @@ export async function callTool(
         const ticket = requestId ? mintConsentTicket(name, args, accessToken, requestId) : undefined;
         if (ticket) {
           options.pendingTickets?.push(ticket);
+          // Same index as its ticket: else the dialog shows the model's prose, or another call's preview, over this ticket (M-33).
+          options.pendingPreviews?.push(await describeChange(name, args, accessToken, qbConnectionId, previewLookups(accessToken, qbConnectionId)));
           options.pendingCalls?.push({ name, args });
         }
         return {

@@ -133,13 +133,20 @@ async function describeNow(name: string, args: Record<string, unknown>, accessTo
         const inv = await quiet(lookups.invoice(str(args.invoiceId) ?? ""));
         const which = inv ? `the invoice from ${inv.vendor ?? "an unknown vendor"}${inv.invoiceNumber ? ` #${inv.invoiceNumber}` : ""} (${money(inv.totalAmount ?? inv.amount, inv.currency)})` : "this invoice";
         if (name === "reject_invoice") return `Reject ${which}.${str(args.reason) ? ` Reason: ${str(args.reason)}.` : ""} It won't be posted.`;
-        if (name === "post_invoice_to_qb") return `Post ${which} to ${provider} as a bill.`;
-        const changes = Object.entries((args.extractedData as Record<string, unknown>) ?? {})
+        const ed = (args.extractedData as Record<string, unknown>) ?? {};
+        const changes = Object.entries(ed)
           .filter(([, v]) => v !== undefined && v !== null && typeof v !== "object")
           .slice(0, 8)
           .map(([k, v]) => `${k.replace(/([A-Z])/g, " $1").toLowerCase()}: ${v}`);
-        const coding = await codingText(args.extractedData as Record<string, unknown> ?? {}, new Map(), new Map(), lookups);
-        const shown = changes.filter((c) => !/^(gl account id|tax code id|vendor id)/.test(c)).concat(coding);
+        const coding = await codingText(ed, new Map(), new Map(), lookups);
+        // Sent lines replace all of the invoice's lines, so say so (M-31/M-33).
+        const lines = Array.isArray(ed.lineItems) ? [`${ed.lineItems.length} line item${ed.lineItems.length === 1 ? "" : "s"} (replacing the invoice's lines)`] : [];
+        const shown = changes.filter((c) => !/^(gl account id|tax code id|vendor id)/.test(c)).concat(coding, lines);
+        if (name === "post_invoice_to_qb") {
+          // The bill goes to args.vendorId, which can differ from the name scanned on the invoice (M-33).
+          const vendor = await quiet(lookups.vendorName(str(args.vendorId) ?? ""));
+          return `Post ${which} to ${provider} as a bill from ${vendor ? `the vendor "${vendor}"` : `a vendor ScanTrix couldn't find in ${provider}`}${shown.length ? `, with these changes: ${shown.join(", ")}` : ""}.`;
+        }
         return `Change ${which}: ${shown.length ? shown.join(", ") : "the details given"}. It isn't posted yet.`;
       }
       case "create_vendor": {
