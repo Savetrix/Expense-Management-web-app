@@ -148,6 +148,21 @@ describe("bank connect and sync", { skip: URL ? false : "BANK_TEST_MONGODB_URI n
     assert.equal(otherCompany, null);
   });
 
+  it("a revoked login doesn't block connecting the bank fresh (M-28)", async () => {
+    const item = await connect();
+    await db.items.updateOne({ _id: item._id }, { $set: { status: "revoked" } });
+    const meta = { institutionId: "ins_109508", institutionName: null, accountMasks: ["0000"] };
+    assert.equal(await findDuplicateItem(db, "qb-1", meta), null);
+    assert.equal((await findDuplicateItem(db, "qb-1", meta, "revoked"))?._id, item._id);
+  });
+
+  it("a live login still blocks a duplicate connect and is never taken for a revoked twin", async () => {
+    const item = await connect();
+    const meta = { institutionId: "ins_109508", institutionName: null, accountMasks: ["0000"] };
+    assert.equal((await findDuplicateItem(db, "qb-1", meta))?._id, item._id);
+    assert.equal(await findDuplicateItem(db, "qb-1", meta, "revoked"), null);
+  });
+
   it("pages through a sync, flips the sign, skips pending, and saves the cursor at the end", async () => {
     const item = await connect();
     plaid.pages = [
