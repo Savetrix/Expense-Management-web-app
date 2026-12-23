@@ -41,6 +41,8 @@ export interface OutboundEmail {
    * should reach the person who filled in the form.
    */
   replyTo?: string;
+  /** Files sent with the message; content is base64. */
+  attachments?: { filename: string; content: string }[];
 }
 
 export type SendOutcome =
@@ -73,6 +75,7 @@ export async function sendEmail(email: OutboundEmail, apiKey: string): Promise<S
   // reference). A camelCase key is silently ignored rather than rejected, which
   // would have made replies go to the no-reply sender with no visible error.
   if (email.replyTo) payload.reply_to = email.replyTo;
+  if (email.attachments?.length) payload.attachments = email.attachments;
 
   let response: Response;
   try {

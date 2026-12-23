@@ -171,6 +171,7 @@ export interface BankTransactionDto {
   categoryId?: string;
   taxCodeId?: string;
   vendorId?: string;
+  customerId?: string;
   payee?: string;
   merchantName?: string;
   bankCategory?: string;
@@ -234,7 +235,7 @@ export const unlinkFoundEntry = createAsyncThunk<{ transaction: BankTransactionD
   },
 );
 
-export type BankTxnPatch = Partial<Pick<BankTransactionDto, "status" | "matchedInvoiceId" | "transferAccount" | "transferAccountId" | "categoryId" | "taxCodeId" | "vendorId" | "payee">> & {
+export type BankTxnPatch = Partial<Pick<BankTransactionDto, "status" | "matchedInvoiceId" | "transferAccount" | "transferAccountId" | "categoryId" | "taxCodeId" | "vendorId" | "customerId" | "payee">> & {
   /** Sent with a Post of an AI-filled line: per box, kept or changed (audit only, never stored on the line). */
   aiFill?: Partial<Record<"gl" | "vendor" | "tax", string>>;
 };
@@ -402,10 +403,10 @@ export const fetchVendorMemory = createAsyncThunk<MemoryVote[], string, { state:
   },
 );
 
-export type FeatureKey = "aiPrefill" | "receiptWarning" | "autoMatch" | "transferSuggestions" | "newDashboard";
+export type FeatureKey = "aiPrefill" | "receiptWarning" | "autoMatch" | "transferSuggestions" | "newDashboard" | "aiPicks";
 export type FeaturesDto = Record<FeatureKey, boolean>;
 /** Before the settings load (or on an older server): everything off, as for a company that never switched them on. */
-export const ALL_FEATURES_OFF: FeaturesDto = { aiPrefill: false, receiptWarning: false, autoMatch: false, transferSuggestions: false, newDashboard: false };
+export const ALL_FEATURES_OFF: FeaturesDto = { aiPrefill: false, receiptWarning: false, autoMatch: false, transferSuggestions: false, newDashboard: false, aiPicks: false };
 
 export interface SuggestionSettingsDto {
   autoClassification: AutoClassification;
@@ -413,6 +414,8 @@ export interface SuggestionSettingsDto {
   features?: FeaturesDto;
   /** Owner or Admin. */
   canChange: boolean;
+  /** AI picks (#54): "sandbox" always on; "allowed" = the company's switch decides; "off" = this server allows none for real companies. */
+  aiPicksServer?: "sandbox" | "allowed" | "off";
 }
 
 export const fetchSuggestionSettings = createAsyncThunk<SuggestionSettingsDto, void, { state: RootState; rejectValue: BankRequestError }>(
@@ -470,6 +473,58 @@ export const fetchOpenBills = createAsyncThunk<OpenBillDto[], void, { state: Roo
   async (_, { getState, rejectWithValue }) => {
     try {
       return (await bankFetch<{ bills: OpenBillDto[] }>(getState(), "/api/bank-transactions/open-bills")).bills;
+    } catch (e) {
+      return rejectWithValue(reject(e));
+    }
+  },
+);
+
+export interface OpenInvoiceDto {
+  invoiceId: string;
+  customerId: string;
+  customerName: string;
+  number: string;
+  date: string;
+  balance: number;
+  currency: string | null;
+}
+
+/** Customer invoices in QuickBooks/Xero with money still owed: match candidates for money coming in (#55, 21 Dec). */
+export const fetchOpenInvoices = createAsyncThunk<OpenInvoiceDto[], void, { state: RootState; rejectValue: BankRequestError }>(
+  "bankFeeds/fetchOpenInvoices",
+  async (_, { getState, rejectWithValue }) => {
+    try {
+      return (await bankFetch<{ invoices: OpenInvoiceDto[] }>(getState(), "/api/bank-transactions/open-invoices")).invoices;
+    } catch (e) {
+      return rejectWithValue(reject(e));
+    }
+  },
+);
+
+export interface CustomerDto {
+  id: string;
+  name: string;
+  currency: string | null;
+}
+
+/** The company's customers, for the Payee box on money coming in (#56). */
+export const fetchCustomers = createAsyncThunk<CustomerDto[], void, { state: RootState; rejectValue: BankRequestError }>(
+  "bankFeeds/fetchCustomers",
+  async (_, { getState, rejectWithValue }) => {
+    try {
+      return (await bankFetch<{ customers: CustomerDto[] }>(getState(), "/api/bank-transactions/customers")).customers;
+    } catch (e) {
+      return rejectWithValue(reject(e));
+    }
+  },
+);
+
+/** Adds a customer in QuickBooks/Xero (#56: "add a new customer the same way we add a vendor"). */
+export const createCustomer = createAsyncThunk<CustomerDto, string, { state: RootState; rejectValue: BankRequestError }>(
+  "bankFeeds/createCustomer",
+  async (name, { getState, rejectWithValue }) => {
+    try {
+      return (await bankFetch<{ customer: CustomerDto }>(getState(), "/api/bank-transactions/customers", { method: "POST", body: JSON.stringify({ name }) })).customer;
     } catch (e) {
       return rejectWithValue(reject(e));
     }

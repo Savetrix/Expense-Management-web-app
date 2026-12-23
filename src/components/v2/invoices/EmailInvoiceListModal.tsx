@@ -10,8 +10,20 @@ import { useAppSelector } from "@/store/hooks";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** "Email list" (#6): ScanTrix emails the invoices on screen to one address. */
-export function EmailInvoiceListModal({ invoiceIds, onClose }: { invoiceIds: string[]; onClose: () => void }) {
+/** "Email list" (#6): ScanTrix emails the invoices on screen to one address. The bank screen reuses it for its lines (#4, 21 Dec). */
+export function EmailInvoiceListModal({
+  invoiceIds,
+  onClose,
+  endpoint = "/api/invoices/email-list",
+  idsField = "invoiceIds",
+  noun = "invoice",
+}: {
+  invoiceIds: string[];
+  onClose: () => void;
+  endpoint?: string;
+  idsField?: string;
+  noun?: string;
+}) {
   const qbConnectionId = useAppSelector((s) => s.quickBooks.qbConnectionId);
   const [to, setTo] = useState("");
   const [note, setNote] = useState("");
@@ -25,15 +37,15 @@ export function EmailInvoiceListModal({ invoiceIds, onClose }: { invoiceIds: str
     setBusy(true);
     setError("");
     try {
-      const res = await authFetch("/api/invoices/email-list", {
+      const res = await authFetch(endpoint, {
         method: "POST",
         headers: { "X-QB-Id": qbConnectionId, "Content-Type": "application/json" },
-        body: JSON.stringify({ to: to.trim(), invoiceIds, note }),
+        body: JSON.stringify({ to: to.trim(), [idsField]: invoiceIds, note }),
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) throw new Error(body?.error || "The email couldn't be sent just now. Try again.");
       const sent = body?.sent ?? Math.min(count, 500);
-      showToast(`Sent ${sent} invoice${sent === 1 ? "" : "s"} to ${to.trim()}.`, "success");
+      showToast(`Sent ${sent} ${noun}${sent === 1 ? "" : "s"} to ${to.trim()}.`, "success");
       onClose();
     } catch (e) {
       setError((e as Error).message);
@@ -46,7 +58,7 @@ export function EmailInvoiceListModal({ invoiceIds, onClose }: { invoiceIds: str
     <Modal
       open
       onClose={onClose}
-      title="Email invoice list"
+      title={`Email ${noun} list`}
       footer={
         <div className="flex justify-end gap-[var(--space-sm)]">
           <Button variant="outline" onClick={onClose} disabled={busy}>
@@ -60,7 +72,8 @@ export function EmailInvoiceListModal({ invoiceIds, onClose }: { invoiceIds: str
     >
       <div className="flex flex-col gap-[var(--space-md)]">
         <p className="text-body-sm text-content-secondary">
-          {count} invoice{count === 1 ? "" : "s"} will be sent{count > 500 ? " (the first 500 in the email)" : ""}.
+          {count} {noun}
+          {count === 1 ? "" : "s"} will be sent{count > 500 ? " (the first 500)" : ""}.
         </p>
         <TextInput
           label="To"

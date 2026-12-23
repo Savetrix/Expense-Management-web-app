@@ -7,7 +7,7 @@
 // Every write carries requestid: QuickBooks answers a repeated requestid with
 // the original response instead of creating a second entry.
 import { ledgerFetch, round2 } from "./http";
-import { LedgerError, type OpenBill, type HistoryLine, type LedgerAccount, type LedgerAdapter, type LedgerContext, type LedgerEntry, type LedgerRequest, type PostedEntry, type Posting } from "./types";
+import { LedgerError, type LedgerCustomer, type OpenBill, type OpenInvoice, type HistoryLine, type LedgerAccount, type LedgerAdapter, type LedgerContext, type LedgerEntry, type LedgerRequest, type PostedEntry, type Posting } from "./types";
 
 const API = { sandbox: "https://sandbox-quickbooks.api.intuit.com", production: "https://quickbooks.api.intuit.com" };
 const APP = { sandbox: "https://app.sandbox.qbo.intuit.com/app", production: "https://app.qbo.intuit.com/app" };
@@ -53,6 +53,9 @@ export function taxDetail(gross: number, net: number, components: readonly TaxCo
   return { TotalTax: totalTax, TaxLine: lines };
 }
 
+/** The entry's currency (types.ts PostingBase.currency), when known. */
+const currencyRef = (posting: Posting) => (posting.currency ? { CurrencyRef: { value: posting.currency.toUpperCase() } } : {});
+
 /** Pure: the HTTP request for one posting. `taxRates`: the rates inside the line's tax code, when known (taxDetail). */
 export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRates?: readonly TaxComponent[] | null): { entity: string; request: LedgerRequest } {
   const query = { requestid: idempotencyKey.slice(0, 50) };
@@ -78,6 +81,7 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
             body: {
               PaymentType: posting.bankAccount.isCard ? "CreditCard" : "Cash",
               AccountRef: { value: posting.bankAccount.id },
+              ...currencyRef(posting),
               ...(refund && { Credit: true }),
               ...(posting.vendorId && { EntityRef: { value: posting.vendorId, type: "Vendor" } }),
               TxnDate: posting.date,
@@ -103,6 +107,7 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
           query,
           body: {
             DepositToAccountRef: { value: posting.bankAccount.id },
+            ...currencyRef(posting),
             TxnDate: posting.date,
             PrivateNote: note,
             ...taxMode,
@@ -113,7 +118,8 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
                 Description: note.slice(0, 4000),
                 DepositLineDetail: {
                   AccountRef: { value: posting.glAccountId },
-                  ...(posting.vendorId && { Entity: { value: posting.vendorId, type: "Vendor" } }),
+                  // The payer: a customer when one was picked (#56), else the vendor as before.
+                  ...(posting.customerId ? { Entity: { value: posting.customerId, type: "Customer" } } : posting.vendorId ? { Entity: { value: posting.vendorId, type: "Vendor" } } : {}),
                   ...(tax ? { TaxCodeRef: tax.TaxCodeRef } : {}),
                 },
               },
@@ -132,6 +138,7 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
           query,
           body: {
             VendorRef: { value: posting.vendorId },
+            ...currencyRef(posting),
             TotalAmt: amount,
             TxnDate: posting.date,
             PrivateNote: note,
@@ -139,6 +146,26 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
               ? { PayType: "CreditCard", CreditCardPayment: { CCAccountRef: { value: posting.bankAccount.id } } }
               : { PayType: "Check", CheckPayment: { BankAccountRef: { value: posting.bankAccount.id } } }),
             Line: [{ Amount: amount, LinkedTxn: [{ TxnId: posting.billId, TxnType: "Bill" }] }],
+          },
+        },
+      };
+    }
+    case "customerPayment": {
+      const amount = round2(posting.amount);
+      return {
+        entity: "Payment",
+        request: {
+          method: "POST",
+          path: "/payment",
+          query,
+          body: {
+            CustomerRef: { value: posting.customerId },
+            ...currencyRef(posting),
+            TotalAmt: amount,
+            TxnDate: posting.date,
+            PrivateNote: note,
+            DepositToAccountRef: { value: posting.bankAccount.id },
+            Line: [{ Amount: amount, LinkedTxn: [{ TxnId: posting.invoiceId, TxnType: "Invoice" }] }],
           },
         },
       };
@@ -156,11 +183,25 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
   }
 }
 
-const APP_PATH: Record<string, string> = { Purchase: "expense", Deposit: "deposit", BillPayment: "billpayment", Transfer: "transfer" };
+const APP_PATH: Record<string, string> = { Purchase: "expense", Deposit: "deposit", BillPayment: "billpayment", Transfer: "transfer", Payment: "recvpayment" };
 
-function qbError(status: number, data: unknown): LedgerError {
+/**
+ * QuickBooks' own words for a refusal. Its Message is often the generic "A
+ * business validation error has occurred while processing your request", with
+ * the real reason in Detail: the reason goes first, so a short view still shows it (21 Dec).
+ */
+export function qbFaultText(data: unknown): string {
   const fault = (data as { Fault?: { Error?: { Message?: string; Detail?: string; code?: string }[] } } | null)?.Fault?.Error?.[0];
-  const detail = fault ? `${fault.Message ?? ""}${fault.Detail ? ` — ${fault.Detail}` : ""}`.trim() : "";
+  if (!fault) return "";
+  const message = (fault.Message ?? "").trim();
+  const detail = (fault.Detail ?? "").replace(/^Business Validation Error:\s*/i, "").trim();
+  if (!detail) return message;
+  if (!message || /business validation error has occurred/i.test(message) || detail.includes(message)) return detail;
+  return `${detail} (${message})`;
+}
+
+export function qbError(status: number, data: unknown): LedgerError {
+  const detail = qbFaultText(data);
   if (status === 401) return new LedgerError("QuickBooks didn't accept the sign-in. Try again; if it keeps failing, reconnect QuickBooks.", "definite", "reconnect");
   if (status === 403) return new LedgerError(detail || "QuickBooks refused this for this company.", "definite", "permission");
   if (status === 429) return new LedgerError("QuickBooks is busy. Try again in a minute.", "definite", "rate_limit");
@@ -244,6 +285,33 @@ export function buildQbEntryQuery(entity: QbEntity, from: string, to: string, st
 export function buildQbOpenBillsQuery(since: string, start = 1): LedgerRequest {
   if (!ISO_DATE.test(since)) throw new Error("Dates must be YYYY-MM-DD.");
   return { method: "GET", path: "/query", query: { query: `select * from Bill where TxnDate >= '${since}' STARTPOSITION ${start} MAXRESULTS ${ENTRY_PAGE}` } };
+}
+
+export function buildQbOpenInvoicesQuery(since: string, start = 1): LedgerRequest {
+  if (!ISO_DATE.test(since)) throw new Error("Dates must be YYYY-MM-DD.");
+  return { method: "GET", path: "/query", query: { query: `select * from Invoice where TxnDate >= '${since}' STARTPOSITION ${start} MAXRESULTS ${ENTRY_PAGE}` } };
+}
+
+/** Pure: the customer invoices in a query answer with something left to pay. */
+export function openInvoicesFromQbAnswer(data: Record<string, unknown>): OpenInvoice[] {
+  return (rowsOf(data, "Invoice") as { Id?: string | number; CustomerRef?: { value?: string | number; name?: string }; DocNumber?: string; TxnDate?: string; Balance?: number; CurrencyRef?: { value?: string } }[])
+    .filter((i) => i.Id != null && i.CustomerRef?.value != null && typeof i.Balance === "number" && i.Balance > 0)
+    .map((i) => ({
+      invoiceId: String(i.Id),
+      customerId: String(i.CustomerRef?.value),
+      customerName: i.CustomerRef?.name ?? "",
+      number: i.DocNumber ?? "",
+      date: i.TxnDate ?? "",
+      balance: i.Balance as number,
+      currency: i.CurrencyRef?.value ?? null,
+    }));
+}
+
+/** Pure: the active customers in a query answer. */
+export function customersFromQbAnswer(data: Record<string, unknown>): LedgerCustomer[] {
+  return (rowsOf(data, "Customer") as { Id?: string | number; DisplayName?: string; CurrencyRef?: { value?: string } }[])
+    .filter((c) => c.Id != null && c.DisplayName)
+    .map((c) => ({ id: String(c.Id), name: c.DisplayName as string, currency: c.CurrencyRef?.value ?? null }));
 }
 
 /** Pure: the bills in a query answer with something left to pay. */
@@ -535,6 +603,34 @@ export const quickbooks: LedgerAdapter = {
       if (rowsOf(data, "Bill").length < ENTRY_PAGE) break;
     }
     return out;
+  },
+
+  async openInvoices(ctx) {
+    const since = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
+    const out: OpenInvoice[] = [];
+    for (let page = 0; page < ENTRY_MAX_PAGES; page++) {
+      const data = await call(ctx, buildQbOpenInvoicesQuery(since, page * ENTRY_PAGE + 1));
+      out.push(...openInvoicesFromQbAnswer(data));
+      if (rowsOf(data, "Invoice").length < ENTRY_PAGE) break;
+    }
+    return out;
+  },
+
+  async customers(ctx) {
+    const out: LedgerCustomer[] = [];
+    for (let page = 0; page < ENTRY_MAX_PAGES; page++) {
+      const data = await call(ctx, { method: "GET", path: "/query", query: { query: `select Id, DisplayName, CurrencyRef from Customer where Active = true STARTPOSITION ${page * ENTRY_PAGE + 1} MAXRESULTS ${ENTRY_PAGE}` } });
+      out.push(...customersFromQbAnswer(data));
+      if (rowsOf(data, "Customer").length < ENTRY_PAGE) break;
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  },
+
+  async createCustomer(ctx, name) {
+    const data = await call(ctx, { method: "POST", path: "/customer", body: { DisplayName: name.slice(0, 100) } });
+    const c = data.Customer as { Id?: string | number; DisplayName?: string; CurrencyRef?: { value?: string } } | undefined;
+    if (c?.Id == null) throw new LedgerError("QuickBooks answered without an id for the new customer.", "unknown", "unavailable");
+    return { id: String(c.Id), name: c.DisplayName ?? name, currency: c.CurrencyRef?.value ?? null };
   },
 
   async historyBetween(ctx, from, to) {

@@ -18,6 +18,7 @@
 import OpenAI from "openai";
 
 import {
+  accountsForDirection,
   AI_MAX_PAST,
   AI_REUSE_MS,
   AI_SYSTEM_PROMPT,
@@ -151,7 +152,8 @@ const RETRY_AFTER_MS = 3_600_000;
  * throws. Every id is checked against the allowed list here, whatever the
  * provider; past `timeoutMs` the answer is ignored and the line shows nothing.
  */
-export async function askAi(picker: AiPicker, input: AiInput, args: { hash: string; basis: Memory[]; out: boolean; now: number; timeoutMs?: number }): Promise<AiPickRecord> {
+export async function askAi(picker: AiPicker, rawInput: AiInput, args: { hash: string; basis: Memory[]; out: boolean; now: number; timeoutMs?: number }): Promise<AiPickRecord> {
+  const input = { ...rawInput, accounts: accountsForDirection(rawInput.accounts, args.out) };
   const base = {
     model: picker.model,
     at: new Date(args.now),
@@ -262,18 +264,24 @@ export interface AiRunOutcome {
 
 const CONCURRENCY = 4;
 
+/** The server-wide switch for real companies (a kill switch: unset = no real company sends data to OpenAI). */
+export const aiServerAllowsReal = () => process.env.SUGGESTIONS_AI_REAL_COMPANIES?.trim() === "true";
+
 /**
  * Step 4 sends the company's chart of accounts, which is QuickBooks/Xero
- * data, to OpenAI. A sandbox (test) company always may; a real one only when
- * the server allows it (SUGGESTIONS_AI_REAL_COMPANIES=true), once OpenAI is
- * confirmed as a processor in writing (Intuit terms 8.2(d)). A company whose
- * environment isn't known yet counts as real. Steps 2 and 3 don't send
+ * data, to OpenAI. A sandbox (test) company always may. A real one only when
+ * BOTH the server allows it (SUGGESTIONS_AI_REAL_COMPANIES=true, once OpenAI
+ * is confirmed as a processor in writing, Intuit terms 8.2(d)) AND an owner or
+ * admin switched on "Use AI picks for this company" (#54, 21 Dec). A company
+ * whose environment isn't known yet counts as real. Steps 2 and 3 don't send
  * QuickBooks data and work either way.
  */
 export async function aiAllowedFor(db: Db, qbConnectionId: string): Promise<boolean> {
-  if (process.env.SUGGESTIONS_AI_REAL_COMPANIES?.trim() === "true") return true;
   const lists = await db.companyLists.findOne({ _id: qbConnectionId }, { projection: { environment: 1 } });
-  return lists?.environment === "sandbox";
+  if (lists?.environment === "sandbox") return true;
+  if (!aiServerAllowsReal()) return false;
+  const settings = await db.suggestionSettings.findOne({ _id: qbConnectionId }, { projection: { features: 1 } });
+  return settings?.features?.aiPicks === true;
 }
 
 const isOff = async (db: Db, qbConnectionId: string) =>

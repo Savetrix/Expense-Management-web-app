@@ -390,7 +390,8 @@ describe("24 Nov, on the database", { skip: URL ? false : "BANK_TEST_MONGODB_URI
   });
 
   it("feature switches (14 Dec): every feature on unless switched off for the company; per company", async () => {
-    const allOn = { aiPrefill: true, receiptWarning: true, autoMatch: true, transferSuggestions: true, newDashboard: true };
+    // aiPicks (#54, 21 Dec) is the one switch that starts off.
+    const allOn = { aiPrefill: true, receiptWarning: true, autoMatch: true, transferSuggestions: true, newDashboard: true, aiPicks: false };
     assert.deepEqual(await readFeatures(db, QB), allOn);
     await setFeatures(db, { qbConnectionId: QB, userId: "u1", features: { transferSuggestions: false, newDashboard: false, bogus: true } });
     assert.equal((await readFeatures(db, QB)).transferSuggestions, false);

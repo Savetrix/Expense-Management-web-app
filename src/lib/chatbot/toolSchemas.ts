@@ -42,8 +42,8 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
     type: "function",
     function: {
       name: "match_bank_line_to_bill",
-      description: "Match a money-out bank line to the bill it paid, then send it to the accounting software as the bill's payment, as the bank screen's Match does. billId comes from get_bank_line's billsItMayPay. The person sees what will change and says yes first.",
-      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "billId": {"type": "string", "description": "The billId from get_bank_line's billsItMayPay."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionId", "billId", "confirm"]},
+      description: "Match a bank line to what it paid, then send it to the accounting software, as the bank screen's Match does. Money out pays a bill: billId comes from get_bank_line's billsItMayPay. Money in pays a customer invoice: billId is the invoiceId from get_bank_line's invoicesItMayPay, sent as the customer's payment. The person sees what will change and says yes first.",
+      parameters: {"type": "object", "properties": {"transactionId": {"type": "string", "description": "The line's id from list_bank_lines."}, "billId": {"type": "string", "description": "The billId from get_bank_line's billsItMayPay, or for money in the invoiceId from its invoicesItMayPay."}, "confirm": {"type": "boolean", "description": "Always true. ScanTrix then shows what will change and waits for the person's yes."}}, "required": ["transactionId", "billId", "confirm"]},
     },
   },
   {

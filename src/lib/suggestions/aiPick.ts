@@ -39,6 +39,11 @@ export interface AiAccount {
   description: string | null;
 }
 
+const INCOME_TYPE = /income|revenue|sales/i;
+const SPEND_TYPE = /expense|cost of goods|directcosts|overheads|depreciat/i;
+/** Only accounts that fit the money's direction (#56, 21 Dec): no income account for money out, no expense account for money in. */
+export const accountsForDirection = (accounts: readonly AiAccount[], out: boolean): AiAccount[] => accounts.filter((a) => !(out ? INCOME_TYPE : SPEND_TYPE).test(a.type));
+
 export interface AiPastItem {
   label: string;
   accountId: string;

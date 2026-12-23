@@ -70,7 +70,7 @@ export const hasPaperwork = (t: Pick<TxnDoc, "attachments" | "matchedInvoiceId">
  * that failed to send, or isn't sent yet, is still to review.
  */
 export const leftReview = (t: Pick<TxnDoc, "status" | "postingStatus">) =>
-  t.status === "matched" || t.status === "transfer" || t.status === "excluded" || (t.status === "ready" && (t.postingStatus === "posted" || t.postingStatus === "processing"));
+  (t.status === "matched" && t.postingStatus !== "failed") || t.status === "transfer" || t.status === "excluded" || (t.status === "ready" && (t.postingStatus === "posted" || t.postingStatus === "processing"));
 
 /**
  * A requested line needs nothing more (Saurabh, 19 Dec): a file or bill is

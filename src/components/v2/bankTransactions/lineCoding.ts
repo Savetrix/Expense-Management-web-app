@@ -164,6 +164,25 @@ export function prefillFor(txn: BankTransaction, ctx: PrefillContext): Prefill |
   };
 }
 
+/**
+ * Money in from the company's owner (their own name on the line, #56, 21 Dec):
+ * an owner contribution, so the company's "Due to Shareholders" account. Only
+ * for an untouched line; the person still confirms it with Post.
+ */
+export function ownerPrefill(
+  txn: Pick<BankTransaction, "amount" | "status" | "postingStatus" | "description" | "payee" | "merchantName">,
+  ctx: { ownerName: string | null | undefined; shareholderAccount: { id: string; name: string } | undefined; touched: boolean },
+): Prefill | null {
+  if (!ctx.ownerName || !ctx.shareholderAccount || ctx.touched || txn.amount <= 0 || txn.status !== "review" || txn.postingStatus) return null;
+  const words = ctx.ownerName.toUpperCase().split(/[^A-Z0-9]+/).filter((w) => w.length >= 2);
+  const text = ` ${`${txn.description} ${txn.payee ?? ""} ${txn.merchantName ?? ""}`.toUpperCase().replace(/[^A-Z0-9]+/g, " ")} `;
+  if (words.length < 2 || !words.every((w) => text.includes(` ${w} `))) return null;
+  return { glAccountId: ctx.shareholderAccount.id, reason: `Money from ${ctx.ownerName}, the owner: an owner contribution, so "${ctx.shareholderAccount.name}" (the company owes it back).`, step: "similar" };
+}
+
+/** The company's "Due to Shareholders" style account, if it has one. */
+export const shareholderAccountIn = (chart: readonly { id: string; name: string }[]) => chart.find((a) => /due to (share|stock)holders?|shareholders? loan|due to owner/i.test(a.name));
+
 export interface ShownCoding {
   vendorId?: string;
   payee?: string;

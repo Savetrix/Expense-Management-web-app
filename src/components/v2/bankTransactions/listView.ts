@@ -23,7 +23,8 @@ export const TAB_LABEL: Record<ListTab, string> = {
 };
 
 export function tabOf(t: Pick<BankTransaction, "status" | "postingStatus">): Exclude<ListTab, "all"> {
-  if (t.status === "matched") return "matched";
+  // A match QuickBooks/Xero refused stays to review, with the reason (#48, 21 Dec).
+  if (t.status === "matched") return t.postingStatus === "failed" ? "review" : "matched";
   if (t.status === "transfer" || t.status === "excluded") return "transfers";
   if (t.status === "ready" && (t.postingStatus === "posted" || t.postingStatus === "processing")) return "posted";
   return "review";

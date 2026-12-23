@@ -25,6 +25,8 @@ export interface BankTransaction {
   notTransferWith?: string[];
   taxCodeId?: string;
   vendorId?: string;
+  /** Money in: the customer who paid (#56). */
+  customerId?: string;
   /** Plaid's cleaned-up merchant name, when it knows one. */
   merchantName?: string;
   /** Plaid's spending category, e.g. TRANSPORTATION_TAXIS_AND_RIDE_SHARES. */
@@ -101,6 +103,9 @@ export interface SkippedRow {
 
 export interface InvoiceCandidate {
   id: string;
+  /** "bill" (paid by money out, the default) or a customer "invoice" (paid by money in, #55, 21 Dec). */
+  kind?: "bill" | "invoice";
+  /** The bill's vendor, or the invoice's customer. */
   vendor: string;
   number: string;
   date: string;

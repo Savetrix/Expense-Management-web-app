@@ -200,7 +200,8 @@ describe("21 Dec findings, on the database", { skip: DB_URL ? false : "BANK_TEST
     assert.doesNotMatch(String(out.billsNote), /just now/);
     const moneyIn = await detail(ids.refund);
     assert.equal(moneyIn.billsItMayPay, null);
-    assert.match(String(moneyIn.billsNote), /money going out/i);
+    // Money in pays a customer invoice, not a bill (#55, 21 Dec).
+    assert.match(String(moneyIn.billsNote), /customer invoice/i);
     await db.txns.updateOne({ _id: ids.google }, { $set: { status: "ready", glAccountId: "gl-1" } });
     assert.match(String((await detail(ids.google)).billsNote), /still to review/i);
   });

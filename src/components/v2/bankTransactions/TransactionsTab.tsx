@@ -1,8 +1,10 @@
 "use client";
 
-import { AlertTriangle, ArrowLeftRight, CheckCircle2, ExternalLink, EyeOff, FileQuestion, Landmark, Paperclip, Plus, Send, Undo2 } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, CheckCircle2, Download, ExternalLink, EyeOff, FileQuestion, Landmark, Mail, Paperclip, Plus, Send, Undo2 } from "lucide-react";
+import { EmailInvoiceListModal } from "@/components/v2/invoices/EmailInvoiceListModal";
+import { bankExportRows, toCsv, toXlsx } from "@/lib/bankFeeds/export";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -18,7 +20,7 @@ import { taxCodeId, taxCodeLabel } from "@/lib/quickbooks/taxCode";
 import { ConfidenceLabel } from "@/components/v2/suggestions/ConfidenceLabel";
 
 import { codingFor, isSuggestedField, isSureLine, picksFor, surePatch, type Lookups } from "./coding";
-import { aiFillReport, prefillFor, shownCoding, vendorNameKey, type Prefill } from "./lineCoding";
+import { aiFillReport, ownerPrefill, prefillFor, shareholderAccountIn, shownCoding, vendorNameKey, type Prefill } from "./lineCoding";
 import type { TransferPair } from "./transferPairs";
 import type { AutoClassification } from "@/lib/suggestions/match";
 import type { FeaturesDto } from "@/store/bankFeeds/bankFeedsApi";
@@ -26,7 +28,7 @@ import { formatAmount } from "./format";
 import { findStrongSuggestions, isLedgerBill, type StrongSuggestion } from "./matching";
 import { LINE_COLUMN_WIDTH, SuggestedMatches } from "./SuggestedMatches";
 import { STATUS_LABEL } from "./TransactionModal";
-import type { LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
+import type { CustomerDto, LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
 import { suggestedVendorName } from "@/lib/suggestions/similar";
 
 import { bankLineGlChoices, lineCurrency, lineLedgerId, newVendorPatch, vendorFormDefaults } from "./glList";
@@ -89,6 +91,11 @@ interface TransactionsTabProps {
   onPostBillAndPay?: (s: StrongSuggestion) => void;
   /** Why a ScanTrix bill can't be posted yet ("Bill waiting in ScanTrix"), or null when it can. */
   billWaiting?: (invoiceId: string) => string | null;
+  /** Money in: the Payee box lists customers (#56, 21 Dec). */
+  customers?: CustomerDto[];
+  onAddCustomer?: (name: string) => Promise<CustomerDto | null>;
+  /** Step 4 (AI picks) runs for this company (#54). */
+  aiPicksOn?: boolean;
 }
 
 /** Decided lines that go to QuickBooks/Xero. */
@@ -149,6 +156,9 @@ export function TransactionsTab({
   onRefusePair,
   onPostBillAndPay,
   billWaiting,
+  customers = [],
+  onAddCustomer,
+  aiPicksOn = false,
 }: TransactionsTabProps) {
   const [pickingVendor, setPickingVendor] = useState<Set<string>>(new Set());
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
@@ -160,11 +170,22 @@ export function TransactionsTab({
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const lastClicked = useRef<string | null>(null);
   const [adding, setAdding] = useState<{ txnId: string; kind: "vendor" | "gl"; name: string } | null>(null);
   const [requesting, setRequesting] = useState<BankTransaction[] | null>(null);
+  const [emailing, setEmailing] = useState(false);
   const qbConnectionId = useAppSelector((st) => st.quickBooks.qbConnectionId);
+  // The signed-in owner's own name on money in = an owner contribution (#56).
+  const ownerName = useAppSelector((st) => {
+    const conns = st.quickBooks.connections;
+    const active = conns.length === 1 ? conns[0] : conns.find((c) => c._id === st.quickBooks.qbConnectionId);
+    const u = st.auth.user?.data?.user;
+    return active?.role?.toLowerCase() === "owner" && u ? `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() : null;
+  });
 
   const vendorOptions = useMemo(() => lookups.vendors.map((v) => ({ id: v._id, label: v.displayName })), [lookups.vendors]);
+  const customerOptions = useMemo(() => customers.map((c) => ({ id: c.id, label: c.name })), [customers]);
+  const customerName = (id: string | undefined) => (id ? customers.find((c) => c.id === id)?.name : undefined);
   // The other side of the line's entry: the full chart of accounts without
   // Bank-type accounts or the line's own account (glList.ts).
   const ledgerNameById = useMemo(() => new Map(ledger.accounts.map((a) => [a.id, a.name])), [ledger.accounts]);
@@ -187,29 +208,34 @@ export function TransactionsTab({
   const invoiceById = useMemo(() => new Map(invoices.map((i) => [i.id, i])), [invoices]);
 
   const bounds = dateBounds(period, { from, to }, localToday());
-  // Counts follow the date filter, so each tab's number is what it shows.
-  const counts = useMemo(() => {
-    const dated = txns.filter((t) => inDates(t.date, bounds));
-    const by = (tab: ListTab) => dated.filter((t) => tabOf(t) === tab).length;
-    return { all: dated.length, review: by("review"), posted: by("posted"), matched: by("matched"), transfers: by("transfers") };
+  // Every count and suggestion on the page follows the account and date filters (#2, #34, 21 Dec):
+  // with Wise CAD picked, the tabs, suggested matches, transfers and the "sure" group show Wise CAD only.
+  const filtered = useMemo(
+    () => txns.filter((t) => (!account || t.accountName === account) && inDates(t.date, bounds)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txns, bounds?.from, bounds?.to]);
-  const suggestions = useMemo(
-    () => findStrongSuggestions(txns, invoices, closedBills).filter((s) => !dismissed.has(s.txn.id)),
-    [txns, invoices, closedBills, dismissed],
+    [txns, account, bounds?.from, bounds?.to],
   );
+  const counts = useMemo(() => {
+    const by = (tab: ListTab) => filtered.filter((t) => tabOf(t) === tab).length;
+    return { all: filtered.length, review: by("review"), posted: by("posted"), matched: by("matched"), transfers: by("transfers") };
+  }, [filtered]);
+  const suggestions = useMemo(
+    () => findStrongSuggestions(filtered, invoices, closedBills).filter((s) => !dismissed.has(s.txn.id)),
+    [filtered, invoices, closedBills, dismissed],
+  );
+  const shownPairs = useMemo(() => {
+    const ids = new Set(filtered.map((t) => t.id));
+    return pairs.filter((p) => ids.has(p.out.id) || ids.has(p.in.id));
+  }, [pairs, filtered]);
   const accountNames = useMemo(() => Array.from(new Set(txns.map((t) => t.accountName).filter(Boolean))).sort(), [txns]);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return txns
+    return filtered
       .filter((t) => inTab(t, view))
-      .filter((t) => !account || t.accountName === account)
-      .filter((t) => inDates(t.date, bounds))
       .filter((t) => !q || `${t.description} ${t.accountName} ${t.payee ?? ""} ${t.merchantName ?? ""}`.toLowerCase().includes(q))
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txns, view, account, bounds?.from, bounds?.to, search]);
+  }, [filtered, view, search]);
   // "ScanTrix is sure": lines to review it filled in, or would ("Suggest only"),
   // shown in their own section on top and not again below. A line in the
   // suggested bill matches stays there instead.
@@ -229,8 +255,13 @@ export function TransactionsTab({
       vendorIdByName: (name: string) => vendorIdByName.get(vendorNameKey(name)),
       reasonFor: (t: BankTransaction, gl: string) => picksFor(t, lookups, (id) => lookups.glById.get(id)?.name ?? ledgerNameById.get(id)).find((p) => p.pick.glAccountId === gl)?.reason,
     };
-    return new Map(rows.filter((t) => !paired.has(t.id)).map((t) => [t.id, prefillFor(t, ctx)]));
-  }, [rows, pairs, mode, features.aiPrefill, lookups, vendorIdByName, ledgerNameById]);
+    const shareholderAccount = shareholderAccountIn(ledger.accounts);
+    return new Map(
+      rows
+        .filter((t) => !paired.has(t.id))
+        .map((t) => [t.id, prefillFor(t, ctx) ?? (features.aiPrefill ? ownerPrefill(t, { ownerName, shareholderAccount, touched: !!(t.categoryId || t.customerId || t.vendorId) }) : null)]),
+    );
+  }, [rows, pairs, mode, features.aiPrefill, lookups, vendorIdByName, ledgerNameById, ledger.accounts, ownerName]);
   const prefillOf = (t: BankTransaction) => prefills.get(t.id) ?? null;
   const sureIds = useMemo(() => new Set(sureLines.map((t) => t.id)), [sureLines]);
   // One list: the lines ScanTrix picked first, lightly highlighted, then the rest (Saurabh, 13 Nov).
@@ -274,11 +305,11 @@ export function TransactionsTab({
     const n = suggestions.length;
     const waiting = sendsNow ? suggestions.filter((s) => !s.invoice.billId).length : 0;
     const ok = await confirmDialog({
-      title: sendsNow ? `Accept and send ${n} match${n === 1 ? "" : "es"}?` : `Accept ${n} strong match${n === 1 ? "" : "es"}?`,
+      title: sendsNow ? `Pay ${n} bill${n === 1 ? "" : "s"} in ${providerName}?` : `Match ${n} line${n === 1 ? "" : "s"} to their bills?`,
       message: sendsNow
         ? `Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days, and the payment is sent to ${providerName} on that bill. A sent line can only be changed in ${providerName}.${waiting > 0 ? ` ${waiting} of them will wait in Matched: their bill isn't in ${providerName} yet.` : ""}`
         : "Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days. You can still change a match afterwards.",
-      confirmLabel: sendsNow ? "Accept & send all" : "Accept all",
+      confirmLabel: sendsNow ? `Pay all ${n} bill${n === 1 ? "" : "s"}` : `Match all ${n}`,
     });
     if (!ok) return;
     onAcceptMatches(suggestions);
@@ -307,13 +338,35 @@ export function TransactionsTab({
     if (missing > 0) showToast(`${missing} line${missing === 1 ? "" : "s"} skipped: no GL account yet.`, "info");
     setSelected(new Set());
   };
-  const toggle = (id: string) =>
+  // Shift-click selects every line between the last one clicked and this one (#9).
+  const toggle = (id: string, shift = false) => {
+    const order = listRows.map((r) => r.id);
+    const from = lastClicked.current ? order.indexOf(lastClicked.current) : -1;
+    const to = order.indexOf(id);
+    lastClicked.current = id;
     setSelected((prev) => {
       const next = new Set(prev);
+      if (shift && from >= 0 && to >= 0) {
+        for (const rid of order.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(rid);
+        return next;
+      }
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  };
+  // Set one field on every selected line still to review (#9).
+  const reviewSelected = selectedRows.filter((r) => r.status === "review");
+  const allIn = reviewSelected.length > 0 && reviewSelected.every((r) => r.amount > 0);
+  const allOut = reviewSelected.length > 0 && reviewSelected.every((r) => r.amount < 0);
+  const setForSelected = (patch: Partial<BankTransaction>) => {
+    if (reviewSelected.length === 0) return;
+    onBulkUpdate(
+      reviewSelected.map((r) => r.id),
+      patch,
+    );
+    showToast(`Set on ${reviewSelected.length} line${reviewSelected.length === 1 ? "" : "s"}. Check them, then Post.`, "success");
+  };
 
   /** Saves one field of the row's coding. Picking a vendor fills an empty GL / tax from the vendor's defaults. */
   const setVendor = (t: BankTransaction, vendorId: string) => {
@@ -344,7 +397,8 @@ export function TransactionsTab({
           {t.postingStatus === "failed" && (
             <span className="flex items-start gap-0.5 font-semibold text-status-danger-text" title={t.posting?.error ?? undefined}>
               <AlertTriangle size={12} strokeWidth={2.25} className="mt-0.5 shrink-0" />
-              <span className="line-clamp-2">Not sent to {providerName}: {t.posting?.error ?? "try again."}</span>
+              {/* The whole reason, never cut off (21 Dec: "A business validation error has occurred…"). */}
+              <span className="whitespace-normal break-words">Not sent to {providerName}: {t.posting?.error ?? "try again."}</span>
             </span>
           )}
           {t.status === "review" && (t.ledgerCandidates?.length ?? 0) > 0 && (
@@ -365,9 +419,36 @@ export function TransactionsTab({
     },
     {
       key: "vendor",
-      header: "Vendor",
+      header: "Payee",
       width: LINE_COLUMN_WIDTH.vendor,
       render: (t) => {
+        // Money in: the payee is a customer, as in QuickBooks (#56).
+        if (t.amount > 0 && !sureIds.has(t.id)) {
+          const name = customerName(t.customerId) ?? t.payee;
+          if (!editable(t)) return <span className="block truncate text-content-secondary">{name || "—"}</span>;
+          return (
+            <CreatableCombobox
+              floating
+              options={customerOptions}
+              noun="customer"
+              ariaLabel={`Customer for ${t.description}`}
+              value={t.customerId ?? ""}
+              valueLabel={!t.customerId ? t.payee : undefined}
+              tone={fieldTone(t)}
+              placeholder="Customer"
+              clearLabel="No customer"
+              onSelect={(id) => onUpdate(t.id, { customerId: id || undefined, payee: customerName(id) ?? undefined })}
+              suggestedNew={newVendorName(t)}
+              onAddNew={
+                onAddCustomer
+                  ? (typed) => {
+                      void onAddCustomer(typed || newVendorName(t)).then((c) => c && onUpdate(t.id, { customerId: c.id, payee: c.name }));
+                    }
+                  : undefined
+              }
+            />
+          );
+        }
         if (sureIds.has(t.id)) {
           const v = sureValues(t);
           const name = (v.vendorId && lookups.vendorById.get(v.vendorId)?.displayName) || v.payee;
@@ -471,7 +552,13 @@ export function TransactionsTab({
             ariaLabel={`GL account for ${t.description}`}
             value={shown.glAccountId ?? ""}
             tone={glAi ? "suggested" : fieldTone(t)}
-            title={c.reason ?? undefined}
+            // Why a box is empty (#54): an unexplained blank looked like a fault.
+            title={
+              c.reason ??
+              (!shown.glAccountId
+                ? `No suggestion yet: no past coding for this payee.${aiPicksOn ? "" : " AI picks are off for this company (Autopilot > Settings)."}`
+                : undefined)
+            }
             placeholder="GL account"
             clearLabel="No GL account"
             picks={picksFor(t, lookups, glName).map((p) => ({ id: p.pick.glAccountId, reason: p.reason, badge: <ConfidenceLabel level={p.pick.confidence} ai={p.pick.step === "ai"} /> }))}
@@ -705,6 +792,34 @@ export function TransactionsTab({
     return c.suggestion?.payee || suggestedVendorName(t.merchantName, t.description);
   }
 
+  // Export what's on screen: this tab, with its filters and search (#4, 21 Dec).
+  const download = (kind: "csv" | "xlsx") => {
+    const lines = listRows.map((t) => {
+      const c = codingFor(t);
+      const tax = c.taxCodeId ? lookups.taxById.get(c.taxCodeId) : undefined;
+      return {
+        date: t.date,
+        account: t.accountName ?? "",
+        description: t.description,
+        payee: (t.amount > 0 ? customerName(t.customerId) : c.vendorId ? lookups.vendorById.get(c.vendorId)?.displayName : undefined) ?? c.payee ?? t.payee ?? "",
+        glAccount: glName(c.glAccountId) ?? "",
+        tax: tax ? taxCodeLabel(tax) : "",
+        amount: t.amount,
+        currency: t.currency ?? "",
+        status: TAB_LABEL[tabOf(t)],
+      };
+    });
+    const rows = bankExportRows(lines);
+    const blob = kind === "csv" ? new Blob(["\uFEFF" + toCsv(rows)], { type: "text/csv;charset=utf-8" }) : new Blob([toXlsx(rows) as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `bank-lines-${new Date().toISOString().slice(0, 10)}.${kind}`;
+    a.click();
+    // Revoking at once can cancel the download in older Safari/Firefox.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   return (
     <div>
       <div className="flex flex-col gap-[var(--space-sm)] border-b border-border bg-page p-[var(--space-md)]">
@@ -741,6 +856,22 @@ export function TransactionsTab({
             </div>
           )}
           {bounds && period !== "custom" && <span className="text-caption text-content-secondary">{bounds.from} to {bounds.to}</span>}
+          {listRows.length > 0 && (
+            <div className="flex items-center gap-[var(--space-xs)] lg:ml-auto">
+              <Button size="sm" variant="outline" onClick={() => download("csv")} title="Download the lines on screen as a CSV file">
+                <Download size={13} strokeWidth={2.25} />
+                CSV
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => download("xlsx")} title="Download the lines on screen as an Excel file">
+                <Download size={13} strokeWidth={2.25} />
+                Excel
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setEmailing(true)} title="Email the lines on screen to someone">
+                <Mail size={13} strokeWidth={2.25} />
+                Email
+              </Button>
+            </div>
+          )}
         </div>
         {view === "review" && (
           <RoleInfoBanner>
@@ -798,6 +929,47 @@ export function TransactionsTab({
               Request paperwork{needsPaperwork.length < selectedRows.length ? ` (${needsPaperwork.length})` : ""}
             </Button>
           )}
+          {reviewSelected.length > 0 && (
+            <div className="flex flex-wrap items-center gap-[var(--space-sm)]">
+              <span className="text-caption text-content-secondary">Set for {reviewSelected.length}:</span>
+              <div className="w-44">
+                <CreatableCombobox
+                  floating
+                  options={allIn ? glOptionsFor(reviewSelected[0]) : glOptionsFor(reviewSelected.find((r) => r.amount < 0) ?? reviewSelected[0])}
+                  noun="GL account"
+                  ariaLabel="GL account for the selected lines"
+                  value=""
+                  placeholder="GL account"
+                  onSelect={(id) => id && setForSelected({ categoryId: id })}
+                />
+              </div>
+              {(allOut || allIn) && (
+                <div className="w-44">
+                  <CreatableCombobox
+                    floating
+                    options={allIn ? customerOptions : vendorOptions}
+                    noun={allIn ? "customer" : "vendor"}
+                    ariaLabel={allIn ? "Customer for the selected lines" : "Vendor for the selected lines"}
+                    value=""
+                    placeholder={allIn ? "Customer" : "Vendor"}
+                    onSelect={(id) =>
+                      id &&
+                      setForSelected(
+                        allIn
+                          ? { customerId: id, payee: customerName(id) }
+                          : { vendorId: id, payee: lookups.vendorById.get(id)?.displayName },
+                      )
+                    }
+                  />
+                </div>
+              )}
+              {taxOptions.length > 0 && (
+                <div className="w-36">
+                  <CreatableCombobox floating options={taxOptions} noun="tax code" ariaLabel="Tax for the selected lines" value="" placeholder="Tax" onSelect={(id) => id && setForSelected({ taxCodeId: id })} />
+                </div>
+              )}
+            </div>
+          )}
           <Button size="sm" variant="outline" onClick={() => setSelected(new Set())}>
             Clear
           </Button>
@@ -818,14 +990,14 @@ export function TransactionsTab({
         />
       )}
 
-      {view === "review" && pairs.length > 0 && (
+      {view === "review" && shownPairs.length > 0 && (
         <section className="border-b border-border bg-surface-alt" aria-label="Suggested transfers">
           <p className="flex items-center gap-[var(--space-xs)] px-[var(--space-md)] pt-[var(--space-sm)] text-caption font-semibold text-content-primary">
             <ArrowLeftRight size={14} strokeWidth={2.25} />
-            Suggested transfers ({pairs.length}): the same amount left one of your accounts and arrived in another within 3 days.
+            Suggested transfers ({shownPairs.length}): the same amount left one of your accounts and arrived in another within 3 days.
           </p>
           <ul className="divide-y divide-border">
-            {pairs.map((p) => (
+            {shownPairs.map((p) => (
               <li key={`${p.out.id}:${p.in.id}`} className="flex flex-wrap items-center justify-between gap-[var(--space-sm)] px-[var(--space-md)] py-[var(--space-sm)]">
                 <span className="min-w-0 text-body-sm text-content-primary">
                   <span className="font-semibold">
@@ -872,9 +1044,12 @@ export function TransactionsTab({
           bordered={false}
           maxHeightClassName="max-h-[640px]"
           selectedKeys={selected}
-          onToggleRow={(t) => toggle(t.id)}
+          onToggleRow={(t, shift) => toggle(t.id, shift)}
+          onToggleAll={(checked) => setSelected(checked ? new Set(listRows.map((r) => r.id)) : new Set())}
         />
       )}
+
+      {emailing && <EmailInvoiceListModal invoiceIds={listRows.map((t) => t.id)} endpoint="/api/bank-transactions/email-list" idsField="ids" noun="bank line" onClose={() => setEmailing(false)} />}
 
       {requesting && (
         <RequestPaperworkModal

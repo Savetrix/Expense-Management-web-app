@@ -130,6 +130,31 @@ export function SettingsPanel() {
         </section>
       )}
 
+      {/* #54, 21 Dec: off unless an owner or admin switches it on; the server must allow it too. */}
+      {settings && (
+        <section className="rounded-md border border-border bg-surface px-[var(--space-md)] py-[var(--space-sm)]">
+          <p className="text-body-sm font-bold text-content-primary">AI picks</p>
+          <label className={`mt-[var(--space-sm)] flex items-start gap-[var(--space-xs)] ${!settings.canChange || saving || settings.aiPicksServer !== "allowed" ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={settings.aiPicksServer === "sandbox" || features.aiPicks}
+              disabled={!settings.canChange || saving || settings.aiPicksServer !== "allowed"}
+              onChange={(e) => void changeFeature("aiPicks", e.target.checked)}
+            />
+            <span>
+              <span className="block text-body-sm font-semibold text-content-primary">Use AI picks for this company</span>
+              <span className="block text-caption text-content-secondary">
+                For a payee with no past coding, ScanTrix asks OpenAI to pick a GL account. It sends the line&apos;s payee, bank text, amount and currency, the names and
+                types of your GL accounts, and payees you coded before. Card numbers are hidden first, and no account numbers are sent. Off by default.
+              </span>
+              {settings.aiPicksServer === "sandbox" && <span className="block text-caption text-content-secondary">This is a test company, so AI picks are always on.</span>}
+              {settings.aiPicksServer === "off" && <span className="block text-caption text-content-secondary">AI picks for real companies are switched off on this server.</span>}
+            </span>
+          </label>
+        </section>
+      )}
+
       {/* 14 Dec: on for every company unless switched off here. */}
       {settings && (
         <section className="rounded-md border border-border bg-surface px-[var(--space-md)] py-[var(--space-sm)]">

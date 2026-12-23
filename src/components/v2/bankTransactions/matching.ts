@@ -13,8 +13,19 @@ export function withLedgerBills(candidates: InvoiceCandidate[], bills: readonly 
   return [...candidates, ...extra];
 }
 
-/** A bill that exists only in QuickBooks/Xero (no ScanTrix invoice to open). */
-export const isLedgerBill = (id: string | null | undefined) => Boolean(id?.startsWith("ledger:"));
+/** Open customer invoices from QuickBooks/Xero as candidates for money coming in (#55, 21 Dec). */
+export function withLedgerInvoices(candidates: InvoiceCandidate[], invoices: readonly { invoiceId: string; customerId: string; customerName: string; number: string; date: string; balance: number }[]): InvoiceCandidate[] {
+  return [
+    ...candidates,
+    ...invoices.map((i) => ({ id: `ledgerinv:${i.invoiceId}:${i.customerId}`, kind: "invoice" as const, vendor: i.customerName || "Unknown customer", number: i.number, date: i.date, total: i.balance, billId: i.invoiceId, glAccountId: null, taxCodeId: null })),
+  ];
+}
+
+/** Money out pays a bill; money in pays a customer invoice (#55). Never the other way round. */
+export const fitsDirection = (txn: Pick<BankTransaction, "amount">, c: Pick<InvoiceCandidate, "kind">) => (c.kind === "invoice") === txn.amount > 0;
+
+/** A bill or customer invoice that exists only in QuickBooks/Xero (no ScanTrix invoice to open). */
+export const isLedgerBill = (id: string | null | undefined) => Boolean(id?.startsWith("ledger:") || id?.startsWith("ledgerinv:"));
 
 export function toCandidates(...lists: InvoiceRecord[][]): InvoiceCandidate[] {
   const seen = new Set<string>();
@@ -115,6 +126,26 @@ export function billsFor(txn: Pick<BankTransaction, "matchedInvoiceId">, candida
   return candidates.filter((c) => c.id === txn.matchedInvoiceId || !closed.has(c.id));
 }
 
+/**
+ * Worth showing without a search (#55, 21 Dec: a 2020 bill was offered for a
+ * deposit): the same amount within 120 days, or within a quarter of the amount
+ * and 90 days. Anything else is found by searching.
+ */
+export function isPlausible(txn: Pick<BankTransaction, "amount" | "date">, c: InvoiceCandidate): boolean {
+  const days = daysApart(c.date, txn.date);
+  if (isExactAmount(txn, c)) return days <= 120;
+  const size = Math.abs(txn.amount);
+  return c.total !== null && Math.abs(Math.abs(c.total) - size) <= size * 0.25 && days <= 90;
+}
+
+/** The Match dialog's list: the right direction, plausible ones unless the person searches, closest first. */
+export function dialogCandidates(txn: MatchableLine & Pick<BankTransaction, "matchedInvoiceId">, candidates: InvoiceCandidate[], closed: ReadonlySet<string>, search: string): InvoiceCandidate[] {
+  const open = billsFor(txn, candidates, closed).filter((c) => c.id === txn.matchedInvoiceId || fitsDirection(txn, c));
+  const q = search.trim().toLowerCase();
+  const shown = q ? open.filter((c) => `${c.vendor} ${c.number}`.toLowerCase().includes(q)) : open.filter((c) => c.id === txn.matchedInvoiceId || isPlausible(txn, c));
+  return rankInvoices(txn, shown);
+}
+
 export interface StrongSuggestion {
   txn: BankTransaction;
   invoice: InvoiceCandidate;
@@ -132,15 +163,32 @@ export function findStrongSuggestions(txns: BankTransaction[], candidates: Invoi
   for (const t of txns) if (t.status === "matched" && t.matchedInvoiceId) taken.add(t.matchedInvoiceId);
   const out: StrongSuggestion[] = [];
   for (const txn of txns) {
-    // Only money out pays a bill; a deposit of the same amount is not a match.
-    if (txn.status !== "review" || txn.amount >= 0) continue;
-    const [best, next] = rankInvoices(txn, candidates.filter((c) => !taken.has(c.id)));
+    // Money out pays a bill, money in a customer invoice (#55): the same rules either way.
+    if (txn.status !== "review" || txn.amount === 0) continue;
+    const [best, next] = rankInvoices(txn, candidates.filter((c) => !taken.has(c.id) && fitsDirection(txn, c)));
     if (best && isStrongMatch(txn, best) && !(next && isStrongMatch(txn, next))) {
       taken.add(best.id);
       out.push({ txn, invoice: best });
     }
   }
   return out;
+}
+
+/**
+ * What the button on a suggested match does, in words (#3, 21 Dec: "Accept &
+ * send" didn't say it pays the bill in QuickBooks).
+ */
+export function payWords(c: Pick<InvoiceCandidate, "number" | "vendor" | "kind">, providerName: string, sends: boolean): { label: string; title: string } {
+  if (c.kind === "invoice") {
+    const invoice = c.number ? `invoice #${c.number}` : `the ${c.vendor} invoice`;
+    return sends
+      ? { label: "Record payment", title: `Records this customer payment against ${invoice} in ${providerName}` }
+      : { label: "Match", title: `Matches this line to ${invoice}; the payment is recorded in ${providerName} when you send it from Matched` };
+  }
+  const bill = c.number ? `bill #${c.number}` : `the ${c.vendor} bill`;
+  return sends
+    ? { label: "Pay bill", title: `Records this payment against ${bill} in ${providerName}` }
+    : { label: "Match", title: `Matches this line to ${bill}; it is paid in ${providerName} when you send it from Matched` };
 }
 
 /** Link into the paperwork-request wizard, pre-filled from a money-out bank line. */

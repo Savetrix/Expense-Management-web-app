@@ -7,6 +7,7 @@
 //
 // Ids go to the model only so it can pass them to its next call; the system
 // prompt forbids showing them to the person.
+import { tidyBankText } from "@/lib/bankText";
 import { after } from "next/server";
 
 import { accountCurrency, accountNames, ensureVendorKnown, readLists, shownCurrencies } from "@/lib/bankFeeds/companyLists";
@@ -15,7 +16,7 @@ import { linkFoundEntry } from "@/lib/bankFeeds/foundInLedger";
 import { bankContext } from "@/lib/bankFeeds/http";
 import { adapterFor, postingServices } from "@/lib/bankFeeds/ledger";
 import { getLedgerContext } from "@/lib/bankFeeds/ledger/backend";
-import { LedgerError, parseLedgerBillRef } from "@/lib/bankFeeds/ledger/types";
+import { LedgerError, parseLedgerBillRef, parseLedgerInvoiceRef } from "@/lib/bankFeeds/ledger/types";
 import { listNamedAccounts } from "@/lib/bankFeeds/ledgerMappings";
 import { createRequest, hasPaperwork, paperworkEmail, paperworkEmailConfig, teamMembers } from "@/lib/bankFeeds/paperwork";
 import { plaidGateway } from "@/lib/bankFeeds/plaid";
@@ -27,7 +28,7 @@ import { payeeKeyOf, refreshSuggestions } from "@/lib/bankFeeds/suggest";
 import { syncItem } from "@/lib/bankFeeds/sync";
 import { decide, importCsv, readPatch, refuseTransferPair, toView, type CsvRowIn, type DecisionPatch } from "@/lib/bankFeeds/transactions";
 import { sendEmail } from "@/lib/email/send";
-import { billsFor, closedBills, isExactAmount, isStrongMatch, rankInvoices, toCandidates, withLedgerBills } from "@/components/v2/bankTransactions/matching";
+import { billsFor, closedBills, dialogCandidates, isExactAmount, isStrongMatch, rankInvoices, toCandidates, withLedgerBills, withLedgerInvoices } from "@/components/v2/bankTransactions/matching";
 import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import { listTaxCodes } from "./tools";
 
@@ -52,7 +53,7 @@ const MAX_IMPORT_ROWS = 1000;
 const TRANSFER_MAX_DAYS = 3;
 
 /** What a person calls the line: the payee, the shop, or the bank's text. */
-export const lineName = (l: Pick<TxnDoc, "payee" | "merchantName" | "counterpartyName" | "description">) => l.payee || l.merchantName || l.counterpartyName || l.description;
+export const lineName = (l: Pick<TxnDoc, "payee" | "merchantName" | "counterpartyName" | "description">) => tidyBankText(l.payee || l.merchantName || l.counterpartyName || l.description);
 
 /** Work after the answer (learning from a decision), as the screen's routes do; skipped outside a request (tests). */
 function later(task: () => Promise<unknown>): void {
@@ -126,7 +127,7 @@ export function suggestionView(l: TxnDoc, gl: Map<string, string>, vendors: Map<
   // An expense with no GL account, vendor or payee suggests nothing (item 4).
   if (kind === "expense" && !s.glAccountId && !s.vendorId && !s.payee) return null;
   // The reason is written from the bank text; say so when the line shows another name.
-  const about = lineName(l) !== l.description ? ` (about the bank text "${l.description}")` : "";
+  const about = lineName(l) !== tidyBankText(l.description) ? ` (about the bank text "${tidyBankText(l.description)}")` : "";
   return {
     kind: kind === "expense" && l.amountCents > 0 ? "income" : kind,
     glAccount: s.glAccountId ? (gl.get(s.glAccountId) ?? null) : null,
@@ -160,8 +161,28 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
   let billsNote: string | undefined;
   const provider = ctx.connection.providerName;
   // Every null says why (21 Dec): an unexplained null read as "no bills".
+  // Money in pays a customer invoice (#55, 21 Dec): the screen's Match list for it.
+  let customerInvoices: Record<string, unknown>[] | null = null;
+  let invoicesNote: string | undefined;
   if (!reviewing) billsNote = "Only lines still to review are matched to bills.";
-  else if (line.amountCents >= 0) billsNote = "Only money going out pays a bill.";
+  else if (line.amountCents > 0) {
+    billsNote = "Money coming in pays a customer invoice, not a bill: see invoicesItMayPay.";
+    if (!can(ctx.connection.role, "code")) invoicesNote = "Your role can't match lines to invoices.";
+    else if (ctx.connection.status === "reconnect_required") invoicesNote = `${ctx.connection.name} needs reconnecting to ${ctx.connection.providerName}, so its invoices can't be read. Reconnect it in ScanTrix.`;
+    else {
+      try {
+        const ledger = await getLedgerContext(accessToken, qbConnectionId);
+        const open = await (adapterFor(ledger.provider).openInvoices?.(ledger) ?? Promise.resolve([]));
+        const matched = await ctx.db.txns.find({ qbConnectionId, removedAt: null, status: "matched", matchedInvoiceId: { $ne: null } }).toArray();
+        const taken = new Set(matched.filter((m) => m._id !== line._id).map((m) => m.matchedInvoiceId as string));
+        customerInvoices = dialogCandidates(view as unknown as Parameters<typeof dialogCandidates>[0], withLedgerInvoices([], open), taken, "")
+          .slice(0, 5)
+          .map((c) => ({ invoiceId: c.id, customer: c.vendor, number: c.number || null, date: c.date, openBalance: c.total, sameAmount: isExactAmount(view, c), strongMatch: isStrongMatch(view, c) }));
+      } catch {
+        invoicesNote = `The customer invoices couldn't be read from ${ctx.connection.providerName}. Try again in a few minutes.`;
+      }
+    }
+  } else if (line.amountCents === 0) billsNote = "Only money going out pays a bill.";
   else if (!can(ctx.connection.role, "code")) billsNote = "Your role can't match lines to bills.";
   else if (ctx.connection.status === "reconnect_required") billsNote = `${ctx.connection.name} needs reconnecting to ${provider}, so its bills can't be read. Reconnect it in ScanTrix.`;
   else {
@@ -209,7 +230,7 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
     id: line._id,
     date: line.date,
     description: lineName(line),
-    bankText: line.description,
+    bankText: tidyBankText(line.description),
     amount: line.amountCents / 100,
     currency: (await shownCurrencies(ctx.db, qbConnectionId, [line]))(line) ?? undefined,
     moneyIn: line.amountCents > 0,
@@ -226,6 +247,7 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
     suggestion: suggestionView(line, gl, vendors),
     billsItMayPay: bills,
     billsNote,
+    ...(line.amountCents > 0 && reviewing ? { invoicesItMayPay: customerInvoices, invoicesNote } : {}),
     possibleTransferPartners: transferPartners,
     // Null = never checked (an empty list would read as "none found").
     entriesAlreadyInBooks: line.ledgerCandidates == null ? null : line.ledgerCandidates.map((e) => ({ entryKey: e.key, label: e.label, name: e.name, date: e.date, amount: e.amountCents / 100 })),
@@ -296,7 +318,7 @@ export async function restoreBankLine(accessToken: string, qbConnectionId: strin
   return decided.ok ? { success: true, message: "Back in To review." } : no(decided.error);
 }
 
-const BILL_REF = /^(ledger:[^:]{1,40}:[^:]{1,40}|[A-Za-z0-9_-]{1,64})$/;
+const BILL_REF = /^(ledger:[^:]{1,40}:[^:]{1,40}|ledgerinv:[^:]{1,40}:[^:]{1,40}|[A-Za-z0-9_-]{1,64})$/;
 
 /** Match: the line paid a bill, then it is sent as the bill's payment (the screen's Match, then Send). */
 export async function matchBankLineToBill(accessToken: string, qbConnectionId: string, args: { transactionId: string; billId: string }, loadInvoices: () => Promise<InvoiceRecord[]>): Promise<unknown> {
@@ -306,9 +328,13 @@ export async function matchBankLineToBill(accessToken: string, qbConnectionId: s
   if ("success" in ctx) return ctx;
   const line = await findLine(ctx, args.transactionId);
   if (!line) return no(UNKNOWN_LINE);
-  if (line.amountCents >= 0) return no("Only money going out pays a bill.");
+  // Money in pays a customer invoice (invoicesItMayPay), money out a bill (#55).
+  const invoiceRef = parseLedgerInvoiceRef(args.billId);
+  if (line.amountCents > 0 && !invoiceRef) return no("Money coming in pays a customer invoice. Use one from get_bank_line's invoicesItMayPay.");
+  if (line.amountCents <= 0 && invoiceRef) return no("Only money coming in pays a customer invoice.");
+  if (line.amountCents === 0) return no("Only money going out pays a bill.");
   // A ScanTrix bill not in the books yet is matched, but can't be sent until it is posted.
-  const inBooks = parseLedgerBillRef(args.billId) ? true : Boolean((await loadInvoices()).find((i) => i._id === args.billId)?.quickbooks?.billId);
+  const inBooks = parseLedgerBillRef(args.billId) || invoiceRef ? true : Boolean((await loadInvoices()).find((i) => i._id === args.billId)?.quickbooks?.billId);
   const decided = await decide(ctx.db, { qbConnectionId, id: args.transactionId, userId: ctx.caller.userId, patch: { status: "matched", matchedInvoiceId: args.billId }, action: "bank.match" });
   if (!decided.ok) return no(decided.error);
   if (!inBooks) return { success: true, message: `Matched. Post the bill to ${ctx.connection.providerName} first, then send this line from the Matched tab.` };
