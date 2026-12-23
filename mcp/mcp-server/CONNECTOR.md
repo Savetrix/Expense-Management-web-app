@@ -272,5 +272,6 @@ token → `initialize` → `tools/list` (33 tools) → `tools/call` returns data
   works for a single local user. Remote/OAuth is the multi-user, click-to-add path.
 - Tokens are encrypted with `SAVETRIX_TOKEN_SECRET`. Rotating it invalidates all
   existing connections (users just re-authorize).
-- Access tokens live 8h; refresh tokens 30d; the wrapped Savetrix token refreshes
-  automatically on 401.
+- Access tokens live 8h; refresh tokens 30d; the wrapped Savetrix token is renewed
+  during Claude's token refresh when it has under a day left, and our access token
+  never outlives it.

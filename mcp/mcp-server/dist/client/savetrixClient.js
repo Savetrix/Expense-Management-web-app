@@ -13,11 +13,13 @@ export class SavetrixClient {
     activeQbId;
     resolvingQb = false;
     refreshing;
+    refreshOnUnauthorized;
     constructor(opts) {
         this.baseURL = opts.baseURL;
         this.webUrl = (opts.webUrl ?? "https://scantrix.ai").replace(/\/$/, "");
         this.session = opts.session;
         this.qbOverride = opts.qbOverride;
+        this.refreshOnUnauthorized = opts.refreshOnUnauthorized ?? true;
         const initial = opts.session.load();
         this.accessToken = initial.accessToken;
         this.refreshToken = initial.refreshToken;
@@ -39,6 +41,8 @@ export class SavetrixClient {
             const original = error.config;
             if (error.response?.status === 401 && original && !original._retry) {
                 original._retry = true;
+                if (!this.refreshOnUnauthorized)
+                    return Promise.reject(new Error(SESSION_EXPIRED));
                 try {
                     const { accessToken } = await this.refreshSession();
                     original.headers.Authorization = `Bearer ${accessToken}`;
@@ -209,6 +213,8 @@ export const createClientForTokens = (config, tokens) => {
         webUrl: config.webUrl,
         session: new MemorySessionStore(tokens),
         qbOverride: config.qbConnectionId,
+        // Stateless: a refresh here would rotate the refresh token Claude holds and lose the new one with this request. The OAuth refresh renews it (provider.ts renewSavetrixSession).
+        refreshOnUnauthorized: false,
     });
     client.setTokens(tokens.accessToken, tokens.refreshToken);
     return client;

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import express from "express";
 import { createRemoteApp } from "../servers/remoteServer.js";
 import { encryptToken, decryptToken } from "../auth/tokens.js";
+import { createClientForTokens } from "../client/savetrixClient.js";
 const TOKEN_SECRET = "test-secret-that-is-at-least-32-chars-long";
 const HOUR = 60 * 60;
 /** A JWT-shaped Savetrix access token expiring `inSeconds` from now. */
@@ -82,8 +83,9 @@ test("plenty of time left: the Savetrix session is passed through untouched", as
     const connector = await listen(createRemoteApp(makeConfig(backend.url)));
     try {
         const stAt = savetrixToken("current", 5 * 24 * HOUR);
-        const { status, session } = await refreshWith(connector.url, stAt);
+        const { status, body, session } = await refreshWith(connector.url, stAt);
         assert.equal(status, 200);
+        assert.equal(body.expires_in, 28800);
         assert.equal(session?.st_at, stAt);
         assert.equal(session?.st_rt, "rt-1");
         assert.deepEqual(backend.used, [], "no needless refresh: Savetrix rotates tokens");
@@ -133,6 +135,59 @@ test("expired and not renewable: invalid_grant, so Claude asks to sign in again"
     }
     finally {
         await connector.close();
+        await backend.close();
+    }
+});
+test("renewal failing: our access token doesn't outlive the Savetrix one", async () => {
+    const backend = await startFakeSavetrix({ accept: false });
+    const connector = await listen(createRemoteApp(makeConfig(backend.url)));
+    try {
+        const { status, body } = await refreshWith(connector.url, savetrixToken("current", 2 * HOUR));
+        assert.equal(status, 200);
+        assert.ok(body.expires_in >= 7000 && body.expires_in <= 7140, `expires_in ${body.expires_in}`);
+    }
+    finally {
+        await connector.close();
+        await backend.close();
+    }
+});
+test("expired and ScanTrix down: server_error, not invalid_grant", async () => {
+    const app = express();
+    app.post("/auth/refresh", (_req, res) => {
+        res.status(500).json({ success: false, message: "boom" });
+    });
+    const backend = await listen(app);
+    const connector = await listen(createRemoteApp(makeConfig(backend.url)));
+    try {
+        const { status, body } = await refreshWith(connector.url, savetrixToken("current", -HOUR));
+        assert.equal(status, 500);
+        assert.equal(body.error, "server_error");
+    }
+    finally {
+        await connector.close();
+        await backend.close();
+    }
+});
+test("a per-request remote client never refreshes in place", async () => {
+    const refreshBodies = [];
+    const app = express();
+    app.get("/invoices", (_req, res) => {
+        res.status(401).json({ success: false, message: "Unauthorized" });
+    });
+    app.post("/auth/refresh", express.json(), (req, res) => {
+        refreshBodies.push(req.body);
+        res.json({ success: true, data: { accessToken: savetrixToken("renewed", 7 * 24 * HOUR), refreshToken: "rt-2" } });
+    });
+    const backend = await listen(app);
+    try {
+        const c = createClientForTokens(makeConfig(backend.url), {
+            accessToken: savetrixToken("x", HOUR),
+            refreshToken: "rt-1",
+        });
+        await assert.rejects(c.api.get("/invoices", { headers: { "X-QB-Id": "qb" } }), /reconnect/i);
+        assert.deepEqual(refreshBodies, []);
+    }
+    finally {
         await backend.close();
     }
 });

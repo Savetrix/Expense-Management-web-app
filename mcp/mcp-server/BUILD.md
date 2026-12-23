@@ -90,7 +90,7 @@ This is why login survives across tool calls and restarts.
 One axios instance with two interceptors:
 - **request:** attach `Authorization: Bearer <token>` + `X-QB-Id` (the active
   QuickBooks company, auto-resolved from `/qb-connections` if not pinned).
-- **response:** on `401`, call `/auth/refresh-token` once, save the new token,
+- **response:** on `401`, call `/auth/refresh` (both rotated tokens are saved) once, save the new token,
   and retry the original request. Re-entrancy guarded so refresh can't loop.
 
 `login()` posts `/auth/login`, stores tokens in the session. `logout()` posts
