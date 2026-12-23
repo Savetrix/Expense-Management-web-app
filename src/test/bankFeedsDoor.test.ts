@@ -131,6 +131,19 @@ describe("bank door", () => {
     assert.equal(calls, 1, "second call served from cache");
   });
 
+  it("connect and configure always ask the backend; viewing uses the cache", async () => {
+    stubBackend(200, COMPANIES);
+    assert.ok((await authorizeBank(req(tokenFor("u3"), "qb-1"), "view")).ok);
+    stubBackend(200, [{ ...COMPANIES[0], role: "accountant" }]); // demoted
+    const connect = await authorizeBank(req(tokenFor("u3"), "qb-1"), "connect");
+    assert.equal(!connect.ok && connect.status, 403);
+    assert.ok((await authorizeBank(req(tokenFor("u3"), "qb-1"), "view")).ok);
+    assert.equal(calls, 1, "the fresh answer refreshed the cache");
+    stubBackend(200, []); // removed
+    const configure = await authorizeBank(req(tokenFor("u3"), "qb-1"), "configure");
+    assert.equal(!configure.ok && configure.status, 403);
+  });
+
   it("reads provider and role, defaulting old rows to QuickBooks", () => {
     const [a, , c] = readConnections({ data: { connections: COMPANIES } });
     assert.equal(a.providerId, "quickbooks");
