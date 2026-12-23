@@ -272,13 +272,14 @@ export const chatToolSchemas: ChatCompletionFunctionTool[] = [
     function: {
       name: "summarize_spend",
       description:
-        "Compute total spend/counts grouped by vendor, month, or status, already aggregated server-side. ALWAYS use this for any question involving a sum, total, or count of invoices/spend — never add up amounts from list_invoices yourself.",
+        "Compute total spend/counts grouped by vendor, month, or status, already aggregated server-side. ALWAYS use this for any question involving a sum, total, or count of invoices/spend — never add up amounts from list_invoices yourself. Counts posted invoices only unless you pass status; say which invoices a total covers.",
       parameters: {
         type: "object",
         properties: {
           groupBy: { type: "string", enum: ["vendor", "month", "status"] },
           fromDate: { type: "string", description: "ISO date (YYYY-MM-DD)." },
           toDate: { type: "string", description: "ISO date (YYYY-MM-DD)." },
+          status: { type: "string", enum: ["posted", "all", "pending", "manual", "auto", "failed", "processing"], description: "Which invoices to count. Default: posted (auto + manual), the spend that is in the books. groupBy status defaults to all." },
         },
         required: ["groupBy"],
       },

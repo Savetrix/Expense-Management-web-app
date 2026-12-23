@@ -348,6 +348,7 @@ export interface SummarizeSpendArgs {
   groupBy: "vendor" | "month" | "status";
   fromDate?: string;
   toDate?: string;
+  status?: "posted" | "all" | "pending" | "manual" | "auto" | "failed" | "processing";
 }
 
 export interface SpendGroup {
@@ -364,8 +365,13 @@ export async function summarizeSpend(
   accessToken: string,
   qbConnectionId: string,
   args: SummarizeSpendArgs,
-): Promise<{ groups: SpendGroup[]; notCounted?: { count: number; invoices: string[]; reason: string } }> {
-  const invoices = await fetchAllInvoices(accessToken, qbConnectionId);
+): Promise<{ status: string; groups: SpendGroup[]; notCounted?: { count: number; invoices: string[]; reason: string } }> {
+  // Posted (auto + manual) by default, like the dashboard (topVendors.ts): a
+  // failed duplicate or an unreviewed scan isn't spend (M-32). A by-status
+  // breakdown keeps each status in its own group, so it counts them all.
+  const status = args.status ?? (args.groupBy === "status" ? "all" : "posted");
+  const invoices = (await fetchAllInvoices(accessToken, qbConnectionId, status === "posted" || status === "all" ? undefined : status))
+    .filter((i) => status !== "posted" || i.postedStatus === "auto" || i.postedStatus === "manual");
   const from = parseRangeStart(args.fromDate);
   const to = parseRangeEnd(args.toDate);
 
@@ -420,6 +426,7 @@ export async function summarizeSpend(
   }
 
   return {
+    status,
     groups: [...groups.entries()].map(([key, currencyTotals]) => ({
       key,
       totals: [...currencyTotals.entries()].map(([currency, data]) => ({ currency, ...data })),
