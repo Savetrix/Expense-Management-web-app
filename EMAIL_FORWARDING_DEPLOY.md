@@ -128,6 +128,7 @@ Check in this order:
 | A `503` answer | We asked for redelivery. Resend retries 8× over ~32h — check logs for `[inbound] <id> retry=...` |
 | A `401` answer | Signature or timestamp. Wrong `INBOUND_WEBHOOK_SIGNING_SECRET`, or badly skewed clock |
 | A `200` with `"rejected"` | A policy decision. The reason is in the response body and in the panel |
+| A `200` rejected with `invalid_payload (resend-permanent-401)` or `-403` | `INBOUND_PROVIDER_API_KEY` is wrong or revoked. Fix it, then ask senders to forward again |
 | **Recent email imports** in the panel | Plain-English reason, per message |
 | Runtime logs, `[inbound]` prefix | Correlation id + structural outcome. Never bodies, bytes, or tokens |
 
@@ -224,7 +225,7 @@ manual replay from its dashboard.
 - We answer **`200`** when the outcome is settled, including every policy
   rejection. Retrying a rejected sender for 32 hours would only burn quota.
 - We answer **`503`** when nothing was settled — store unreachable, provider
-  fetch failed, upload failed transiently. Resend redelivers, and the message
+  fetch failed transiently (network, 408, 429, 5xx), upload failed transiently. Resend redelivers, and the message
   record resumes from where it stopped rather than starting over.
 
 **One case needs a human, and it is deliberate.** If an attempt uploads a file and
