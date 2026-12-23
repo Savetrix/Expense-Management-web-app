@@ -278,7 +278,7 @@ describe("#4: export and email the list", () => {
   it("rows have the screen's columns, no empty brackets, and a formula-safe CSV", async () => {
     const { bankExportRows, toCsv } = await import("../lib/bankFeeds/export");
     const rows = bankExportRows([line, { ...line, description: "=HYPERLINK(\"x\")" }]);
-    assert.deepEqual(rows[0], ["Date", "Account", "Description", "Payee", "GL account", "Tax", "Amount", "Currency", "Status"]);
+    assert.deepEqual(rows[0], ["Date", "Account", "Description", "Vendor / Customer", "GL account / Match", "Tax", "Amount", "Currency", "Status"]);
     assert.equal(rows[1][2], "Petro-Canada");
     assert.equal(rows[1][6], "-40.50");
     assert.match(toCsv(rows), /"'=HYPERLINK/);
@@ -362,5 +362,34 @@ describe("#54: AI picks for a real company need both switches", { skip: URL ? fa
     ];
     assert.deepEqual(accountsForDirection(accts, true).map((a) => a.id), ["2", "3", "4"]);
     assert.deepEqual(accountsForDirection(accts, false).map((a) => a.id), ["1", "3"]);
+  });
+});
+
+describe("23 Dec: Vendor / Customer and GL account / Match (Saurabh's own words)", () => {
+  const line = { id: "t1", date: "2026-12-10", amount: 2520, description: "E-TRANSFER ACME", status: "review", customerId: "9" } as unknown as BankTransaction;
+  const open = [
+    { invoiceId: "201", customerId: "9", customerName: "Acme Ltd", number: "1042", date: "2026-12-08", balance: 2520 },
+    { invoiceId: "150", customerId: "9", customerName: "Acme Ltd", number: "0007", date: "2020-03-01", balance: 99 },
+    { invoiceId: "202", customerId: "4", customerName: "Bolt Inc", number: "1043", date: "2026-12-01", balance: 2520 },
+  ];
+
+  it("a customer picked on money in offers only that customer's open invoices, closest first, none matched elsewhere", async () => {
+    const { customerInvoicesFor, withLedgerInvoices } = await import("../components/v2/bankTransactions/matching");
+    const all = withLedgerInvoices([], open);
+    assert.deepEqual(customerInvoicesFor(line, all, new Set(), []).map((c) => c.number), ["1042", "0007"]);
+    const other = { id: "t2", status: "matched", matchedInvoiceId: all[0].id } as BankTransaction;
+    assert.deepEqual(customerInvoicesFor(line, all, new Set(), [other]).map((c) => c.number), ["0007"], "an invoice another line paid is not offered");
+    assert.deepEqual(customerInvoicesFor({ ...line, customerId: undefined } as BankTransaction, all, new Set(), []), [], "no customer: GL accounts only");
+    assert.deepEqual(customerInvoicesFor({ ...line, amount: -2520 } as BankTransaction, all, new Set(), []), [], "money out: no customer invoices");
+  });
+
+  it("money out with a customer as payee: QuickBooks gets the customer; with neither, no payee is sent", () => {
+    const base: Posting = { kind: "expense", date: "2026-12-15", amount: 10, memo: "Refund to client", currency: null, bankAccount: { id: "90", isCard: false }, vendorId: null, glAccountId: "7", taxCodeId: null, taxRate: null };
+    const withCustomer = buildQbRequest({ ...base, customerId: "9" }, "sx-1-1").request.body as { EntityRef?: unknown };
+    assert.deepEqual(withCustomer.EntityRef, { value: "9", type: "Customer" });
+    const vendorWins = buildQbRequest({ ...base, vendorId: "56", customerId: "9" }, "sx-1-1").request.body as { EntityRef?: unknown };
+    assert.deepEqual(vendorWins.EntityRef, { value: "56", type: "Vendor" });
+    assert.equal("EntityRef" in (buildQbRequest(base, "sx-1-1").request.body as object), false, "posting with no vendor or customer still works");
+    assert.match(JSON.stringify(buildXeroRequest({ ...base, customerId: "c-9" }, "sx-1-1").request.body), /"ContactID":"c-9"/);
   });
 });

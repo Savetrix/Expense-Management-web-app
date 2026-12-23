@@ -110,13 +110,13 @@ export function SuggestedMatches({
     },
     {
       key: "vendor",
-      header: "Payee",
+      header: "Vendor / Customer",
       width: LINE_COLUMN_WIDTH.vendor,
       render: (s) => <span className="block truncate">{s.invoice.vendor}</span>,
     },
     {
       key: "gl",
-      header: "GL account",
+      header: "GL account / Match",
       width: LINE_COLUMN_WIDTH.gl,
       render: (s) => {
         const gl = s.invoice.glAccountId

@@ -20,7 +20,8 @@ export interface ExportLine {
   status: string;
 }
 
-const HEADER = ["Date", "Account", "Description", "Payee", "GL account", "Tax", "Amount", "Currency", "Status"];
+// The screen's column names (Saurabh, 21 Dec).
+const HEADER = ["Date", "Account", "Description", "Vendor / Customer", "GL account / Match", "Tax", "Amount", "Currency", "Status"];
 
 /** Header plus one row per line, in the order given. */
 export function bankExportRows(lines: ExportLine[]): string[][] {

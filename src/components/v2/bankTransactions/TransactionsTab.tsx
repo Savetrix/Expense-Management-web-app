@@ -25,7 +25,7 @@ import type { TransferPair } from "./transferPairs";
 import type { AutoClassification } from "@/lib/suggestions/match";
 import type { FeaturesDto } from "@/store/bankFeeds/bankFeedsApi";
 import { formatAmount } from "./format";
-import { findStrongSuggestions, isLedgerBill, type StrongSuggestion } from "./matching";
+import { customerInvoicesFor, findStrongSuggestions, isExactAmount, isLedgerBill, payWords, type StrongSuggestion } from "./matching";
 import { LINE_COLUMN_WIDTH, SuggestedMatches } from "./SuggestedMatches";
 import { STATUS_LABEL } from "./TransactionModal";
 import type { CustomerDto, LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
@@ -171,6 +171,8 @@ export function TransactionsTab({
   const [to, setTo] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const lastClicked = useRef<string | null>(null);
+  // An invoice picked in the GL account / Match box, until Record payment (not saved: shortcut, lost on reload; save it on the line if people ask).
+  const [matchPick, setMatchPick] = useState<Record<string, string>>({});
   const [adding, setAdding] = useState<{ txnId: string; kind: "vendor" | "gl"; name: string } | null>(null);
   const [requesting, setRequesting] = useState<BankTransaction[] | null>(null);
   const [emailing, setEmailing] = useState(false);
@@ -185,6 +187,8 @@ export function TransactionsTab({
 
   const vendorOptions = useMemo(() => lookups.vendors.map((v) => ({ id: v._id, label: v.displayName })), [lookups.vendors]);
   const customerOptions = useMemo(() => customers.map((c) => ({ id: c.id, label: c.name })), [customers]);
+  const vendorGroup = useMemo(() => vendorOptions.map((o) => ({ id: `v:${o.id}`, label: o.label, group: "Vendors" })), [vendorOptions]);
+  const customerGroup = useMemo(() => customerOptions.map((o) => ({ id: `c:${o.id}`, label: o.label, group: "Customers" })), [customerOptions]);
   const customerName = (id: string | undefined) => (id ? customers.find((c) => c.id === id)?.name : undefined);
   // The other side of the line's entry: the full chart of accounts without
   // Bank-type accounts or the line's own account (glList.ts).
@@ -358,7 +362,6 @@ export function TransactionsTab({
   // Set one field on every selected line still to review (#9).
   const reviewSelected = selectedRows.filter((r) => r.status === "review");
   const allIn = reviewSelected.length > 0 && reviewSelected.every((r) => r.amount > 0);
-  const allOut = reviewSelected.length > 0 && reviewSelected.every((r) => r.amount < 0);
   const setForSelected = (patch: Partial<BankTransaction>) => {
     if (reviewSelected.length === 0) return;
     onBulkUpdate(
@@ -374,6 +377,8 @@ export function TransactionsTab({
     const shown = codingFor(t);
     onUpdate(t.id, {
       vendorId: vendorId || undefined,
+      // One payee per line: a vendor replaces a customer (Vendor / Customer, 23 Dec).
+      ...(t.customerId ? { customerId: undefined } : {}),
       payee: v?.displayName ?? undefined,
       ...(v?.glAccountId && !shown.glAccountId ? { categoryId: v.glAccountId } : {}),
       ...(v?.taxCodeId && !shown.taxCodeId ? { taxCodeId: v.taxCodeId } : {}),
@@ -381,6 +386,27 @@ export function TransactionsTab({
   };
 
   const editable = (t: BankTransaction) => t.status === "review";
+  const dropPick = (id: string) =>
+    setMatchPick((m) => {
+      const next = { ...m };
+      delete next[id];
+      return next;
+    });
+  const invoicesForLine = (t: BankTransaction) => customerInvoicesFor(t, invoices, closedBills ?? new Set(), txns);
+  const pickedMatch = (t: BankTransaction) => (matchPick[t.id] ? invoicesForLine(t).find((inv) => inv.id === matchPick[t.id]) : undefined);
+  // Record payment: the same match-and-send as Match. A different amount is never taken silently (#55).
+  const recordPayment = async (t: BankTransaction, inv: InvoiceCandidate) => {
+    if (!isExactAmount(t, inv)) {
+      const ok = await confirmDialog({
+        title: "The amounts are different",
+        message: `This line is ${formatAmount(t.amount)}, and invoice ${inv.number ? `#${inv.number}` : ""} has ${formatAmount(inv.total ?? 0)} still owed. Record ${formatAmount(t.amount)} against it in ${providerName} anyway?`,
+        confirmLabel: "Record payment",
+      });
+      if (!ok) return;
+    }
+    dropPick(t.id);
+    onAcceptMatches([{ txn: t, invoice: inv }]);
+  };
   // Dashed outline: ScanTrix filled it in and no person has confirmed it yet.
   const fieldTone = (t: BankTransaction) => (isSuggestedField(t) ? "suggested" : "default");
 
@@ -419,47 +445,20 @@ export function TransactionsTab({
     },
     {
       key: "vendor",
-      header: "Payee",
+      header: "Vendor / Customer",
       width: LINE_COLUMN_WIDTH.vendor,
       render: (t) => {
-        // Money in: the payee is a customer, as in QuickBooks (#56).
-        if (t.amount > 0 && !sureIds.has(t.id)) {
-          const name = customerName(t.customerId) ?? t.payee;
-          if (!editable(t)) return <span className="block truncate text-content-secondary">{name || "—"}</span>;
-          return (
-            <CreatableCombobox
-              floating
-              options={customerOptions}
-              noun="customer"
-              ariaLabel={`Customer for ${t.description}`}
-              value={t.customerId ?? ""}
-              valueLabel={!t.customerId ? t.payee : undefined}
-              tone={fieldTone(t)}
-              placeholder="Customer"
-              clearLabel="No customer"
-              onSelect={(id) => onUpdate(t.id, { customerId: id || undefined, payee: customerName(id) ?? undefined })}
-              suggestedNew={newVendorName(t)}
-              onAddNew={
-                onAddCustomer
-                  ? (typed) => {
-                      void onAddCustomer(typed || newVendorName(t)).then((c) => c && onUpdate(t.id, { customerId: c.id, payee: c.name }));
-                    }
-                  : undefined
-              }
-            />
-          );
-        }
         if (sureIds.has(t.id)) {
           const v = sureValues(t);
           const name = (v.vendorId && lookups.vendorById.get(v.vendorId)?.displayName) || v.payee;
           return name ? <span className="block truncate font-semibold">{name}</span> : <span className="block truncate text-content-muted">No vendor</span>;
         }
         const c = codingFor(t);
-        if (!editable(t)) return <span className="block truncate text-content-secondary">{(c.vendorId && lookups.vendorById.get(c.vendorId)?.displayName) || t.payee || "—"}</span>;
+        if (!editable(t)) return <span className="block truncate text-content-secondary">{customerName(t.customerId) || (c.vendorId && lookups.vendorById.get(c.vendorId)?.displayName) || t.payee || "—"}</span>;
         const pre = prefillOf(t);
         const shown = shownCoding(t, pre);
         // No vendor yet: "+ Add" right in the box, one click opens the form with the clean name (24 Nov).
-        if (pre?.newVendorName && !shown.vendorId && !c.payee && !pickingVendor.has(t.id)) {
+        if (pre?.newVendorName && t.amount < 0 && !shown.vendorId && !t.customerId && !c.payee && !pickingVendor.has(t.id)) {
           return (
             <div className="relative flex items-center gap-1">
               <button
@@ -479,28 +478,41 @@ export function TransactionsTab({
           );
         }
         const vendorAi = shown.ai.has("vendorId");
+        // Vendors and customers in one list, as in QuickBooks (Saurabh, 21 Dec): customers
+        // first for money in, vendors first for money out. Ids carry "v:" or "c:".
+        const moneyIn = t.amount > 0;
+        const addVendor = (name: string) => setAdding({ txnId: t.id, kind: "vendor", name: name || newVendorName(t) });
+        const addCustomer = onAddCustomer
+          ? (name: string) => {
+              void onAddCustomer(name || newVendorName(t)).then((cu) => cu && onUpdate(t.id, { customerId: cu.id, vendorId: undefined, payee: cu.name }));
+            }
+          : undefined;
         const box = (
           <CreatableCombobox
             floating
-            options={vendorOptions}
-            noun="vendor"
-            ariaLabel={`Vendor for ${t.description}`}
-            value={shown.vendorId ?? ""}
-            valueLabel={!c.vendorId ? c.payee : undefined}
+            options={moneyIn ? [...customerGroup, ...vendorGroup] : [...vendorGroup, ...customerGroup]}
+            noun={moneyIn && addCustomer ? "customer" : "vendor"}
+            ariaLabel={`Vendor or customer for ${t.description}`}
+            value={t.customerId ? `c:${t.customerId}` : shown.vendorId ? `v:${shown.vendorId}` : ""}
+            valueLabel={!c.vendorId && !t.customerId ? c.payee : undefined}
             picks={
-              !c.vendorId && c.offered?.vendorId
-                ? [{ id: c.offered.vendorId, reason: c.suggestion?.linkedVendor ? "Picked for this payee before" : "From earlier lines for this payee" }]
+              !c.vendorId && !t.customerId && c.offered?.vendorId
+                ? [{ id: `v:${c.offered.vendorId}`, reason: c.suggestion?.linkedVendor ? "Picked for this payee before" : "From earlier lines for this payee" }]
                 : undefined
             }
             tone={vendorAi ? "suggested" : fieldTone(t)}
             title={c.reason ?? undefined}
-            placeholder="Vendor"
-            clearLabel="No vendor"
-            onSelect={(id) => setVendor(t, id)}
-            // One vendor box, like the invoice screen: a name that isn't a vendor
-            // yet is added from here, with ScanTrix's clean name offered first.
+            placeholder={moneyIn ? "Customer or vendor" : "Vendor or customer"}
+            clearLabel="No vendor or customer"
+            onSelect={(id) => {
+              if (id.startsWith("c:")) onUpdate(t.id, { customerId: id.slice(2), vendorId: undefined, payee: customerName(id.slice(2)) });
+              else if (id.startsWith("v:")) setVendor(t, id.slice(2));
+              else onUpdate(t.id, { customerId: undefined, vendorId: undefined, payee: undefined });
+            }}
+            // A name that isn't in either list yet is added from here, with ScanTrix's clean name offered first.
             suggestedNew={newVendorName(t)}
-            onAddNew={(name) => setAdding({ txnId: t.id, kind: "vendor", name: name || newVendorName(t) })}
+            onAddNew={moneyIn && addCustomer ? addCustomer : addVendor}
+            secondAdd={addCustomer ? (moneyIn ? { noun: "vendor", onAdd: addVendor } : { noun: "customer", onAdd: addCustomer }) : undefined}
           />
         );
         return vendorAi && pre ? (
@@ -515,7 +527,7 @@ export function TransactionsTab({
     },
     {
       key: "gl",
-      header: "GL account",
+      header: "GL account / Match",
       width: LINE_COLUMN_WIDTH.gl,
       render: (t) => {
         if (sureIds.has(t.id)) {
@@ -544,25 +556,41 @@ export function TransactionsTab({
         const pre = prefillOf(t);
         const shown = shownCoding(t, pre);
         const glAi = shown.ai.has("glAccountId");
+        // A customer picked on money in: its open invoices first, then GL accounts (Saurabh, 21 Dec).
+        const custInvoices = invoicesForLine(t);
+        const picked = pickedMatch(t);
+        const glOptions = glOptionsFor(t);
         const glBox = (
           <CreatableCombobox
             floating
-            options={glOptionsFor(t)}
+            options={
+              custInvoices.length > 0
+                ? [
+                    ...custInvoices.map((inv) => ({ id: inv.id, label: `Invoice ${inv.number ? `#${inv.number}` : ""} · ${inv.date} · ${formatAmount(inv.total ?? 0)}${isExactAmount(t, inv) ? " · same amount" : ""}`, group: "Open invoices" })),
+                    ...glOptions.map((o) => ({ ...o, group: "GL accounts" })),
+                  ]
+                : glOptions
+            }
             noun="GL account"
-            ariaLabel={`GL account for ${t.description}`}
-            value={shown.glAccountId ?? ""}
-            tone={glAi ? "suggested" : fieldTone(t)}
+            ariaLabel={`GL account or match for ${t.description}`}
+            value={picked?.id ?? shown.glAccountId ?? ""}
+            tone={glAi && !picked ? "suggested" : fieldTone(t)}
             // Why a box is empty (#54): an unexplained blank looked like a fault.
             title={
-              c.reason ??
-              (!shown.glAccountId
-                ? `No suggestion yet: no past coding for this payee.${aiPicksOn ? "" : " AI picks are off for this company (Autopilot > Settings)."}`
-                : undefined)
+              picked
+                ? payWords(picked, providerName, true).title
+                : shown.glAccountId
+                  ? (c.reason ?? undefined)
+                  : `${c.reason ?? "No suggestion yet: no past coding for this payee."}${aiPicksOn ? "" : " AI picks are off for this company (Autopilot > Settings)."}`
             }
             placeholder="GL account"
             clearLabel="No GL account"
             picks={picksFor(t, lookups, glName).map((p) => ({ id: p.pick.glAccountId, reason: p.reason, badge: <ConfidenceLabel level={p.pick.confidence} ai={p.pick.step === "ai"} /> }))}
-            onSelect={(id) => setGl(t, id)}
+            onSelect={(id) => {
+              if (id.startsWith("ledgerinv:")) return setMatchPick((m) => ({ ...m, [t.id]: id }));
+              dropPick(t.id);
+              setGl(t, id);
+            }}
             onAddNew={(name) => setAdding({ txnId: t.id, kind: "gl", name })}
             footerAction={refreshAction}
           />
@@ -738,11 +766,18 @@ export function TransactionsTab({
           );
         }
         const patch = postPatch(t, lookups, prefillOf(t));
+        const picked = pickedMatch(t);
         return (
           <span className="inline-flex items-center gap-[var(--space-xs)]">
-            <Button size="sm" disabled={!patch} title={patch ? `Post to ${providerName}` : "Pick a GL account first"} onClick={() => patch && onPost([{ txn: t, patch }])}>
-              Post
-            </Button>
+            {picked ? (
+              <Button size="sm" title={payWords(picked, providerName, true).title} onClick={() => void recordPayment(t, picked)}>
+                Record payment
+              </Button>
+            ) : (
+              <Button size="sm" disabled={!patch} title={patch ? `Post to ${providerName}` : "Pick a GL account first"} onClick={() => patch && onPost([{ txn: t, patch }])}>
+                Post
+              </Button>
+            )}
             <button type="button" className={ROW_BTN} onClick={() => onOpen(t.id, "match")} title="Match to a bill or an entry already in the books">
               Match
             </button>
@@ -802,7 +837,14 @@ export function TransactionsTab({
         account: t.accountName ?? "",
         description: t.description,
         payee: (t.amount > 0 ? customerName(t.customerId) : c.vendorId ? lookups.vendorById.get(c.vendorId)?.displayName : undefined) ?? c.payee ?? t.payee ?? "",
-        glAccount: glName(c.glAccountId) ?? "",
+        // GL account / Match: a matched line shows what it was matched to.
+        glAccount:
+          t.status === "matched"
+            ? `Match: ${(() => {
+                const m = t.matchedInvoiceId ? invoiceById.get(t.matchedInvoiceId) : undefined;
+                return m ? `${m.vendor}${m.number ? ` #${m.number}` : ""}` : "matched";
+              })()}`
+            : (glName(c.glAccountId) ?? ""),
         tax: tax ? taxCodeLabel(tax) : "",
         amount: t.amount,
         currency: t.currency ?? "",
@@ -943,26 +985,21 @@ export function TransactionsTab({
                   onSelect={(id) => id && setForSelected({ categoryId: id })}
                 />
               </div>
-              {(allOut || allIn) && (
-                <div className="w-44">
-                  <CreatableCombobox
-                    floating
-                    options={allIn ? customerOptions : vendorOptions}
-                    noun={allIn ? "customer" : "vendor"}
-                    ariaLabel={allIn ? "Customer for the selected lines" : "Vendor for the selected lines"}
-                    value=""
-                    placeholder={allIn ? "Customer" : "Vendor"}
-                    onSelect={(id) =>
-                      id &&
-                      setForSelected(
-                        allIn
-                          ? { customerId: id, payee: customerName(id) }
-                          : { vendorId: id, payee: lookups.vendorById.get(id)?.displayName },
-                      )
-                    }
-                  />
-                </div>
-              )}
+              <div className="w-48">
+                <CreatableCombobox
+                  floating
+                  options={allIn ? [...customerGroup, ...vendorGroup] : [...vendorGroup, ...customerGroup]}
+                  noun="vendor or customer"
+                  ariaLabel="Vendor / Customer for the selected lines"
+                  value=""
+                  placeholder="Vendor / Customer"
+                  onSelect={(id) =>
+                    id.startsWith("c:")
+                      ? setForSelected({ customerId: id.slice(2), vendorId: undefined, payee: customerName(id.slice(2)) })
+                      : id.startsWith("v:") && setForSelected({ vendorId: id.slice(2), customerId: undefined, payee: lookups.vendorById.get(id.slice(2))?.displayName })
+                  }
+                />
+              </div>
               {taxOptions.length > 0 && (
                 <div className="w-36">
                   <CreatableCombobox floating options={taxOptions} noun="tax code" ariaLabel="Tax for the selected lines" value="" placeholder="Tax" onSelect={(id) => id && setForSelected({ taxCodeId: id })} />

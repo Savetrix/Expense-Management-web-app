@@ -18,12 +18,12 @@ import { PicksExplained } from "@/components/v2/suggestions/PicksExplained";
 
 import { codingFor, codingLabel, picksFor, type Lookups } from "./coding";
 import { formatAmount } from "./format";
-import { dialogCandidates, isExactAmount, vendorAgrees } from "./matching";
+import { customerInvoicesFor, dialogCandidates, isExactAmount, vendorAgrees } from "./matching";
 import { TransferModal } from "./TransferModal";
 import type { BankAccount, BankTransaction, InvoiceCandidate } from "./types";
 import { AddVendorModalV2 } from "@/components/v2/vendors/AddVendorModalV2";
 import { suggestedVendorName } from "@/lib/suggestions/similar";
-import type { LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
+import type { CustomerDto, LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
 
 import { bankLineGlChoices, lineCurrency, lineLedgerId, newVendorPatch, vendorFormDefaults } from "./glList";
 
@@ -58,6 +58,9 @@ interface TransactionModalProps {
   onLinkFound?: (key: string) => void;
   /** "Not this": a line found in QuickBooks/Xero goes back to To review. */
   onUnlinkFound?: () => void;
+  /** The Vendor / Customer box lists customers too (Saurabh, 21 Dec). */
+  customers?: CustomerDto[];
+  onAddCustomer?: (name: string) => Promise<CustomerDto | null>;
 }
 
 export const STATUS_LABEL: Record<BankTransaction["status"], string> = {
@@ -85,6 +88,8 @@ export function TransactionModal({
   chart = [],
   homeCurrency = null,
   onRefreshAccounts,
+  customers = [],
+  onAddCustomer,
 }: TransactionModalProps) {
   const [transferOpen, setTransferOpen] = useState(initialFocus === "transfer");
   // Accounts Payable picked: this line pays a bill, so the bill is picked below (a bill payment, no new expense).
@@ -105,7 +110,10 @@ export function TransactionModal({
     [txn, chart, lookups.glAccounts, bankAccounts, named],
   );
   const glOptions = useMemo(() => glChoices.map(({ id, label }) => ({ id, label })), [glChoices]);
-  const vendorOptions = useMemo(() => lookups.vendors.map((v) => ({ id: v._id, label: v.displayName })), [lookups.vendors]);
+  const vendorOptions = useMemo(() => lookups.vendors.map((v) => ({ id: `v:${v._id}`, label: v.displayName, group: "Vendors" })), [lookups.vendors]);
+  const customerOptions = useMemo(() => customers.map((c) => ({ id: `c:${c.id}`, label: c.name, group: "Customers" })), [customers]);
+  // A customer picked on money in: its open invoices in the GL account / Match box (Saurabh, 21 Dec).
+  const custInvoices = useMemo(() => (txn ? customerInvoicesFor(txn, invoices, closedBills ?? new Set(), []) : []), [txn, invoices, closedBills]);
   const taxOptions = useMemo(() => lookups.taxCodes.map((t) => ({ id: taxCodeId(t), label: taxCodeLabel(t) })), [lookups.taxCodes]);
 
   if (!txn) return null;
@@ -464,34 +472,71 @@ export function TransactionModal({
                 </div>
               )}
               <CreatableCombobox
-                options={vendorOptions}
+                // Vendors and customers in one box, customers first for money in (Saurabh, 21 Dec).
+                options={txn.amount > 0 ? [...customerOptions, ...vendorOptions] : [...vendorOptions, ...customerOptions]}
                 noun="vendor"
-                ariaLabel="Vendor"
-                value={txn.vendorId ?? ""}
-                onSelect={(id) => {
+                ariaLabel="Vendor / Customer"
+                value={txn.customerId ? `c:${txn.customerId}` : txn.vendorId ? `v:${txn.vendorId}` : ""}
+                onSelect={(raw) => {
+                  if (raw.startsWith("c:")) {
+                    const cu = customers.find((x) => x.id === raw.slice(2));
+                    if (cu) setPayee(cu.name);
+                    onUpdate(txn.id, { customerId: raw.slice(2), vendorId: undefined, payee: cu?.name });
+                    return;
+                  }
+                  const id = raw.startsWith("v:") ? raw.slice(2) : "";
                   const v = lookups.vendorById.get(id);
                   if (v) setPayee(v.displayName);
                   onUpdate(txn.id, {
                     vendorId: id || undefined,
+                    customerId: undefined,
                     ...(v ? { payee: v.displayName } : {}),
                     // A vendor's own defaults fill only what is still empty.
                     ...(v?.glAccountId && !txn.categoryId ? { categoryId: v.glAccountId } : {}),
                     ...(v?.taxCodeId && !txn.taxCodeId ? { taxCodeId: v.taxCodeId } : {}),
                   });
                 }}
-                clearLabel="No vendor"
-                placeholder="Vendor"
+                clearLabel="No vendor or customer"
+                placeholder="Vendor / Customer"
                 uiSize="md"
-                // One vendor box, like the invoice screen (Saurabh, 18 Nov).
+                // One box, like the invoice screen (Saurabh, 18 Nov).
                 suggestedNew={newVendorName}
                 onAddNew={(name) => setAddingVendor(name || newVendorName)}
+                secondAdd={
+                  onAddCustomer
+                    ? {
+                        noun: "customer",
+                        onAdd: (name) => {
+                          void onAddCustomer(name || newVendorName).then((cu) => {
+                            if (!cu) return;
+                            setPayee(cu.name);
+                            onUpdate(txn.id, { customerId: cu.id, vendorId: undefined, payee: cu.name });
+                          });
+                        },
+                      }
+                    : undefined
+                }
               />
               <CreatableCombobox
-                options={glOptions}
+                options={
+                  custInvoices.length > 0
+                    ? [
+                        ...custInvoices.map((inv) => ({ id: inv.id, label: `Invoice ${inv.number ? `#${inv.number}` : ""} · ${inv.date} · ${formatAmount(inv.total ?? 0)}`, group: "Open invoices" })),
+                        ...glOptions.map((o) => ({ ...o, group: "GL accounts" })),
+                      ]
+                    : glOptions
+                }
                 noun="GL account"
-                ariaLabel="GL account"
-                value={txn.categoryId ?? ""}
+                ariaLabel="GL account / Match"
+                value={custInvoices.some((inv) => inv.id === pickedInvoice) ? pickedInvoice : (txn.categoryId ?? "")}
                 onSelect={(id) => {
+                  // An invoice: picked in the Match list below, where Match records the payment.
+                  if (id.startsWith("ledgerinv:")) {
+                    const inv = custInvoices.find((x) => x.id === id);
+                    setPickedInvoice(id);
+                    setSearch(inv?.number || inv?.vendor || "");
+                    return;
+                  }
                   if (id && glChoices.find((c) => c.id === id)?.kind === "payable") {
                     if (txn.amount > 0) return;
                     setPayBill(true);
@@ -504,7 +549,7 @@ export function TransactionModal({
                 footerAction={onRefreshAccounts ? { label: "Missing an account? Refresh the list", onClick: onRefreshAccounts } : undefined}
                 picks={linePicks.map((p) => ({ id: p.pick.glAccountId, reason: p.reason, badge: <ConfidenceLabel level={p.pick.confidence} ai={p.pick.step === "ai"} /> }))}
                 clearLabel="No category"
-                placeholder="GL account"
+                placeholder="GL account / Match"
                 uiSize="md"
               />
               {taxOptions.length > 0 && (

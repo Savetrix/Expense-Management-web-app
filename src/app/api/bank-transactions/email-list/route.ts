@@ -54,7 +54,7 @@ export async function POST(request: Request) {
         account: d.accountLabel,
         description: v.description,
         payee: (d.vendorId && vendor.get(d.vendorId)) || d.payee || "",
-        glAccount: (d.glAccountId && gl.get(d.glAccountId)) || "",
+        glAccount: d.status === "matched" ? "Match" : (d.glAccountId && gl.get(d.glAccountId)) || "",
         tax: (d.taxCodeId && tax.get(d.taxCodeId)) || "",
         amount: d.amountCents / 100,
         currency: currencyOf(d) ?? "",

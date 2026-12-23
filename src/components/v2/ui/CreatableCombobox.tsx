@@ -1,12 +1,14 @@
 "use client";
 
 import { Check, ChevronDown, Plus, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 interface ComboboxOption {
   id: string;
   label: string;
+  /** Options with a group are listed under its heading ("Vendors", "Customers"), in the order given. */
+  group?: string;
 }
 
 interface CreatableComboboxProps {
@@ -53,6 +55,8 @@ interface CreatableComboboxProps {
   suggestedNew?: string;
   /** A last row under the list, e.g. "Refresh the account list" when an expected account is missing. */
   footerAction?: { label: string; onClick: () => void };
+  /** A second add row under the first, for a list that holds two kinds ("Add as new customer"). */
+  secondAdd?: { noun: string; onAdd: (name: string) => void };
 }
 
 export interface ComboboxPick {
@@ -96,6 +100,7 @@ export function CreatableCombobox({
   picks,
   suggestedNew,
   footerAction,
+  secondAdd,
 }: CreatableComboboxProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -124,13 +129,15 @@ export function CreatableCombobox({
     });
   }, [picks, options, trimmed]);
 
-  // Row 0 is always the add-new action; vendor rows follow.
+  // The add rows come first (one, or two with secondAdd); vendor rows follow.
   const showAddRow = !!onAddNew && (!trimmed || !exactMatch);
+  const addCount = showAddRow ? (secondAdd ? 2 : 1) : 0;
   const showClearRow = !!clearLabel && !!value && !trimmed;
-  const leadCount = (showAddRow ? 1 : 0) + (showClearRow ? 1 : 0) + pickRows.length;
-  const clearIndex = showAddRow ? 1 : 0;
-  const pickStart = (showAddRow ? 1 : 0) + (showClearRow ? 1 : 0);
+  const leadCount = addCount + (showClearRow ? 1 : 0) + pickRows.length;
+  const clearIndex = addCount;
+  const pickStart = addCount + (showClearRow ? 1 : 0);
   const { offerName, label: addLabel } = addRow({ typed: trimmed, value, suggestedNew, options, noun });
+  const secondAddLabel = secondAdd ? addRow({ typed: trimmed, value, suggestedNew, options, noun: secondAdd.noun }).label : "";
   const rowCount = leadCount + matches.length;
 
   useEffect(() => {
@@ -188,6 +195,12 @@ export function CreatableCombobox({
       const name = trimmed || offerName;
       close();
       onAddNew?.(name);
+      return;
+    }
+    if (showAddRow && secondAdd && index === 1) {
+      const name = trimmed || offerName;
+      close();
+      secondAdd.onAdd(name);
       return;
     }
     if (showClearRow && index === clearIndex) {
@@ -294,6 +307,21 @@ export function CreatableCombobox({
               <span className="truncate">{addLabel}</span>
             </li>
           )}
+          {showAddRow && secondAdd && (
+            <li
+              role="option"
+              aria-selected={false}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => pick(1)}
+              onMouseMove={(e) => (e.movementX || e.movementY) && setActive(1)}
+              className={`flex cursor-pointer items-center gap-[var(--space-xs)] border-b border-border px-[var(--space-sm)] py-[var(--space-xs)] text-caption font-bold text-accent ${
+                active === 1 ? "bg-surface-alt" : ""
+              }`}
+            >
+              <Plus size={12} strokeWidth={2.25} className="shrink-0" />
+              <span className="truncate">{secondAddLabel}</span>
+            </li>
+          )}
           {showClearRow && (
             <li
               role="option"
@@ -339,21 +367,28 @@ export function CreatableCombobox({
           {matches.map((option, i) => {
             const index = i + leadCount;
             const isSelected = option.id === value;
+            const heading = option.group && option.group !== matches[i - 1]?.group ? option.group : null;
             return (
-              <li
-                key={option.id}
-                role="option"
-                aria-selected={isSelected}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => pick(index)}
-                onMouseMove={(e) => (e.movementX || e.movementY) && setActive(index)}
-                className={`flex cursor-pointer items-center justify-between gap-[var(--space-sm)] px-[var(--space-sm)] py-[var(--space-xs)] text-caption text-content-primary ${
-                  active === index ? "bg-surface-alt" : ""
-                } ${isSelected ? "font-bold" : ""}`}
-              >
-                <span className="truncate">{option.label}</span>
-                {isSelected && <Check size={12} strokeWidth={2.25} className="shrink-0 text-accent" />}
-              </li>
+              <Fragment key={option.id}>
+                {heading && (
+                  <li role="presentation" className="px-[var(--space-sm)] pt-[var(--space-xs)] text-[11px] font-bold uppercase tracking-wider text-content-muted">
+                    {heading}
+                  </li>
+                )}
+                <li
+                  role="option"
+                  aria-selected={isSelected}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => pick(index)}
+                  onMouseMove={(e) => (e.movementX || e.movementY) && setActive(index)}
+                  className={`flex cursor-pointer items-center justify-between gap-[var(--space-sm)] px-[var(--space-sm)] py-[var(--space-xs)] text-caption text-content-primary ${
+                    active === index ? "bg-surface-alt" : ""
+                  } ${isSelected ? "font-bold" : ""}`}
+                >
+                  <span className="truncate">{option.label}</span>
+                  {isSelected && <Check size={12} strokeWidth={2.25} className="shrink-0 text-accent" />}
+                </li>
+              </Fragment>
             );
           })}
           {matches.length === 0 && trimmed && !showAddRow && (

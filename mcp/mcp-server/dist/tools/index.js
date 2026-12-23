@@ -405,6 +405,7 @@ export const SERVER_INSTRUCTIONS = [
     "Before any change, the tool answers with a preview of what will change: show it to the person word for word, wait for a clear yes, then call the tool again with the same arguments plus the confirmationToken. Never invent a yes.",
     "Use savetrix_summarize_spend for totals instead of adding numbers yourself. Show amounts with their currency.",
     "Use names, never ids, when you talk to the person.",
+    "On bank lines, use the Bank screen's column names: 'Vendor / Customer' (the payee, a vendor or a customer) and 'GL account / Match' (the GL account, or the bill or customer invoice the line is matched to).",
 ].join(" ");
 export const buildServer = (config) => {
     const server = new McpServer({ name: "savetrix-mcp-server", version: "1.0.0" }, { instructions: SERVER_INSTRUCTIONS });
