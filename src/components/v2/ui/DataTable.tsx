@@ -42,6 +42,8 @@ interface DataTableProps<T> {
   maxHeightClassName?: string;
   /** Extra classes for a row, e.g. a light highlight for lines the app picked. */
   getRowClassName?: (row: T) => string;
+  /** A minimum table width (e.g. "min-w-[1100px]"), so percentage columns keep room on a phone and the table scrolls sideways. */
+  minWidthClassName?: string;
 }
 
 // Bordered header row + divided/hoverable body rows, matching the pattern
@@ -60,6 +62,7 @@ export function DataTable<T>({
   bordered = true,
   maxHeightClassName,
   getRowClassName,
+  minWidthClassName = "",
 }: DataTableProps<T>) {
   const selectable = Boolean(selectedKeys && onToggleRow);
   const wrapperClassName = bordered ? "rounded-lg border border-border bg-surface" : "";
@@ -112,7 +115,7 @@ export function DataTable<T>({
     <div
       className={`overflow-auto ${maxHeightClassName ?? ""} ${wrapperClassName}`}
     >
-      <table className="w-full table-fixed border-collapse text-left">
+      <table className={`w-full table-fixed border-collapse text-left ${minWidthClassName}`}>
         <colgroup>
           {selectable && <col className="w-10" />}
           {columns.map((col) => (

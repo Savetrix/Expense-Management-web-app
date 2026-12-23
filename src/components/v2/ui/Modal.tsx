@@ -92,7 +92,7 @@ interface ModalDefinitionRowProps extends HTMLAttributes<HTMLDivElement> {
 export function ModalDefinitionRow({ label, icon, children, ...props }: ModalDefinitionRowProps) {
   return (
     <div {...props} className={`flex items-center justify-between gap-[var(--space-md)] border-b border-border py-[var(--space-sm)] last:border-b-0 ${props.className ?? ""}`}>
-      <span className="flex min-w-0 items-center gap-[var(--space-xs)] text-body-sm text-content-secondary">
+      <span className="flex shrink-0 items-center gap-[var(--space-xs)] text-body-sm text-content-secondary">
         {icon && <span className="shrink-0 text-content-muted">{icon}</span>}
         <span className="truncate">{label}</span>
       </span>

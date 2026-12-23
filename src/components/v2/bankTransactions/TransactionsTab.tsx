@@ -26,7 +26,7 @@ import type { AutoClassification } from "@/lib/suggestions/match";
 import type { FeaturesDto } from "@/store/bankFeeds/bankFeedsApi";
 import { formatAmount } from "./format";
 import { customerInvoicesFor, findStrongSuggestions, isExactAmount, isLedgerBill, payWords, type StrongSuggestion } from "./matching";
-import { LINE_COLUMN_WIDTH, SuggestedMatches } from "./SuggestedMatches";
+import { LINE_COLUMN_WIDTH, LINE_TABLE_MIN_WIDTH, SuggestedMatches } from "./SuggestedMatches";
 import { STATUS_LABEL } from "./TransactionModal";
 import type { CustomerDto, LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
 import { suggestedVendorName } from "@/lib/suggestions/similar";
@@ -1080,6 +1080,7 @@ export function TransactionsTab({
           getRowKey={(t) => t.id}
           bordered={false}
           maxHeightClassName="max-h-[640px]"
+          minWidthClassName={LINE_TABLE_MIN_WIDTH}
           selectedKeys={selected}
           onToggleRow={(t, shift) => toggle(t.id, shift)}
           onToggleAll={(checked) => setSelected(checked ? new Set(listRows.map((r) => r.id)) : new Set())}
