@@ -554,10 +554,9 @@ export function TransactionsTab({
             tone={glAi ? "suggested" : fieldTone(t)}
             // Why a box is empty (#54): an unexplained blank looked like a fault.
             title={
-              c.reason ??
-              (!shown.glAccountId
-                ? `No suggestion yet: no past coding for this payee.${aiPicksOn ? "" : " AI picks are off for this company (Autopilot > Settings)."}`
-                : undefined)
+              shown.glAccountId
+                ? (c.reason ?? undefined)
+                : `${c.reason ?? "No suggestion yet: no past coding for this payee."}${aiPicksOn ? "" : " AI picks are off for this company (Autopilot > Settings)."}`
             }
             placeholder="GL account"
             clearLabel="No GL account"
