@@ -233,6 +233,30 @@ describe("bank connect and sync", { skip: URL ? false : "BANK_TEST_MONGODB_URI n
     assert.ok(row?.removedAt);
   });
 
+  it("a change from the bank to a line already sent is flagged, not applied", async () => {
+    const item = await connect();
+    plaid.pages = [page({ added: [txn("t1", "acc-1", 120)], nextCursor: "c1" })];
+    await syncItem(db, plaid, config, item._id);
+    await db.txns.updateOne({ plaidTransactionId: "t1" }, { $set: { postingStatus: "posted" } });
+    plaid.pages = [page({ modified: [txn("t1", "acc-1", 100)], nextCursor: "c2" })];
+    await syncItem(db, plaid, config, item._id);
+    const row = (await db.txns.findOne({ plaidTransactionId: "t1" }))!;
+    assert.equal(row.amountCents, -12000);
+    assert.deepEqual({ ...row.bankChange, at: undefined }, { kind: "modified", amountCents: -10000, date: "2026-10-01", at: undefined });
+  });
+
+  it("a removal of a line already sent keeps it shown", async () => {
+    const item = await connect();
+    plaid.pages = [page({ added: [txn("t1", "acc-1", 120)], nextCursor: "c1" })];
+    await syncItem(db, plaid, config, item._id);
+    await db.txns.updateOne({ plaidTransactionId: "t1" }, { $set: { postingStatus: "posted" } });
+    plaid.pages = [page({ removed: [{ transaction_id: "t1", account_id: "acc-1" }], nextCursor: "c2" })];
+    await syncItem(db, plaid, config, item._id);
+    const row = (await db.txns.findOne({ plaidTransactionId: "t1" }))!;
+    assert.equal(row.removedAt, null);
+    assert.equal(row.bankChange?.kind, "removed");
+  });
+
   it("marks the login as needing re-login when the bank asks for it", async () => {
     const item = await connect();
     plaid.failNext = new PlaidCallError("ITEM_LOGIN_REQUIRED", "ITEM_ERROR", "login required", null, 400, "r");

@@ -14,7 +14,9 @@
 //     sends it again as a new posted transaction.
 //   * Only Plaid-fact fields are written ($set); the user's decision, the
 //     suggestion and the posting state are written only when a row is first
-//     created ($setOnInsert), so a sync can never overwrite them.
+//     created ($setOnInsert), so a sync can never overwrite them. The exception
+//     is a line already sent to the books: it keeps its values, and a change or
+//     removal from the bank is recorded in bankChange instead (L-28).
 import { randomUUID } from "node:crypto";
 
 import type { Transaction } from "plaid";
@@ -113,11 +115,23 @@ async function applyTransactions(db: Db, item: ItemDoc, txns: Transaction[]): Pr
   // Only accounts still shown: a line for an account the user disconnected is dropped.
   const accounts = await db.accounts.find({ itemId: item._id, removedAt: null, plaidAccountId: { $in: [...new Set(posted.map((p) => p.plaidAccountId))] } }).toArray();
   const byPlaidId = new Map(accounts.map((a) => [a.plaidAccountId, a]));
+  // L-28: a line already sent (or being sent) keeps its values; a real change is flagged instead.
+  const sentRows = await db.txns
+    .find({ plaidTransactionId: { $in: posted.map((p) => p.plaidTransactionId) }, postingStatus: { $in: ["posted", "processing"] } }, { projection: { plaidTransactionId: 1, amountCents: 1, date: 1 } })
+    .toArray();
+  const sent = new Map(sentRows.map((t) => [t.plaidTransactionId as string, t]));
   const now = new Date();
   const ops = [];
   for (const p of posted) {
     const account = byPlaidId.get(p.plaidAccountId);
     if (!account) continue;
+    const was = sent.get(p.plaidTransactionId);
+    if (was) {
+      if (was.amountCents !== p.amountCents || was.date !== p.date) {
+        ops.push({ updateOne: { filter: { plaidTransactionId: p.plaidTransactionId }, update: { $set: { bankChange: { kind: "modified" as const, amountCents: p.amountCents, date: p.date, at: now }, updatedAt: now } } } });
+      }
+      continue;
+    }
     const facts: Partial<TxnDoc> = {
       qbConnectionId: item.qbConnectionId,
       accountId: account._id,
@@ -179,9 +193,15 @@ async function applyTransactions(db: Db, item: ItemDoc, txns: Transaction[]): Pr
 
 async function applyRemoved(db: Db, item: ItemDoc, ids: string[]): Promise<number> {
   if (ids.length === 0) return 0;
+  const now = new Date();
+  // L-28: a line already sent to the books stays shown and is flagged instead of hidden.
+  await db.txns.updateMany(
+    { plaidTransactionId: { $in: ids }, qbConnectionId: item.qbConnectionId, removedAt: null, postingStatus: { $in: ["posted", "processing"] } },
+    { $set: { bankChange: { kind: "removed", amountCents: null, date: null, at: now }, updatedAt: now } },
+  );
   const r = await db.txns.updateMany(
-    { plaidTransactionId: { $in: ids }, qbConnectionId: item.qbConnectionId, removedAt: null },
-    { $set: { removedAt: new Date(), updatedAt: new Date() } },
+    { plaidTransactionId: { $in: ids }, qbConnectionId: item.qbConnectionId, removedAt: null, postingStatus: { $nin: ["posted", "processing"] } },
+    { $set: { removedAt: now, updatedAt: now } },
   );
   return r.modifiedCount;
 }

@@ -36,6 +36,8 @@ export interface BankTransaction {
   posting?: { kind: string; externalId: string | null; url: string | null; error: string | null; postedAt: string | null; viaTransactionId: string | null; found?: LedgerFoundEntry & { auto: boolean } };
   /** Entries already in QuickBooks/Xero that could be this line; a person picks. */
   ledgerCandidates?: LedgerFoundEntry[];
+  /** The bank changed or removed this line after it was sent to the books; the line keeps what was sent. */
+  bankChange?: { kind: "modified" | "removed"; amount: number | null; date: string | null };
   /** Sent with a Post of an AI-filled line (lineCoding.ts aiFillReport); never stored on the line. */
   aiFill?: Partial<Record<"gl" | "vendor" | "tax", string>>;
   /** Receipts uploaded for the line (paperwork requests). */
