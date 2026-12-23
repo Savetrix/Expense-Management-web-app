@@ -2,6 +2,7 @@ import { createAsyncThunk } from "@reduxjs/toolkit";
 
 import api from "../../lib/api";
 import { getQbConnectionId } from "../../lib/qbConnection";
+import { fetchRemainingPages } from "../../lib/fetchAllPages";
 import { RootState } from "..";
 import type { InvoiceRecord } from "./invoiceSlice";
 import { PROVIDERS, providerIdOf } from "../../lib/accountingProvider";
@@ -144,13 +145,7 @@ export const getInvoices = createAsyncThunk(
       const allInvoices: InvoiceRecord[] = [...(firstData?.invoices || [])];
 
       if (totalPages > 1) {
-        const pageRequests = [];
-
-        for (let page = 2; page <= totalPages; page++) {
-          pageRequests.push(api.get(`/invoices?page=${page}&limit=100`, config));
-        }
-
-        const remainingResponses = await Promise.all(pageRequests);
+        const remainingResponses = await fetchRemainingPages(totalPages, (page) => api.get(`/invoices?page=${page}&limit=100`, config));
 
         remainingResponses.forEach((res) => {
           allInvoices.push(...(res.data?.data?.invoices || []));

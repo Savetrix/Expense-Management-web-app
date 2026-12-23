@@ -16,6 +16,7 @@ import axios from "axios";
 import type { ExtractedData, InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import type { GLAccount, TaxCode, Vendor } from "@/store/quickBooks/quickBooksSlice";
 import { getInvoiceStatus, getInvoiceTitle } from "@/lib/invoiceDisplay";
+import { fetchRemainingPages } from "@/lib/fetchAllPages";
 import { ConsumedOperations, mintConsentTicket, verifyConsentTicket } from "./consent";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { pendingForChat } from "@/lib/dashboard/pending";
@@ -229,17 +230,11 @@ async function fetchAllInvoices(
   const totalPages = first.data?.data?.pagination?.totalPages || 1;
   let invoices = first.data?.data?.invoices || [];
 
-  // A few pages at a time and at most 50 (the backend refuses 30 at once with
-  // 429); an invoice returned on two pages counts once, as in invoiceApi.ts.
+  // At most 50 pages, 4 at a time with a 429 retry (fetchAllPages.ts); an
+  // invoice returned on two pages counts once, as in invoiceApi.ts.
   const pages = Math.min(totalPages, 50);
-  for (let page = 2; page <= pages; page += 4) {
-    const batch = await Promise.all(
-      Array.from({ length: Math.min(4, pages - page + 1) }, (_, i) =>
-        savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, { page: page + i, ...baseParams }),
-      ),
-    );
-    for (const res of batch) invoices = invoices.concat(res.data?.data?.invoices || []);
-  }
+  const rest = await fetchRemainingPages(pages, (page) => savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, { page, ...baseParams }));
+  for (const res of rest) invoices = invoices.concat(res.data?.data?.invoices || []);
 
   const seen = new Set<string>();
   // The backend ignores ?status=, so the status is checked here too.
