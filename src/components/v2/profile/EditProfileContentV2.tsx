@@ -73,7 +73,7 @@ export function EditProfileContentV2() {
             >
               {hasPhoto ? "Change Photo" : "Upload Photo"}
             </Button>
-            <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFileChange} />
+            <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleFileChange} />
 
             {hasPhoto && (
               <button
