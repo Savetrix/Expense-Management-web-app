@@ -16,8 +16,10 @@ import { post as documentCaptureIsChanging } from "./document-capture-is-changin
 import { post as enterBillsIntoQuickBooksOnlineFaster } from "./enter-bills-into-quickbooks-online-faster";
 import { post as forwardSupplierInvoicesToQuickBooksByEmail } from "./forward-supplier-invoices-to-quickbooks-by-email";
 import { post as reduceManualDataEntryPlaybook } from "./reduce-manual-data-entry-playbook";
+import { post as yearEndCloseChecklist } from "./year-end-close-checklist";
 
 export const POST_SOURCES: readonly BlogPostSource[] = [
+  yearEndCloseChecklist,
   accountingAutomationTools2027,
   reduceManualDataEntryPlaybook,
   documentCaptureIsChanging,

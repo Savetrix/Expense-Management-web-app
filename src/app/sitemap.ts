@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 
+import { COMPARE_PUBLISHED, COMPARISONS } from "@/content/compare";
 import { EBOOKS } from "@/content/ebooks";
 import { getAllPosts } from "@/lib/blog";
 import { absoluteUrl } from "@/lib/seo";
@@ -52,6 +53,14 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: "monthly" as const,
       priority: 0.6,
     })),
+    // The comparison pages, only once COMPARE_PUBLISHED is on (src/content/compare.ts).
+    ...(COMPARE_PUBLISHED
+      ? ["/compare", ...COMPARISONS.map((c) => `/compare/${c.slug}`)].map((path) => ({
+          url: absoluteUrl(path),
+          changeFrequency: "monthly" as const,
+          priority: 0.6,
+        }))
+      : []),
     {
       url: absoluteUrl("/privacy-policy"),
       lastModified: new Date("2026-10-12T00:00:00Z"),

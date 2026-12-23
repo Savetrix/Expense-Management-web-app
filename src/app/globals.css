@@ -671,6 +671,68 @@ button:not(:disabled),
   border-bottom: 0;
 }
 
+/* Comparison pages (/compare/*): the blog's prose, wrapped in <section>s, and
+   its tables with a row label down the side. On a phone each row becomes a
+   card (label on top, each answer under its column name from data-label), so
+   a three-column table never scrolls sideways. */
+.lp-prose > section:first-child > h2 {
+  margin-top: 0;
+}
+.lp-prose .lp-compare tbody th {
+  width: 27%;
+  background: transparent;
+}
+.lp-prose .lp-compare tbody tr:last-child th {
+  border-bottom: 0;
+}
+@media (max-width: 639px) {
+  .lp-prose .lp-compare thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .lp-prose .lp-compare table,
+  .lp-prose .lp-compare tbody,
+  .lp-prose .lp-compare tr,
+  .lp-prose .lp-compare th,
+  .lp-prose .lp-compare td {
+    display: block;
+  }
+  .lp-prose .lp-compare tr {
+    border-bottom: 1px solid var(--lp-border);
+  }
+  .lp-prose .lp-compare tr:last-child {
+    border-bottom: 0;
+  }
+  .lp-prose .lp-compare tbody th {
+    width: auto;
+    background: var(--lp-soft);
+  }
+  .lp-prose .lp-compare th,
+  .lp-prose .lp-compare td {
+    border-bottom: 0;
+  }
+  .lp-prose .lp-compare td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--lp-ink-2);
+  }
+  /* Tables of short values (prices, counts): label and value share a line. */
+  .lp-prose .lp-compare-short td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 0.4em;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
 /* ==========================================================================
    Dashboard chat box (30 Nov). A ScanTrix-teal light travels round the
    border: slowly while the box has focus (an invitation), quickly while

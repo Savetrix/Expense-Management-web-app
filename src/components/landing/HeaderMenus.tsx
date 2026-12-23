@@ -379,6 +379,13 @@ export function HeaderMenus({ links }: { links: HeaderLinks }) {
                         <span className="pr-a-d">In-depth guides to download</span>
                       </Link>
                       {" "}
+                      <Link className="pr-a" href="/compare" onClick={closeAll}>
+                        <span className="pr-a-t">
+                          Compare <Arrow size={14} />
+                        </span>
+                        <span className="pr-a-d">ScanTrix next to other tools</span>
+                      </Link>
+                      {" "}
                     </div>
                     {" "}
                     <div className="st st2">
@@ -490,6 +497,9 @@ export function HeaderMenus({ links }: { links: HeaderLinks }) {
               </Link>
               <Link href="/ebooks" onClick={closeMobile}>
                 E-books
+              </Link>
+              <Link href="/compare" onClick={closeMobile}>
+                Compare
               </Link>
               <Link href="/faq" onClick={closeMobile}>
                 FAQ
