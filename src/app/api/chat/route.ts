@@ -20,7 +20,9 @@ import type { RunnableToolFunctionWithParse } from "openai/lib/RunnableFunction"
 
 import { randomUUID } from "node:crypto";
 
+import { authorizeBank } from "@/lib/bankFeeds/door";
 import { resolveChatUser } from "@/lib/chatHistory/identity";
+import { MAX_MESSAGE_CHARS } from "@/lib/chatHistory/types";
 import { ConsumedOperations } from "@/lib/chatbot/consent";
 import { CONFIRM_MARKER, consentFrame, parsePendingCall, STEP_FRAME_PREFIX, STEP_FRAME_SUFFIX } from "@/lib/chatbot/confirmMarker";
 import { chatToolSchemas } from "@/lib/chatbot/toolSchemas";
@@ -83,6 +85,8 @@ interface ChatRequestBody {
 // token let anyone mint a fresh bucket per request by varying a string they
 // chose themselves, which made the cap meaningless against the case it
 // exists for. It also kept live credentials in instance memory.
+// The role and size checks below bound what one request costs; a shared store
+// is still open (D3-51).
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 10;
 const requestTimestamps = new Map<string, number[]>();
@@ -140,6 +144,11 @@ export async function POST(request: Request) {
     return Response.json({ error: "Too many requests. Please slow down." }, { status: 429 });
   }
 
+  // USE_CHAT (Scantrix_API permissions.js): owner, admin and accountant only, and
+  // only on a company that is theirs. The API never sees this route (M-35).
+  const door = await authorizeBank(request, "chat");
+  if (!door.ok) return Response.json({ error: door.error }, { status: door.status });
+
   if (!process.env.OPENAI_API_KEY) {
     return Response.json({ error: "Chat is not configured on this server." }, { status: 500 });
   }
@@ -154,10 +163,25 @@ export async function POST(request: Request) {
   if (!body?.message || typeof body.message !== "string") {
     return Response.json({ error: "Missing message." }, { status: 400 });
   }
+  if (body.message.length > MAX_MESSAGE_CHARS) {
+    return Response.json({ error: `Message is too long (max ${MAX_MESSAGE_CHARS.toLocaleString("en-US")} characters). To import a bank statement, use Import on the Bank screen.` }, { status: 400 });
+  }
+  const rawHistory: unknown[] = Array.isArray(body.history) ? body.history : [];
+  // Only the two roles the client sends: a 'system' entry would be obeyed as instructions.
+  const validHistory = rawHistory.every((m) => {
+    const e = m as Partial<ChatRequestMessage> | null;
+    return !!e && (e.role === "user" || e.role === "assistant") && typeof e.content === "string";
+  });
+  if (!validHistory) return Response.json({ error: "Invalid chat history." }, { status: 400 });
+  if (JSON.stringify(body.confirmedCall ?? null).length > 4 * MAX_MESSAGE_CHARS) {
+    return Response.json({ error: "Invalid confirmation." }, { status: 400 });
+  }
 
   const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-  const history = Array.isArray(body.history) ? body.history.slice(-MAX_HISTORY_MESSAGES) : [];
+  const history = (rawHistory as ChatRequestMessage[])
+    .slice(-MAX_HISTORY_MESSAGES)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, MAX_MESSAGE_CHARS) }));
   const messages: ChatCompletionMessageParam[] = [
     // Client-supplied and it lands in the system prompt — only known names pass.
     {

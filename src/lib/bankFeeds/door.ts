@@ -21,15 +21,16 @@ export type BankRole = "owner" | "admin" | "accountant" | "contributor" | "unkno
 
 /** What each role may do, mirroring the backend's ROLE_PERMISSIONS (Scantrix_API src/constants/permissions.js). */
 /** "paperwork": see the paperwork requests addressed to you and upload their receipts (every role, contributors included). */
-export type BankAbility = "view" | "code" | "post" | "connect" | "configure" | "paperwork";
+/** "chat": use the in-app assistant (USE_CHAT: not contributors). */
+export type BankAbility = "view" | "code" | "post" | "connect" | "configure" | "paperwork" | "chat";
 
 const ABILITIES: Record<BankRole, BankAbility[]> = {
   // CONNECT_QBO, REVIEW_EDIT_GL, APPROVE_POST_QBO, VIEW_ALL_SCANS. "configure" =
   // company settings such as Smart Suggestions' Auto-classification (PRD: Owner or Admin).
-  owner: ["view", "code", "post", "connect", "configure", "paperwork"],
-  admin: ["view", "code", "post", "connect", "configure", "paperwork"],
+  owner: ["view", "code", "post", "connect", "configure", "paperwork", "chat"],
+  admin: ["view", "code", "post", "connect", "configure", "paperwork", "chat"],
   // REVIEW_EDIT_GL, APPROVE_POST_QBO, VIEW_ALL_SCANS — but not CONNECT_QBO
-  accountant: ["view", "code", "post", "paperwork"],
+  accountant: ["view", "code", "post", "paperwork", "chat"],
   // Upload only: bank data is not theirs to see, except the lines someone
   // asked them for receipts for (paperwork.ts checks it's their request).
   contributor: ["paperwork"],
@@ -240,7 +241,9 @@ export async function authorizeBank(
             ? "code bank transactions"
             : ability === "configure"
               ? "change this company's settings"
-              : "see bank transactions";
+              : ability === "chat"
+                ? "use the assistant"
+                : "see bank transactions";
     return { ok: false, status: 403, error: `Your role in ${connection.name} can't ${verb}.` };
   }
   if (options.requireLiveConnection && connection.status === "reconnect_required") {

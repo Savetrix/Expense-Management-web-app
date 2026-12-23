@@ -36,6 +36,7 @@ export function DashboardHome() {
   const connections = useAppSelector((state) => state.quickBooks.connections);
   const user = useAppSelector((state) => state.auth.user);
   const company = connections.find((c) => c._id === qbConnectionId)?.name;
+  const role = connections.find((c) => c._id === qbConnectionId)?.role;
   const [connectOpen, setConnectOpen] = useState(false);
   const { state, reload } = useDashboardSummary();
   const name = capitalizeWords(user?.data?.user?.firstName || user?.data?.user?.email?.split("@")[0] || "there");
@@ -64,7 +65,7 @@ export function DashboardHome() {
 
       <div className={`${COLUMNS} lg:items-start`}>
         <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-[var(--space-lg)]">
-          <DashboardChatBox companyName={company} waitingWork={state.status === "ready" ? state.cards : null} onChanged={reload} />
+          {role !== "contributor" && <DashboardChatBox companyName={company} waitingWork={state.status === "ready" ? state.cards : null} onChanged={reload} />}
 
           {/* "Copy for your AI agent" (30 Nov): use ScanTrix from Claude, ChatGPT, Cursor and more through its MCP server. */}
           <div className="flex flex-wrap items-center gap-x-[var(--space-sm)] gap-y-[var(--space-xs)] rounded-lg border border-border bg-surface px-[var(--space-md)] py-[var(--space-xs)] shadow-sm">
