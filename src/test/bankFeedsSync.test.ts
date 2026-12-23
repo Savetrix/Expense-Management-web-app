@@ -270,6 +270,26 @@ describe("bank connect and sync", { skip: URL ? false : "BANK_TEST_MONGODB_URI n
     assert.equal((await listAccountViews(db, "qb-1"))[0].status, "connected");
   });
 
+  it("a login with a sync error shows it", async () => {
+    const item = await connect();
+    plaid.failNext = new PlaidCallError("INSTITUTION_DOWN", "INSTITUTION_ERROR", "x", null, 400, null);
+    assert.equal((await syncItem(db, plaid, config, item._id)).status, "failed");
+    const [view] = await listAccountViews(db, "qb-1");
+    assert.equal(view.status, "error");
+    assert.match(view.statusDetail ?? "", /INSTITUTION_DOWN/);
+    // The next clean sync clears it.
+    await syncItem(db, plaid, config, item._id);
+    assert.equal((await listAccountViews(db, "qb-1"))[0].status, "connected");
+  });
+
+  it("a login the webhook marked in error shows it", async () => {
+    const item = await connect();
+    await db.items.updateOne({ _id: item._id }, { $set: { status: "error", errorCode: "ITEM_LOCKED" } });
+    const [view] = await listAccountViews(db, "qb-1");
+    assert.equal(view.status, "error");
+    assert.match(view.statusDetail ?? "", /ITEM_LOCKED/);
+  });
+
   it("lets only one sync run per login; a second request is folded into the running one", async () => {
     const item = await connect();
     let release!: () => void;

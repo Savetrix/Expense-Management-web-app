@@ -21,7 +21,7 @@ export interface BankAccountDto {
   currency: string | null;
   currentBalance: number | null;
   lastSyncedAt: string | null;
-  status: "connected" | "needs_relogin" | "syncing";
+  status: "connected" | "needs_relogin" | "syncing" | "error";
   statusDetail: string | null;
   mappedGlAccountId?: string;
   mappedGlAccountName?: string;

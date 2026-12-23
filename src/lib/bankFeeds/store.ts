@@ -22,8 +22,8 @@ export interface BankAccountView {
   currency: string | null;
   currentBalance: number | null;
   lastSyncedAt: string | null;
-  status: "connected" | "needs_relogin" | "syncing";
-  /** Plaid's reason, for the "Needs re-login" hint. */
+  status: "connected" | "needs_relogin" | "syncing" | "error";
+  /** Plaid's reason, for the "Needs re-login" hint, or the "Sync problem" hint with Plaid's error code. */
   statusDetail: string | null;
   mappedGlAccountId?: string;
   mappedGlAccountName?: string;
@@ -147,6 +147,7 @@ export async function listAccountViews(db: Db, qbConnectionId: string): Promise<
       const i = byId.get(a.itemId) as ItemDoc;
       const syncing = i.syncLeaseUntil !== null && i.syncLeaseUntil.getTime() > now;
       const relogin = itemNeedsRelogin(i.status);
+      const problem = !relogin && (i.status === "error" || i.lastSyncError) ? (i.errorCode ?? i.lastSyncError ?? "ITEM_ERROR") : null;
       return {
         id: a._id,
         itemId: a.itemId,
@@ -157,8 +158,12 @@ export async function listAccountViews(db: Db, qbConnectionId: string): Promise<
         currency: a.currency,
         currentBalance: a.currentBalanceCents === null ? null : a.currentBalanceCents / 100,
         lastSyncedAt: i.lastSyncedAt ? i.lastSyncedAt.toISOString() : null,
-        status: relogin ? "needs_relogin" : syncing ? "syncing" : "connected",
-        statusDetail: relogin ? reloginReason(i.status) : null,
+        status: relogin ? "needs_relogin" : syncing ? "syncing" : problem ? "error" : "connected",
+        statusDetail: relogin
+          ? reloginReason(i.status)
+          : problem
+            ? `The bank isn't sending new transactions right now (${problem}). Sync now tries again; if it keeps failing, disconnect and connect the bank again.`
+            : null,
         mappedGlAccountId: a.ledgerAccountId ?? undefined,
         mappedGlAccountName: a.ledgerAccountName ?? undefined,
         historyLoading: !i.historicalUpdateComplete,

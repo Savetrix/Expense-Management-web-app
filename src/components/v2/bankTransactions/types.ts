@@ -64,7 +64,7 @@ export interface BankAccount {
   mask?: string;
   subtype?: string;
   lastSyncedAt: string | null;
-  status: "connected" | "needs_relogin" | "syncing";
+  status: "connected" | "needs_relogin" | "syncing" | "error";
   /** GL account the bank account posts to in the accounting software. */
   mappedGlAccountId?: string;
   mappedGlAccountName?: string;
