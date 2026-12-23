@@ -28,6 +28,8 @@ export const LINE_COLUMN_WIDTH = {
   paperwork: "56px",
   actions: "236px",
 } as const;
+// The px columns alone need ~530px: below this width the % columns (description, vendor, GL, tax) shrank to nothing on a phone.
+export const LINE_TABLE_MIN_WIDTH = "min-w-[1100px]";
 
 interface SuggestedMatchesProps {
   suggestions: StrongSuggestion[];
@@ -269,6 +271,7 @@ export function SuggestedMatches({
         getRowKey={(s) => s.txn.id}
         bordered={false}
         maxHeightClassName="max-h-72"
+        minWidthClassName={LINE_TABLE_MIN_WIDTH}
       />
     </section>
   );
