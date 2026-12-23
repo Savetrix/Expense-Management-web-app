@@ -995,14 +995,10 @@ describe("custom forwarding usernames", () => {
     );
   });
 
-  it("prefers a clean company slug, with the suffix only as a fallback", () => {
-    const plain = mintAliasForCompany("Acme Corp", { plain: true });
-    assert.equal(plain.localPart, "acme-corp");
-    const suffixed = mintAliasForCompany("Acme Corp");
-    assert.match(suffixed.localPart, /^acme-corp-[a-z0-9]{6}$/);
-    // Both must resolve, since both get issued as real addresses.
-    assert.notEqual(resolveAliasHash(plain.localPart), null);
-    assert.notEqual(resolveAliasHash(suffixed.localPart), null);
+  it("always mints the company slug with a random suffix (L-31)", () => {
+    const minted = mintAliasForCompany("Acme Corp");
+    assert.match(minted.localPart, /^acme-corp-[a-z0-9]{6}$/);
+    assert.notEqual(resolveAliasHash(minted.localPart), null);
   });
 });
 

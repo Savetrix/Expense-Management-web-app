@@ -16,8 +16,8 @@
 // anyone's books. It is also sign-in gated, so this is not open to the internet.
 //
 // It does make address discovery easier for a spammer, which is a real (if
-// small) cost. Rate limiting per account is the mitigation if that ever shows
-// up in the metrics.
+// small) cost. So look-ups are rate-limited per account (usernameLookupLimited,
+// shared with the claim).
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
@@ -27,6 +27,7 @@ import {
   normalizeUsername,
   resolveAliasHash,
   MAX_USERNAME_LENGTH,
+  usernameLookupLimited,
 } from "@/lib/inboundEmail/alias";
 import { authorizeAliasRequest, storeFailure } from "@/lib/inboundEmail/apiAuth";
 import { readAliasConfig } from "@/lib/inboundEmail/config";
@@ -91,6 +92,13 @@ export async function GET(request: Request) {
         message: SHAPE_MESSAGE.invalid_characters,
       },
       { headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
+
+  if (usernameLookupLimited(auth.identity.userId)) {
+    return Response.json(
+      { error: "Too many username checks. Please try again later." },
+      { status: 429, headers: { "Cache-Control": "private, no-store" } },
     );
   }
 

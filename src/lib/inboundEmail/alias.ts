@@ -20,6 +20,7 @@
 // knowing an address. The random suffix raises the cost of discovering valid
 // addresses; it is not a secret.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { isRateLimited } from "../customPlanEnquiry/abuse";
 
 /** Suffix length. 6 chars over a 32-char alphabet is ~30 bits — about a billion
  *  possibilities, so addresses cannot be walked, while staying short enough to read
@@ -93,23 +94,8 @@ export interface MintedAlias {
  */
 export function mintAliasForCompany(
   companyName: string | null | undefined,
-  options: { plain?: boolean } = {},
 ): MintedAlias {
   const slug = slugifyCompanyName(companyName);
-
-  // FIRST CHOICE: the bare company slug, no random noise —
-  // `acme-corp@invoice.scantrix.ai` rather than `acme-corp-7k2m9x@…`.
-  //
-  // The suffix was never decoration: company names are not unique across
-  // customers, so two clients both called "Acme Corp" would collide on one
-  // address. That is still true — which is why the caller retries with
-  // `plain: false` on a collision rather than this function guessing. The
-  // global namespace is enforced by a create-only write, so a collision is
-  // detected against every address that exists, not just this account's.
-  if (options.plain) {
-    const localPart = slug.slice(0, MAX_LOCAL_PART_LENGTH).replace(/-+$/, "") || "company";
-    return { localPart, tokenHash: hashAliasLocalPart(localPart), slug, suffix: "" };
-  }
 
   const suffix = randomSuffix();
   let localPart = `${slug}-${suffix}`;
@@ -119,6 +105,14 @@ export function mintAliasForCompany(
     localPart = `${slug.slice(0, room).replace(/-$/, "")}-${suffix}`;
   }
   return { localPart, tokenHash: hashAliasLocalPart(localPart), slug, suffix };
+}
+
+/**
+ * Username look-ups (availability check or claim) per user per hour (L-31).
+ * shortcut: in-memory per server instance, like the other abuse limits; move to a shared store if enumeration shows up in logs.
+ */
+export function usernameLookupLimited(userId: string): boolean {
+  return isRateLimited(`inbound-username:${userId}`, Date.now(), 30, 60 * 60_000);
 }
 
 /**

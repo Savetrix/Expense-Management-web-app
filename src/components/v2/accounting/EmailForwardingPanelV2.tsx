@@ -259,7 +259,7 @@ function UsernameEditor({
     const outcome = await dispatch(checkInboundUsername({ username: value }));
     setChecking(false);
     if (checkInboundUsername.fulfilled.match(outcome)) setResult(outcome.payload);
-    else showToast("Couldn't check that username. Please try again.", "error");
+    else showToast(outcome.payload?.message ?? "Couldn't check that username. Please try again.", "error");
   };
 
   const confirm = async () => {
