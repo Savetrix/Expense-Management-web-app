@@ -10,6 +10,7 @@ import { restoreUser } from "@/store/auth/authSlice";
 import { refreshAccessToken } from "@/lib/api";
 import { SESSION_EXPIRED, TOKEN_REFRESHED, handleSessionExpired, sessionEmitter } from "@/lib/sessionManager";
 import { getUser } from "@/lib/storage";
+import { sessionOwnerChanged } from "@/lib/sessionSync";
 import { AppShell } from "@/components/shell/AppShell";
 import { FullScreenLoader } from "@/components/ui/FullScreenLoader";
 
@@ -96,10 +97,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
       }
     };
     sessionEmitter.on(TOKEN_REFRESHED, onTokenRefreshed);
+    // Redux is per tab but the tokens are shared, so a tab whose user changed elsewhere reloads and restores from storage.
+    const onStorage = (event: StorageEvent) => {
+      if (sessionOwnerChanged(event.key, window.localStorage.getItem("user"), store.getState().auth.user?.data?.user?._id ?? null)) {
+        window.location.reload();
+      }
+    };
     sessionEmitter.on(SESSION_EXPIRED, onSessionExpired);
+    window.addEventListener("storage", onStorage);
     return () => {
       sessionEmitter.off(TOKEN_REFRESHED, onTokenRefreshed);
       sessionEmitter.off(SESSION_EXPIRED, onSessionExpired);
+      window.removeEventListener("storage", onStorage);
     };
   }, [dispatch, store]);
 
