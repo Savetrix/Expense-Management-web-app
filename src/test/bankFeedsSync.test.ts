@@ -11,7 +11,7 @@ import { connectItem, findDuplicateItem } from "../lib/bankFeeds/connect";
 import { __closeBankDbForTests, type Db } from "../lib/bankFeeds/db";
 import { PlaidCallError, type PlaidGateway, type SyncPage } from "../lib/bankFeeds/plaid";
 import { listAccountViews, markItemRemoved, removeAccount } from "../lib/bankFeeds/store";
-import { openAccessToken, syncItem } from "../lib/bankFeeds/sync";
+import { openAccessToken, removeLogin, retryRemovals, syncDueItems, syncItem } from "../lib/bankFeeds/sync";
 import { __seedWebhookKeyForTests, actionFor, verifyPlaidWebhook } from "../lib/bankFeeds/webhook";
 
 import { BANK_TEST_DB_NAME, clearBankTestData, openTestDb, resetBankTestDatabase } from "./helpers/bankTestDb";
@@ -54,6 +54,7 @@ class FakePlaid implements PlaidGateway {
   syncCalls: (string | null)[] = [];
   failNext: PlaidCallError | null = null;
   removed: string[] = [];
+  failRemove: PlaidCallError | null = null;
   accounts = [account("acc-1", "0000"), account("acc-2", "1111", "Plaid Saving")];
   async createLinkToken() {
     return { linkToken: "link-sandbox-1", expiration: "2026-10-21T00:00:00Z" };
@@ -75,6 +76,11 @@ class FakePlaid implements PlaidGateway {
     return page ?? { added: [], modified: [], removed: [], accounts: [], nextCursor: cursor ?? "c0", hasMore: false };
   }
   async removeItem(token: string) {
+    if (this.failRemove) {
+      const e = this.failRemove;
+      this.failRemove = null;
+      throw e;
+    }
     this.removed.push(token);
   }
   async itemError() {
@@ -253,6 +259,37 @@ describe("bank connect and sync", { skip: URL ? false : "BANK_TEST_MONGODB_URI n
     assert.ok(row.removedAt);
     assert.equal(row.sealedAccessToken, "removed");
     assert.equal(await removeAccount(db, "qb-2", a.id), -1, "another company cannot touch it");
+  });
+
+  it("a removal Plaid doesn't confirm keeps the token, and the retry finishes it", async () => {
+    const item = await connect();
+    plaid.failRemove = new PlaidCallError("INTERNAL_SERVER_ERROR", "API_ERROR", "x", null, 500, null);
+    assert.equal(await removeLogin(db, plaid, config, item), false);
+    let row = (await db.items.findOne({ _id: item._id }))!;
+    assert.ok(row.removedAt);
+    assert.equal(openAccessToken(config, row), "access-sandbox-p1");
+    assert.deepEqual(await listAccountViews(db, "qb-1"), []);
+    assert.equal(await retryRemovals(db, plaid, config, { qbConnectionId: "qb-1" }), 1);
+    row = (await db.items.findOne({ _id: item._id }))!;
+    assert.equal(row.sealedAccessToken, "removed");
+    assert.ok(plaid.removed.includes("access-sandbox-p1"));
+    assert.equal(await retryRemovals(db, plaid, config, { qbConnectionId: "qb-1" }), 0, "nothing left to retry");
+  });
+
+  it("a login already gone at Plaid counts as removed", async () => {
+    const item = await connect();
+    plaid.failRemove = new PlaidCallError("ITEM_NOT_FOUND", "ITEM_ERROR", "x", null, 400, null);
+    assert.equal(await removeLogin(db, plaid, config, item), true);
+    assert.equal((await db.items.findOne({ _id: item._id }))!.sealedAccessToken, "removed");
+  });
+
+  it("syncDueItems retries a failed removal first", async () => {
+    const item = await connect();
+    plaid.failRemove = new PlaidCallError("INTERNAL_SERVER_ERROR", "API_ERROR", "x", null, 500, null);
+    assert.equal(await removeLogin(db, plaid, config, item), false);
+    await syncDueItems(db, plaid, config, "qb-1");
+    assert.equal((await db.items.findOne({ _id: item._id }))!.sealedAccessToken, "removed");
+    assert.ok(plaid.removed.includes("access-sandbox-p1"));
   });
 });
 

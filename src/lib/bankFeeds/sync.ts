@@ -26,7 +26,7 @@ import type { Db } from "./db";
 import { mapPlaidTransaction } from "./plaidMap";
 import { PlaidCallError, type PlaidGateway } from "./plaid";
 import type { ItemDoc, TxnDoc } from "./schema";
-import { logEvent, setItemStatus, upsertAccounts } from "./store";
+import { logEvent, markItemRemoved, setItemStatus, upsertAccounts } from "./store";
 import { refreshSuggestions } from "./suggest";
 
 const LEASE_MS = 120_000;
@@ -47,6 +47,41 @@ export function tokenAad(plaidItemId: string): string {
 
 export function openAccessToken(config: BankFeedsConfig, item: Pick<ItemDoc, "sealedAccessToken" | "plaidItemId">): string | null {
   return openSecret(item.sealedAccessToken, config.tokenEncryptionKey, tokenAad(item.plaidItemId));
+}
+
+/** True when Plaid confirmed the login is gone (removed now, or already gone there). */
+async function removeAtPlaid(gateway: PlaidGateway, token: string): Promise<boolean> {
+  try {
+    await gateway.removeItem(token);
+    return true;
+  } catch (error) {
+    if (error instanceof PlaidCallError && error.itemGone) return true;
+    console.error("[bank] item remove failed", error instanceof PlaidCallError ? error.code : (error as Error)?.message);
+    return false;
+  }
+}
+
+/** Removes a bank login at Plaid, then here. Plaid's "already gone" counts as removed. When Plaid can't be reached or refuses, the login is still hidden and never syncs, but its token is kept so retryRemovals can finish the job (the Item would otherwise stay live and billed). True when Plaid confirmed. */
+export async function removeLogin(db: Db, gateway: PlaidGateway, config: BankFeedsConfig, item: ItemDoc): Promise<boolean> {
+  const token = openAccessToken(config, item);
+  // An unreadable token can never be used, so it is dropped as before.
+  const confirmed = token ? await removeAtPlaid(gateway, token) : true;
+  await markItemRemoved(db, item._id, { keepToken: !confirmed });
+  return confirmed;
+}
+
+/** Finishes removals that Plaid didn't confirm (removeLogin). Scoped to one company or one Plaid login. */
+export async function retryRemovals(db: Db, gateway: PlaidGateway, config: BankFeedsConfig, scope: { qbConnectionId: string } | { plaidItemId: string }): Promise<number> {
+  // Every confirmed removal has sealedAccessToken "removed", so this finds exactly the unconfirmed ones.
+  const pending = await db.items.find({ ...scope, removedAt: { $ne: null }, sealedAccessToken: { $ne: "removed" } }).limit(20).toArray();
+  let done = 0;
+  for (const item of pending) {
+    const token = openAccessToken(config, item);
+    if (token && !(await removeAtPlaid(gateway, token))) continue;
+    await db.items.updateOne({ _id: item._id }, { $set: { sealedAccessToken: "removed", updatedAt: new Date() } });
+    done += 1;
+  }
+  return done;
 }
 
 async function takeLease(db: Db, itemId: string): Promise<ItemDoc | null> {
@@ -262,6 +297,7 @@ export interface SyncDueOutcome {
  */
 export async function syncDueItems(db: Db, gateway: PlaidGateway, config: BankFeedsConfig, qbConnectionId: string, now = Date.now()): Promise<SyncDueOutcome> {
   const out: SyncDueOutcome = { checked: 0, synced: 0, added: 0, webhooksSet: 0 };
+  await retryRemovals(db, gateway, config, { qbConnectionId }).catch((e) => console.error("[bank] remove retry", (e as Error)?.message));
   const items = await db.items.find({ qbConnectionId, removedAt: null, status: { $in: ["active", "pending_expiration"] } }).toArray();
   for (const item of items) {
     out.checked += 1;

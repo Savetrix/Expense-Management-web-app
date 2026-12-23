@@ -1,10 +1,12 @@
 // DELETE /api/bank-accounts/:id — stop syncing one account. When it was the
 // last account of its bank login, the login is removed at Plaid too, which is
-// what stops Plaid billing for it. Transactions already imported stay.
+// what stops Plaid billing for it; if Plaid doesn't confirm, the login is
+// hidden and the removal is retried when the bank page next opens.
+// Transactions already imported stay.
 import { bankContext, errorResponse, fail, json } from "@/lib/bankFeeds/http";
 import { plaidGateway } from "@/lib/bankFeeds/plaid";
-import { getItemForAccount, listAccountViews, logEvent, markItemRemoved, removeAccount } from "@/lib/bankFeeds/store";
-import { openAccessToken } from "@/lib/bankFeeds/sync";
+import { getItemForAccount, listAccountViews, logEvent, removeAccount } from "@/lib/bankFeeds/store";
+import { removeLogin } from "@/lib/bankFeeds/sync";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -19,18 +21,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     const remaining = await removeAccount(ctx.db, ctx.connection.id, id);
     let removedAtPlaid = false;
     if (remaining === 0) {
-      const token = openAccessToken(ctx.config, found.item);
-      if (token) {
-        try {
-          await plaidGateway(ctx.config).removeItem(token);
-          removedAtPlaid = true;
-        } catch (error) {
-          // Already gone at Plaid is fine; anything else is logged and the
-          // login is still removed here so it can never sync again.
-          console.error("[bank] item remove failed", (error as Error).message);
-        }
-      }
-      await markItemRemoved(ctx.db, found.item._id);
+      removedAtPlaid = await removeLogin(ctx.db, plaidGateway(ctx.config), ctx.config, found.item);
     }
     await logEvent(ctx.db, {
       qbConnectionId: ctx.connection.id,

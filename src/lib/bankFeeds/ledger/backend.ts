@@ -14,6 +14,25 @@ export function serviceKey(): string | null {
   return process.env.WEB_APP_SERVICE_KEY?.trim() || null;
 }
 
+/** The company's state at the backend, asked with the service key alone (no user): "deleted" = closed by its owner's account deletion. null = unknown (not set up, unreachable, unrecognised) — callers then change nothing. */
+export async function companyState(qbConnectionId: string): Promise<"live" | "disconnected" | "deleted" | null> {
+  const key = serviceKey();
+  if (!key) return null;
+  try {
+    const res = await fetch(`${SAVETRIX_API_BASE_URL}/accounting/service/connections/${encodeURIComponent(qbConnectionId)}/state`, {
+      headers: { "X-Service-Key": key, Accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const body = (await res.json().catch(() => null)) as { data?: { state?: unknown } } | null;
+    const state = body?.data?.state;
+    return state === "live" || state === "disconnected" || state === "deleted" ? state : null;
+  } catch {
+    return null;
+  }
+}
+
 const headers = (userToken: string, qbConnectionId: string) => ({
   Authorization: `Bearer ${userToken}`,
   "X-QB-Id": qbConnectionId,

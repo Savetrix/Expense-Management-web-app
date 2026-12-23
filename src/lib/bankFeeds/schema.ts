@@ -33,7 +33,7 @@ export interface ItemDoc {
   plaidEnv: string;
   institutionId: string | null;
   institutionName: string;
-  /** AES-256-GCM sealed access token (secretBox), bound to plaidItemId. "removed" once disconnected. */
+  /** AES-256-GCM sealed access token (secretBox), bound to plaidItemId. "removed" once Plaid confirmed the disconnect (kept until then so the removal can be retried). */
   sealedAccessToken: string;
   syncCursor: string | null;
   status: ItemStatus;

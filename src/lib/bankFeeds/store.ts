@@ -207,11 +207,14 @@ export async function removeAccount(db: Db, qbConnectionId: string, accountId: s
   return db.accounts.countDocuments({ itemId: account.itemId, removedAt: null });
 }
 
-export async function markItemRemoved(db: Db, itemId: string): Promise<void> {
+export async function markItemRemoved(db: Db, itemId: string, opts: { keepToken?: boolean } = {}): Promise<void> {
   const now = new Date();
-  // The sealed token is overwritten: once an item is removed at Plaid the token
-  // is dead anyway, and nothing should be able to open it again.
-  await db.items.updateOne({ _id: itemId }, { $set: { removedAt: now, status: "revoked", sealedAccessToken: "removed", updatedAt: now } });
+  // The sealed token is overwritten once Plaid confirmed the removal (it is dead
+  // anyway). It is kept only when Plaid didn't confirm, so the removal can be retried.
+  await db.items.updateOne(
+    { _id: itemId },
+    { $set: { removedAt: now, status: "revoked", ...(opts.keepToken ? {} : { sealedAccessToken: "removed" }), updatedAt: now } },
+  );
   await db.accounts.updateMany({ itemId, removedAt: null }, { $set: { removedAt: now, updatedAt: now } });
 }
 
