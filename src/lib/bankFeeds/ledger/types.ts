@@ -86,7 +86,7 @@ export class LedgerError extends Error {
   constructor(
     message: string,
     readonly outcome: "definite" | "unknown",
-    readonly code: "reconnect" | "scope" | "permission" | "not_configured" | "validation" | "rate_limit" | "unavailable" = "validation",
+    readonly code: "reconnect" | "scope" | "permission" | "subscription" | "not_configured" | "validation" | "rate_limit" | "unavailable" = "validation",
   ) {
     super(message);
     this.name = "LedgerError";

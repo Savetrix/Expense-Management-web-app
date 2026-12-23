@@ -52,7 +52,7 @@ export const MAX_POST_BATCH = 100;
 const STALE_CLAIM_MS = 10 * 60_000;
 const POSTABLE: TxnDoc["status"][] = ["ready", "matched", "transfer"];
 /** These stop the whole batch: every other line would fail the same way. */
-const BATCH_STOPPERS = new Set(["reconnect", "scope", "permission", "not_configured", "rate_limit"]);
+const BATCH_STOPPERS = new Set(["reconnect", "scope", "permission", "subscription", "not_configured", "rate_limit"]);
 const DAY_MS = 86_400_000;
 
 const days = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / DAY_MS;
