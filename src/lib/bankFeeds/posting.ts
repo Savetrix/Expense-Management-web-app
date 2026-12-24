@@ -12,10 +12,11 @@
 // created) the next attempt gets a new key; after an unclear failure
 // (timeout, 5xx) the key is kept, so QuickBooks/Xero answer a retry with the
 // entry they already made instead of making a second one.
+import { tidyBankText } from "@/lib/bankText";
 import type { Db } from "./db";
 import { readLists } from "./companyLists";
 import { ledgerAccountFor } from "./ledgerMappings";
-import { LedgerError, parseLedgerInvoiceRef, type LedgerAccount, type LedgerAdapter, type LedgerContext, type Posting } from "./ledger/types";
+import { LedgerError, parseLedgerInvoiceRef, type LedgerAccount, type LedgerAdapter, type LedgerContext, type OpenInvoice, type Posting } from "./ledger/types";
 import type { PostingRecord, TxnDoc } from "./schema";
 import { logEvent } from "./store";
 import { toView, type BankTransactionView } from "./transactions";
@@ -29,6 +30,8 @@ export interface PostingServices {
   taxRates(): Promise<Map<string, number>>;
   /** The matched bill as it is in QuickBooks/Xero, or null when it isn't posted there yet. */
   bill(invoiceId: string): Promise<{ billId: string; vendorId: string } | null>;
+  /** The customer invoices still open in QuickBooks/Xero, read once per batch: a payment is checked against them before it is sent. */
+  openInvoices?(): Promise<OpenInvoice[]>;
   /** A fresh access token after QuickBooks/Xero refused the current one. */
   renewLedger?(): Promise<LedgerContext>;
   /**
@@ -60,11 +63,54 @@ const days = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - D
 
 class LineRefused extends Error {}
 
+const money = (cents: number) => (cents / 100).toFixed(2);
+
+/**
+ * What one customer payment pays, checked against the invoices open now (23 Dec):
+ *   every invoice is still open, from the one customer, in the bank account's currency;
+ *   several invoices: the bank amount pays them in full, to the cent;
+ *   one invoice: a part payment (the person confirmed it on screen), never more than is owed.
+ */
+async function invoicesToPay(
+  svc: PostingServices,
+  name: string,
+  ref: { invoiceIds: string[]; customerId: string },
+  amountCents: number,
+  currency: string | null,
+  bankName: string,
+): Promise<{ invoiceId: string; amount: number }[]> {
+  if (!svc.openInvoices) {
+    if (ref.invoiceIds.length > 1) throw new LineRefused(`The invoices couldn't be checked in ${name}. Try again in a few minutes.`);
+    return [{ invoiceId: ref.invoiceIds[0], amount: amountCents / 100 }];
+  }
+  const open = new Map((await svc.openInvoices()).map((i) => [i.invoiceId, i]));
+  const picked = ref.invoiceIds.map((id) => open.get(id));
+  if (picked.some((i) => !i)) throw new LineRefused(`An invoice on this match is paid already, or isn't open in ${name} any more. Undo the match and pick again.`);
+  const invoices = picked as OpenInvoice[];
+  if (invoices.some((i) => i.customerId !== ref.customerId)) throw new LineRefused("All the invoices in one payment must be from the same customer. Undo the match and pick again.");
+  const other = currency ? invoices.find((i) => i.currency && i.currency.toUpperCase() !== currency) : undefined;
+  if (other) {
+    throw new LineRefused(
+      `Invoice ${other.number ? `#${other.number} ` : ""}is in ${other.currency?.toUpperCase()}, but "${bankName}" is in ${currency}. A payment into this account is in ${currency}, so it can't pay that invoice. Record it in ${name}.`,
+    );
+  }
+  const owed = invoices.map((i) => Math.round(i.balance * 100));
+  const total = owed.reduce((a, b) => a + b, 0);
+  if (invoices.length > 1) {
+    if (total !== amountCents) throw new LineRefused(`The ${invoices.length} invoices add up to ${money(total)}, but this line is ${money(amountCents)}. Pick invoices that add up to the bank amount.`);
+    return invoices.map((i, n) => ({ invoiceId: i.invoiceId, amount: owed[n] / 100 }));
+  }
+  if (amountCents > total) {
+    throw new LineRefused(`This line is ${money(amountCents)}, more than the ${money(total)} still owed on invoice${invoices[0].number ? ` #${invoices[0].number}` : ""}. Record it in ${name}, or pick more invoices from this customer.`);
+  }
+  return [{ invoiceId: invoices[0].invoiceId, amount: amountCents / 100 }];
+}
+
 async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, LedgerAccount>, txn: TxnDoc): Promise<Posting> {
   const name = svc.ledger.provider === "xero" ? "Xero" : "QuickBooks";
   const amount = Math.abs(txn.amountCents) / 100;
   if (amount === 0) throw new LineRefused("A line of 0.00 can't be sent.");
-  const memo = txn.description || txn.merchantName || "Bank line";
+  const memo = tidyBankText(txn.description || txn.merchantName) || "Bank line";
 
   const bank = await ledgerAccountFor(db, txn.qbConnectionId, { accountId: txn.accountId, label: txn.accountLabel });
   if (!bank) throw new LineRefused(`Choose which bank account in ${name} "${txn.accountLabel}" posts to (Connected accounts).`);
@@ -98,7 +144,8 @@ async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, Led
     const invoice = parseLedgerInvoiceRef(txn.matchedInvoiceId);
     if (!invoice) throw new LineRefused("Money coming in pays a customer invoice, not a bill. Undo the match and pick the invoice.");
     if (bankAccount.isCard) throw new LineRefused(`A customer payment can't go into a card account in ${name}. Map "${txn.accountLabel}" to a bank account.`);
-    return { kind: "customerPayment", date: txn.date, amount, memo, currency, bankAccount, customerId: invoice.customerId, invoiceId: invoice.invoiceId };
+    const invoices = await invoicesToPay(svc, name, invoice, Math.abs(txn.amountCents), currency, bankAcct.name);
+    return { kind: "customerPayment", date: txn.date, amount, memo, currency, bankAccount, customerId: invoice.customerId, invoices };
   }
 
   if (txn.status === "matched") {

@@ -18,14 +18,16 @@ import { PicksExplained } from "@/components/v2/suggestions/PicksExplained";
 
 import { codingFor, codingLabel, picksFor, type Lookups } from "./coding";
 import { formatAmount } from "./format";
-import { customerInvoicesFor, dialogCandidates, isExactAmount, vendorAgrees } from "./matching";
+import { canAddCustomer, customerNotice } from "./customerBox";
+import { InvoiceMatchPicker } from "./InvoiceMatchPicker";
+import { dialogCandidates, isExactAmount, matchLabel, vendorAgrees } from "./matching";
 import { TransferModal } from "./TransferModal";
-import type { BankAccount, BankTransaction, InvoiceCandidate } from "./types";
+import type { BankAccount, BankTransaction, CustomersStatus, InvoiceCandidate } from "./types";
 import { AddVendorModalV2 } from "@/components/v2/vendors/AddVendorModalV2";
 import { suggestedVendorName } from "@/lib/suggestions/similar";
 import type { CustomerDto, LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
 
-import { bankLineGlChoices, lineCurrency, lineLedgerId, newVendorPatch, vendorFormDefaults } from "./glList";
+import { bankLineGlChoices, lineCurrency, lineLedgerId, MATCH_OPTION, newVendorPatch, vendorFormDefaults } from "./glList";
 
 /** Who the bill is from, to find it: the line's vendor, else ScanTrix's clean name for the payee. */
 function payBillSearch(txn: BankTransaction, lookups: Lookups): string {
@@ -60,7 +62,11 @@ interface TransactionModalProps {
   onUnlinkFound?: () => void;
   /** The Vendor / Customer box lists customers too (Saurabh, 21 Dec). */
   customers?: CustomerDto[];
+  customersStatus?: CustomersStatus;
+  onRetryCustomers?: () => void;
   onAddCustomer?: (name: string) => Promise<CustomerDto | null>;
+  /** Money in: records one payment against the ticked invoices of one customer (23 Dec). Absent: Match only saves. */
+  onMatchInvoices?: (ref: string) => void;
 }
 
 export const STATUS_LABEL: Record<BankTransaction["status"], string> = {
@@ -89,7 +95,10 @@ export function TransactionModal({
   homeCurrency = null,
   onRefreshAccounts,
   customers = [],
+  customersStatus = { state: "ready" },
+  onRetryCustomers,
   onAddCustomer,
+  onMatchInvoices,
 }: TransactionModalProps) {
   const [transferOpen, setTransferOpen] = useState(initialFocus === "transfer");
   // Accounts Payable picked: this line pays a bill, so the bill is picked below (a bill payment, no new expense).
@@ -112,8 +121,6 @@ export function TransactionModal({
   const glOptions = useMemo(() => glChoices.map(({ id, label }) => ({ id, label })), [glChoices]);
   const vendorOptions = useMemo(() => lookups.vendors.map((v) => ({ id: `v:${v._id}`, label: v.displayName, group: "Vendors" })), [lookups.vendors]);
   const customerOptions = useMemo(() => customers.map((c) => ({ id: `c:${c.id}`, label: c.name, group: "Customers" })), [customers]);
-  // A customer picked on money in: its open invoices in the GL account / Match box (Saurabh, 21 Dec).
-  const custInvoices = useMemo(() => (txn ? customerInvoicesFor(txn, invoices, closedBills ?? new Set(), []) : []), [txn, invoices, closedBills]);
   const taxOptions = useMemo(() => lookups.taxCodes.map((t) => ({ id: taxCodeId(t), label: taxCodeLabel(t) })), [lookups.taxCodes]);
 
   if (!txn) return null;
@@ -124,7 +131,11 @@ export function TransactionModal({
   const found = txn.posting?.found;
   const inactive = excluded || transfer || ready || Boolean(found);
   const candidates = txn.status === "review" ? (txn.ledgerCandidates ?? []) : [];
-  const matchedInvoice = invoices.find((c) => c.id === txn.matchedInvoiceId);
+  const matched = matchLabel(txn.matchedInvoiceId, new Map(invoices.map((c) => [c.id, c])));
+  // A customer on money in: the payment is matched to its invoices; GL and tax are for expenses (Saurabh, 23 Dec).
+  const customerPayment = moneyIn && Boolean(txn.customerId);
+  const showMatch = () => document.getElementById("txn-match")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const notice = customerNotice(customersStatus, providerName, onRetryCustomers);
   const coding = codingFor(txn);
   const suggestion = coding.suggestion;
   const linePicks = picksFor(txn, lookups);
@@ -298,7 +309,7 @@ export function TransactionModal({
           )}
 
           {!inactive && (
-            <section className="flex flex-col gap-[var(--space-sm)]">
+            <section id="txn-match" className="flex scroll-mt-4 flex-col gap-[var(--space-sm)]">
               <h3 className="text-body font-bold text-content-primary">
                 {payBill ? "Pay a bill" : `Match to a ${doc}`}
               </h3>
@@ -313,12 +324,18 @@ export function TransactionModal({
                   )}
                 </p>
               )}
-              {matchedInvoice && (
-                <p className="text-body-sm text-content-secondary">
-                  Matched to {matchedInvoice.vendor} {matchedInvoice.number}.
-                </p>
-              )}
-              {invoices.length === 0 ? (
+              {matched && <p className="text-body-sm text-content-secondary">Matched to {matched}.</p>}
+              {moneyIn && !payBill ? (
+                <InvoiceMatchPicker
+                  txn={txn}
+                  invoices={invoices}
+                  closed={closedBills ?? new Set()}
+                  customers={customers}
+                  bankCurrency={lineCurrency(txn, { bankAccounts, named, chart, homeCurrency })}
+                  providerName={providerName}
+                  onMatch={(ref) => (onMatchInvoices ? onMatchInvoices(ref) : onUpdate(txn.id, { status: "matched", matchedInvoiceId: ref }))}
+                />
+              ) : invoices.length === 0 ? (
                 <p className="text-body-sm text-content-secondary">
                   No {doc}s available to match yet.
                 </p>
@@ -481,7 +498,9 @@ export function TransactionModal({
                   if (raw.startsWith("c:")) {
                     const cu = customers.find((x) => x.id === raw.slice(2));
                     if (cu) setPayee(cu.name);
-                    onUpdate(txn.id, { customerId: raw.slice(2), vendorId: undefined, payee: cu?.name });
+                    // Money in from a customer is matched to its invoices: a GL account or tax filled in before goes (23 Dec).
+                    onUpdate(txn.id, { customerId: raw.slice(2), vendorId: undefined, payee: cu?.name, ...(txn.amount > 0 ? { categoryId: undefined, taxCodeId: undefined } : {}) });
+                    if (txn.amount > 0) showMatch();
                     return;
                   }
                   const id = raw.startsWith("v:") ? raw.slice(2) : "";
@@ -499,11 +518,13 @@ export function TransactionModal({
                 clearLabel="No vendor or customer"
                 placeholder="Vendor / Customer"
                 uiSize="md"
+                notice={notice}
                 // One box, like the invoice screen (Saurabh, 18 Nov).
                 suggestedNew={newVendorName}
                 onAddNew={(name) => setAddingVendor(name || newVendorName)}
+                // No "Add as new customer" while the list isn't there: it would add a duplicate in QuickBooks.
                 secondAdd={
-                  onAddCustomer
+                  onAddCustomer && canAddCustomer(customersStatus)
                     ? {
                         noun: "customer",
                         onAdd: (name) => {
@@ -517,24 +538,22 @@ export function TransactionModal({
                     : undefined
                 }
               />
+              {customerPayment ? (
+                <p className="rounded-md border border-border bg-surface-alt p-[var(--space-sm)] text-body-sm text-content-secondary">
+                  Money from a customer pays its invoice, so it is matched above, not coded to an account. Clear the customer to code it to an account
+                  instead.
+                </p>
+              ) : (
+              <>
               <CreatableCombobox
-                options={
-                  custInvoices.length > 0
-                    ? [
-                        ...custInvoices.map((inv) => ({ id: inv.id, label: `Invoice ${inv.number ? `#${inv.number}` : ""} · ${inv.date} · ${formatAmount(inv.total ?? 0)}`, group: "Open invoices" })),
-                        ...glOptions.map((o) => ({ ...o, group: "GL accounts" })),
-                      ]
-                    : glOptions
-                }
+                options={moneyIn ? [{ id: MATCH_OPTION, label: "Match to an invoice", group: "Match" }, ...glOptions.map((o) => ({ ...o, group: "GL accounts" }))] : glOptions}
                 noun="GL account"
                 ariaLabel="GL account / Match"
-                value={custInvoices.some((inv) => inv.id === pickedInvoice) ? pickedInvoice : (txn.categoryId ?? "")}
+                value={txn.categoryId ?? ""}
                 onSelect={(id) => {
-                  // An invoice: picked in the Match list below, where Match records the payment.
-                  if (id.startsWith("ledgerinv:")) {
-                    const inv = custInvoices.find((x) => x.id === id);
-                    setPickedInvoice(id);
-                    setSearch(inv?.number || inv?.vendor || "");
+                  // "Match to an invoice", or Accounts Receivable: the payment is matched to the invoice above (23 Dec).
+                  if (id === MATCH_OPTION || (moneyIn && glChoices.find((c) => c.id === id)?.kind === "receivable")) {
+                    showMatch();
                     return;
                   }
                   if (id && glChoices.find((c) => c.id === id)?.kind === "payable") {
@@ -586,6 +605,8 @@ export function TransactionModal({
                   Post
                 </Button>
               </div>
+              </>
+              )}
             </section>
           )}
         </div>

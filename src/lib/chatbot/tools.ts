@@ -31,6 +31,7 @@ import {
   listBankAccounts,
   markBankLineTransfer,
   matchBankLineToBill,
+  type MatchArgs,
   notATransfer,
   readStatementRows,
   requestReceipt,
@@ -1350,7 +1351,7 @@ async function runTool(name: string, args: Record<string, unknown>, accessToken:
     case "restore_bank_line":
       return await restoreBankLine(accessToken, qbConnectionId, args as { transactionId: string });
     case "match_bank_line_to_bill":
-      return await matchBankLineToBill(accessToken, qbConnectionId, args as { transactionId: string; billId: string }, invoices);
+      return await matchBankLineToBill(accessToken, qbConnectionId, args as unknown as MatchArgs, invoices);
     case "mark_bank_line_transfer":
       return await markBankLineTransfer(accessToken, qbConnectionId, args as unknown as TransferArgs);
     case "not_a_transfer":

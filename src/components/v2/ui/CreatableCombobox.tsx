@@ -57,6 +57,8 @@ interface CreatableComboboxProps {
   footerAction?: { label: string; onClick: () => void };
   /** A second add row under the first, for a list that holds two kinds ("Add as new customer"). */
   secondAdd?: { noun: string; onAdd: (name: string) => void };
+  /** A line at the top of the list that says why part of it is missing ("Customers couldn't be loaded"), with an optional action. */
+  notice?: { text: string; action?: { label: string; onClick: () => void } };
 }
 
 export interface ComboboxPick {
@@ -101,6 +103,7 @@ export function CreatableCombobox({
   suggestedNew,
   footerAction,
   secondAdd,
+  notice,
 }: CreatableComboboxProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -164,7 +167,8 @@ export function CreatableCombobox({
   const place = () => {
     const r = rootRef.current?.getBoundingClientRect();
     if (!r) return;
-    const width = Math.min(Math.max(r.width, 240), window.innerWidth - 16);
+    // 280: "Add "Saurabh Kalpasi" as new customer" was cut off at 240 (23 Dec).
+    const width = Math.min(Math.max(r.width, 280), window.innerWidth - 16);
     // Kept on screen: a field on the right of a phone screen would push it off the edge.
     const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
     // Open upward when the list (max 224px) would run off the bottom of the screen.
@@ -292,6 +296,23 @@ export function CreatableCombobox({
           style={floating && anchor ? { position: "fixed", top: anchor.top, bottom: anchor.bottom, left: anchor.left, width: anchor.width } : undefined}
           className={`${floating ? "z-[60]" : "absolute left-0 right-0 z-50 mt-1"} max-h-56 overflow-y-auto rounded-md border border-border bg-surface py-1 shadow-lg`}
         >
+          {notice && (
+            <li className="border-b border-border bg-status-warning-bg px-[var(--space-sm)] py-[var(--space-xs)] text-caption text-content-primary" onMouseDown={(e) => e.preventDefault()}>
+              {notice.text}
+              {notice.action && (
+                <button
+                  type="button"
+                  className="ml-1 font-semibold text-accent underline"
+                  onClick={() => {
+                    close();
+                    notice.action?.onClick();
+                  }}
+                >
+                  {notice.action.label}
+                </button>
+              )}
+            </li>
+          )}
           {showAddRow && (
             <li
               role="option"
@@ -299,12 +320,12 @@ export function CreatableCombobox({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(0)}
               onMouseMove={(e) => (e.movementX || e.movementY) && setActive(0)}
-              className={`flex cursor-pointer items-center gap-[var(--space-xs)] border-b border-border px-[var(--space-sm)] py-[var(--space-xs)] text-caption font-bold text-accent ${
+              className={`flex cursor-pointer items-start gap-[var(--space-xs)] border-b border-border px-[var(--space-sm)] py-[var(--space-xs)] text-caption font-bold text-accent ${
                 active === 0 ? "bg-surface-alt" : ""
               }`}
             >
-              <Plus size={12} strokeWidth={2.25} className="shrink-0" />
-              <span className="truncate">{addLabel}</span>
+              <Plus size={12} strokeWidth={2.25} className="mt-0.5 shrink-0" />
+              <span className="min-w-0 break-words">{addLabel}</span>
             </li>
           )}
           {showAddRow && secondAdd && (
@@ -314,12 +335,12 @@ export function CreatableCombobox({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(1)}
               onMouseMove={(e) => (e.movementX || e.movementY) && setActive(1)}
-              className={`flex cursor-pointer items-center gap-[var(--space-xs)] border-b border-border px-[var(--space-sm)] py-[var(--space-xs)] text-caption font-bold text-accent ${
+              className={`flex cursor-pointer items-start gap-[var(--space-xs)] border-b border-border px-[var(--space-sm)] py-[var(--space-xs)] text-caption font-bold text-accent ${
                 active === 1 ? "bg-surface-alt" : ""
               }`}
             >
-              <Plus size={12} strokeWidth={2.25} className="shrink-0" />
-              <span className="truncate">{secondAddLabel}</span>
+              <Plus size={12} strokeWidth={2.25} className="mt-0.5 shrink-0" />
+              <span className="min-w-0 break-words">{secondAddLabel}</span>
             </li>
           )}
           {showClearRow && (

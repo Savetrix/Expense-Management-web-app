@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { Filter } from "mongodb";
 
 import type { Db } from "./db";
+import { matchParts, parseLedgerInvoiceRef } from "./ledger/types";
 import type { FoundEntry, TxnDoc, TxnStatus } from "./schema";
 import { logEvent } from "./store";
 import { linkPayeeToVendor, payeeKey } from "./suggest";
@@ -95,7 +96,8 @@ export function toView(r: TxnDoc): BankTransactionView {
     payee: r.payee ?? undefined,
     merchantName: tidyBankText(r.merchantName ?? r.counterpartyName) || undefined,
     bankCategory: r.categoryDetailed ?? r.categoryPrimary ?? undefined,
-    suggestion: r.suggestion ?? undefined,
+    // A reason saved before 23 Dec can still name "SAURABH KALPASI ()".
+    suggestion: r.suggestion && typeof (r.suggestion as { reason?: unknown }).reason === "string" ? { ...r.suggestion, reason: tidyBankText((r.suggestion as { reason: string }).reason) } : (r.suggestion ?? undefined),
     postingStatus: r.postingStatus ?? undefined,
     posting: r.posting
       ? {
@@ -202,7 +204,9 @@ export function readPatch(body: Record<string, unknown>): DecisionPatch | string
     if (!STATUSES.includes(body.status as TxnStatus)) return "Unknown status.";
     patch.status = body.status as TxnStatus;
   }
-  patch.matchedInvoiceId = str(body.matchedInvoiceId, 100);
+  // Up to 1,100: a match to several customer invoices names each one (ledgerinv:…, 23 Dec).
+  patch.matchedInvoiceId = str(body.matchedInvoiceId, 1100);
+  if (patch.matchedInvoiceId?.startsWith("ledgerinv:") && !parseLedgerInvoiceRef(patch.matchedInvoiceId)) return "Pick up to 25 invoices from one customer.";
   patch.transferLabel = str(body.transferAccount);
   patch.transferAccountId = str(body.transferAccountId, 64);
   if (patch.transferAccountId && !/^[0-9a-f-]{36}$/i.test(patch.transferAccountId)) return "Unknown account.";
@@ -283,15 +287,18 @@ export async function decide(
     if (exists === 0) return { ok: false, status: 400, error: "Unknown account." };
   }
   if (next.status === "matched" && next.matchedInvoiceId) {
-    // One bank line per bill: a bill already matched to another line is not offered twice.
-    const taken = await db.txns.countDocuments({
-      qbConnectionId: args.qbConnectionId,
-      matchedInvoiceId: next.matchedInvoiceId,
-      _id: { $ne: args.id },
-      status: "matched",
-      removedAt: null,
-    });
-    if (taken > 0) return { ok: false, status: 409, error: "That bill is already matched to another bank line." };
+    // One bank line per bill or invoice: one already matched to another line is not offered twice.
+    const invoiceMatch = next.matchedInvoiceId.startsWith("ledgerinv:");
+    const others = await db.txns
+      .find(
+        { qbConnectionId: args.qbConnectionId, matchedInvoiceId: invoiceMatch ? { $regex: "^ledgerinv:" } : next.matchedInvoiceId, _id: { $ne: args.id }, status: "matched", removedAt: null },
+        { projection: { matchedInvoiceId: 1 } },
+      )
+      .toArray();
+    const mine = new Set(matchParts(next.matchedInvoiceId));
+    if (others.some((o) => matchParts(o.matchedInvoiceId ?? "").some((p) => mine.has(p)))) {
+      return { ok: false, status: 409, error: invoiceMatch ? "That invoice is already matched to another bank line." : "That bill is already matched to another bank line." };
+    }
   }
 
   const set: Partial<TxnDoc> = {};

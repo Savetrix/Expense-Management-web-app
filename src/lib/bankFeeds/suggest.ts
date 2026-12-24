@@ -27,6 +27,7 @@
 // dropdown and "How ScanTrix decided". Once a person picks a vendor for a
 // payee, the payee is linked to that vendor (payee_links), and later lines
 // from that payee get that vendor.
+import { tidyBankText } from "@/lib/bankText";
 import type { AnyBulkWriteOperation } from "mongodb";
 
 import { payeeKey, type AutoClassification } from "@/lib/suggestions/match";
@@ -520,7 +521,7 @@ export async function refreshSuggestions(
   const withAi = (c: TxnDoc, link: PayeeLinkDoc | null, found: Suggestion): Suggestion => {
     const rec = c.aiPick;
     if (!rec || rec.status !== "ok" || !aiAllowed || !needsAi(found)) return found;
-    const subject = (c.merchantName ?? c.counterpartyName ?? c.description).trim() || "this payee";
+    const subject = tidyBankText(c.merchantName ?? c.counterpartyName ?? c.description) || "this payee";
     const aiPicks = aiPicksFrom(rec, aiAllowed, subject, c.categoryDetailed);
     if (aiPicks.length === 0) return found;
     // Step 3 below Medium is weak: the AI's first pick leads, then step 3's and
@@ -598,7 +599,8 @@ export async function refreshSuggestions(
       continue;
     }
     const key = c.payeeKey ?? "";
-    const label = (c.merchantName ?? c.counterpartyName ?? c.description).trim() || "this payee";
+    // Shown in the reason: "SAURABH KALPASI ()" read as a fault (23 Dec).
+    const label = tidyBankText(c.merchantName ?? c.counterpartyName ?? c.description) || "this payee";
     const facts = { date: c.date, amountCents: c.amountCents, description: c.description, payeeLabel: label };
     // A new line from sync has no key in memory yet; the bulk write above gave it one.
     const lineKey = c.payeeKey ?? payeeKey(c.merchantName ?? c.counterpartyName, c.description);

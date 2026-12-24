@@ -56,6 +56,38 @@ export function buildXeroRequest(posting: Posting, idempotencyKey: string): { co
       };
     }
     case "customerPayment":
+      // Several invoices of one customer: one batch deposit, so the bank shows one entry (23 Dec).
+      if (posting.invoices.length > 1) {
+        return {
+          collection: "BatchPayments",
+          idField: "BatchPaymentID",
+          request: {
+            method: "PUT",
+            path: "/BatchPayments",
+            headers,
+            body: {
+              BatchPayments: [
+                {
+                  Account: { AccountID: posting.bankAccount.id },
+                  Date: posting.date,
+                  Reference: reference,
+                  Payments: posting.invoices.map((i) => ({ Invoice: { InvoiceID: i.invoiceId }, Amount: round2(i.amount) })),
+                },
+              ],
+            },
+          },
+        };
+      }
+      return {
+        collection: "Payments",
+        idField: "PaymentID",
+        request: {
+          method: "PUT",
+          path: "/Payments",
+          headers,
+          body: { Payments: [{ Invoice: { InvoiceID: posting.invoices[0].invoiceId }, Account: { AccountID: posting.bankAccount.id }, Date: posting.date, Amount: round2(posting.amount), Reference: reference }] },
+        },
+      };
     case "billPayment":
       return {
         collection: "Payments",
@@ -64,7 +96,7 @@ export function buildXeroRequest(posting: Posting, idempotencyKey: string): { co
           method: "PUT",
           path: "/Payments",
           headers,
-          body: { Payments: [{ Invoice: { InvoiceID: posting.kind === "billPayment" ? posting.billId : posting.invoiceId }, Account: { AccountID: posting.bankAccount.id }, Date: posting.date, Amount: round2(posting.amount), Reference: reference }] },
+          body: { Payments: [{ Invoice: { InvoiceID: posting.billId }, Account: { AccountID: posting.bankAccount.id }, Date: posting.date, Amount: round2(posting.amount), Reference: reference }] },
         },
       };
     case "transfer":
@@ -307,12 +339,12 @@ export const xero: LedgerAdapter = {
     return out;
   },
 
+  // Every open sales invoice, whatever its date: a customer's old invoice is shown too (23 Dec).
   async openInvoices(ctx) {
-    const since = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
     const out: OpenInvoice[] = [];
     for (let page = 1; page <= 10; page++) {
       const data = await call(ctx, buildXeroOpenInvoicesRequest(page));
-      out.push(...openInvoicesFromXeroAnswer(data).filter((i) => !i.date || i.date >= since));
+      out.push(...openInvoicesFromXeroAnswer(data));
       if (((data.Invoices as unknown[] | undefined) ?? []).length < 100) break;
     }
     return out;

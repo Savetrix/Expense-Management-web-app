@@ -13,10 +13,15 @@ import type { BankAccount, BankTransaction } from "./types";
 
 export type GlKind = LedgerAccountDto["kind"];
 
+/** The GL box's "Match to an invoice" row on money in: it opens the match screen (23 Dec). */
+export const MATCH_OPTION = "__match__";
+
 export interface GlChoice {
   id: string;
   label: string;
   kind: GlKind;
+  /** The account type in QuickBooks/Xero ("Equity", "CURRLIAB"…), to order money-in choices. */
+  type?: string;
 }
 
 /** The backend's account type ("Bank", "BANK", "Credit Card"…) as a kind. */
@@ -38,9 +43,9 @@ const shown = (name: string) => name.split(":").map((p) => p.trim()).join(" › 
  * The GL list for one bank line: the full chart of accounts from
  * QuickBooks/Xero (active accounts only; sub-accounts sorted under their
  * parent), without Bank-type accounts and without the account this line
- * itself belongs to. Accounts Receivable is left out too: ScanTrix doesn't
- * record customer payments, and Xero refuses it on a bank line. Money in lists
- * income accounts first.
+ * itself belongs to. Money out leaves Accounts Receivable out. Money in lists
+ * income first, then liabilities and equity ("Due to Shareholders"), then
+ * Accounts Receivable, which opens the invoice match (Saurabh, 23 Dec).
  *
  * When this server can't read the chart (no token route), the backend's own
  * list is used, still without Bank-type accounts. It has no Accounts Payable.
@@ -49,14 +54,20 @@ export function bankLineGlChoices(args: { chart: readonly LedgerAccountDto[]; ba
   const { chart, backendGl, lineLedgerId, moneyIn } = args;
   const choices: GlChoice[] =
     chart.length > 0
-      ? chart.map((a) => ({ id: a.id, label: shown(a.name), kind: a.kind }))
-      : backendGl.filter((a) => !a.isDeleted).map((a) => ({ id: a.qbAccountId, label: shown(a.name), kind: kindOfType(a.accountType) }));
+      ? chart.map((a) => ({ id: a.id, label: shown(a.name), kind: a.kind, type: a.type }))
+      : backendGl.filter((a) => !a.isDeleted).map((a) => ({ id: a.qbAccountId, label: shown(a.name), kind: kindOfType(a.accountType), type: a.accountType }));
   const allowed = choices
-    .filter((c) => c.kind !== "bank" && c.kind !== "receivable" && c.id !== lineLedgerId)
-    .map((c) => (c.kind === "payable" ? { ...c, label: `${c.label} (pay a bill)` } : c))
+    .filter((c) => c.kind !== "bank" && (moneyIn || c.kind !== "receivable") && c.id !== lineLedgerId)
+    .map((c) => (c.kind === "payable" ? { ...c, label: `${c.label} (pay a bill)` } : c.kind === "receivable" ? { ...c, label: `${c.label} (match an invoice)` } : c))
     .sort((a, b) => a.label.localeCompare(b.label));
   if (!moneyIn) return allowed;
-  return [...allowed.filter((c) => c.kind === "income"), ...allowed.filter((c) => c.kind !== "income")];
+  const owed = (c: GlChoice) => c.kind === "other" && /liab|equity/i.test(c.type ?? "");
+  return [
+    ...allowed.filter((c) => c.kind === "income"),
+    ...allowed.filter(owed),
+    ...allowed.filter((c) => c.kind === "receivable"),
+    ...allowed.filter((c) => c.kind !== "income" && c.kind !== "receivable" && !owed(c)),
+  ];
 }
 
 /** The account in QuickBooks/Xero this line's bank account is mapped to (Connected accounts), if any. */

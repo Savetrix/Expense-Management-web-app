@@ -165,7 +165,8 @@ export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRate
             TxnDate: posting.date,
             PrivateNote: note,
             DepositToAccountRef: { value: posting.bankAccount.id },
-            Line: [{ Amount: amount, LinkedTxn: [{ TxnId: posting.invoiceId, TxnType: "Invoice" }] }],
+            // One payment, one line per invoice it pays (several invoices of one customer, 23 Dec).
+            Line: posting.invoices.map((i) => ({ Amount: round2(i.amount), LinkedTxn: [{ TxnId: i.invoiceId, TxnType: "Invoice" }] })),
           },
         },
       };
@@ -287,9 +288,14 @@ export function buildQbOpenBillsQuery(since: string, start = 1): LedgerRequest {
   return { method: "GET", path: "/query", query: { query: `select * from Bill where TxnDate >= '${since}' STARTPOSITION ${start} MAXRESULTS ${ENTRY_PAGE}` } };
 }
 
-export function buildQbOpenInvoicesQuery(since: string, start = 1): LedgerRequest {
-  if (!ISO_DATE.test(since)) throw new Error("Dates must be YYYY-MM-DD.");
-  return { method: "GET", path: "/query", query: { query: `select * from Invoice where TxnDate >= '${since}' STARTPOSITION ${start} MAXRESULTS ${ENTRY_PAGE}` } };
+/**
+ * Pure: one page of invoices with money still owed, whatever their date (a customer's
+ * old open invoice is shown too, 23 Dec). With `since`, the older date-limited read.
+ */
+export function buildQbOpenInvoicesQuery(since: string | null, start = 1): LedgerRequest {
+  if (since !== null && !ISO_DATE.test(since)) throw new Error("Dates must be YYYY-MM-DD.");
+  const where = since === null ? "Balance > '0'" : `TxnDate >= '${since}'`;
+  return { method: "GET", path: "/query", query: { query: `select * from Invoice where ${where} STARTPOSITION ${start} MAXRESULTS ${ENTRY_PAGE}` } };
 }
 
 /** Pure: the customer invoices in a query answer with something left to pay. */
@@ -305,6 +311,11 @@ export function openInvoicesFromQbAnswer(data: Record<string, unknown>): OpenInv
       balance: i.Balance as number,
       currency: i.CurrencyRef?.value ?? null,
     }));
+}
+
+/** Pure: one page of active customers. All fields: the field list sent before 23 Dec never ran against a connected company, and his list came back empty. */
+export function buildQbCustomersQuery(start = 1): LedgerRequest {
+  return { method: "GET", path: "/query", query: { query: `select * from Customer where Active = true STARTPOSITION ${start} MAXRESULTS ${ENTRY_PAGE}` } };
 }
 
 /** Pure: the active customers in a query answer. */
@@ -606,20 +617,28 @@ export const quickbooks: LedgerAdapter = {
   },
 
   async openInvoices(ctx) {
-    const since = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
-    const out: OpenInvoice[] = [];
-    for (let page = 0; page < ENTRY_MAX_PAGES; page++) {
-      const data = await call(ctx, buildQbOpenInvoicesQuery(since, page * ENTRY_PAGE + 1));
-      out.push(...openInvoicesFromQbAnswer(data));
-      if (rowsOf(data, "Invoice").length < ENTRY_PAGE) break;
+    const read = async (since: string | null) => {
+      const out: OpenInvoice[] = [];
+      for (let page = 0; page < ENTRY_MAX_PAGES; page++) {
+        const data = await call(ctx, buildQbOpenInvoicesQuery(since, page * ENTRY_PAGE + 1));
+        out.push(...openInvoicesFromQbAnswer(data));
+        if (rowsOf(data, "Invoice").length < ENTRY_PAGE) break;
+      }
+      return out;
+    };
+    try {
+      return await read(null);
+    } catch (error) {
+      // A company that refuses the Balance filter still gets the last year's invoices, as before.
+      if (!(error instanceof LedgerError && error.code === "validation")) throw error;
+      return read(new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10));
     }
-    return out;
   },
 
   async customers(ctx) {
     const out: LedgerCustomer[] = [];
     for (let page = 0; page < ENTRY_MAX_PAGES; page++) {
-      const data = await call(ctx, { method: "GET", path: "/query", query: { query: `select Id, DisplayName, CurrencyRef from Customer where Active = true STARTPOSITION ${page * ENTRY_PAGE + 1} MAXRESULTS ${ENTRY_PAGE}` } });
+      const data = await call(ctx, buildQbCustomersQuery(page * ENTRY_PAGE + 1));
       out.push(...customersFromQbAnswer(data));
       if (rowsOf(data, "Customer").length < ENTRY_PAGE) break;
     }

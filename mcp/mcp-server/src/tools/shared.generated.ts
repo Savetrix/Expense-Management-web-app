@@ -108,7 +108,7 @@ export const SHARED_TOOLS: SharedTool[] = [
   {
     "name": "match_bank_line_to_bill",
     "title": "Match bank line to bill",
-    "description": "Match a bank line to what it paid, then send it to the accounting software, as the bank screen's Match does. Money out pays a bill: billId comes from savetrix_get_bank_line's billsItMayPay. Money in pays a customer invoice: billId is the invoiceId from savetrix_get_bank_line's invoicesItMayPay, sent as the customer's payment. The person sees what will change and says yes first. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
+    "description": "Match a bank line to what it paid, then send it to the accounting software, as the bank screen's Match does. Money out pays a bill: billId comes from savetrix_get_bank_line's billsItMayPay. Money in pays customer invoices: give the invoiceIds from savetrix_get_bank_line's invoicesItMayPay, all from one customer, adding up to the bank amount (one invoice may be paid in part); it is sent as one payment from that customer. The person sees what will change and says yes first. First call it without confirmationToken: ScanTrix answers with a preview of what will change. Show the preview to the person word for word and, only after their yes, call it again with exactly the same arguments plus that confirmationToken.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -118,7 +118,14 @@ export const SHARED_TOOLS: SharedTool[] = [
         },
         "billId": {
           "type": "string",
-          "description": "The billId from savetrix_get_bank_line's billsItMayPay, or for money in the invoiceId from its invoicesItMayPay."
+          "description": "Money out: the billId from savetrix_get_bank_line's billsItMayPay."
+        },
+        "invoiceIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Money in: one or more invoiceIds from savetrix_get_bank_line's invoicesItMayPay, all from the same customer (up to 25)."
         },
         "confirmationToken": {
           "type": "string",
@@ -126,8 +133,7 @@ export const SHARED_TOOLS: SharedTool[] = [
         }
       },
       "required": [
-        "transactionId",
-        "billId"
+        "transactionId"
       ]
     },
     "write": true,

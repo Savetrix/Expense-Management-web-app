@@ -115,4 +115,10 @@ export interface InvoiceCandidate {
   /** The bill's own GL account and tax code, to show where a match goes. */
   glAccountId?: string | null;
   taxCodeId?: string | null;
+  /** Customer invoices: who owes it, and its currency (a payment is in the bank account's currency, 23 Dec). */
+  customerId?: string;
+  currency?: string | null;
 }
+
+/** Whether the customer list has loaded: the Vendor / Customer box says so when it hasn't (23 Dec). */
+export type CustomersStatus = { state: "loading" | "ready"; message?: undefined } | { state: "failed"; message: string };
