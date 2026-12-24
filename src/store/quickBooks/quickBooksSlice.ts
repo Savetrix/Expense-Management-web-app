@@ -212,11 +212,11 @@ const quickBooksSlice = createSlice({
       })
       .addCase(getMyQBConnections.rejected, (state, action) => {
         state.statusLoading = false;
-        state.connectionsLoaded = true;
         const payload = action.payload as { message?: string; statusCode?: number } | undefined;
         const statusCode = payload?.statusCode;
         // 400/404 = no connection exists yet
         if (statusCode === 400 || statusCode === 404) {
+          state.connectionsLoaded = true;
           state.connected = false;
           state.realmId = "";
           state.qbConnectionId = "";
@@ -224,8 +224,9 @@ const quickBooksSlice = createSlice({
           state.statusError = null;
           state.connections = [];
         } else {
-          // A transient failure keeps the last known list rather than
-          // briefly showing every screen's "no company" state.
+          // A transient failure (429, 5xx, network) keeps the last known list
+          // and leaves connectionsLoaded as it was, so a first load that
+          // failed is retried by AppShell instead of showing "no company".
           state.statusError = payload?.message || "Failed to fetch accounting connections";
         }
       });

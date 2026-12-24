@@ -123,10 +123,12 @@ export function BankTransactionsContentV2() {
 
   // Bills are only needed for matching; load them if nothing is cached yet.
   const noInvoices = pendingInvoices.length + autoPostedInvoices.length + manualPostedInvoices.length === 0 && invoices.length === 0;
+  // Waits for the company: without X-QB-Id the request is a 400 (O6).
   useEffect(() => {
-    if (noInvoices && !loading) dispatch(getInvoices());
+    if (qbConnectionId && noInvoices && !loading) dispatch(getInvoices());
+    // Once per company; getInvoices de-duplicates a request already in flight.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [qbConnectionId]);
 
   // Bank accounts belong to the company picked in the header: reload on switch.
   useEffect(() => {
