@@ -5,7 +5,7 @@ import type { PostingServices } from "../posting";
 
 import { getLedgerContext, postedBill, taxRates, vendorExternalIds } from "./backend";
 import { quickbooks } from "./quickbooks";
-import { LedgerError, parseLedgerBillRef, type LedgerAdapter, type LedgerProvider } from "./types";
+import { LedgerError, parseLedgerBillRef, type LedgerAdapter, type LedgerProvider, type OpenInvoice } from "./types";
 import { xero } from "./xero";
 
 export function adapterFor(provider: LedgerProvider): LedgerAdapter {
@@ -17,6 +17,7 @@ export async function postingServices(userToken: string, qbConnectionId: string)
   let vendors: Promise<Map<string, string>> | null = null;
   let rates: Promise<Map<string, number>> | null = null;
   let taxNeeded: Promise<boolean> | null = null;
+  let invoices: Promise<OpenInvoice[]> | null = null;
   const adapter = adapterFor(ledger.provider);
   return {
     ledger,
@@ -31,6 +32,7 @@ export async function postingServices(userToken: string, qbConnectionId: string)
             )
           : Promise.resolve(false)),
     vendorIds: () => (vendors ??= vendorExternalIds(userToken, qbConnectionId)),
+    openInvoices: adapter.openInvoices ? () => (invoices ??= (adapter.openInvoices as NonNullable<LedgerAdapter["openInvoices"]>)(ledger)) : undefined,
     taxRates: () => (rates ??= taxRates(userToken, qbConnectionId)),
     // A bill entered only in QuickBooks/Xero carries its own ids; a ScanTrix bill is looked up.
     bill: async (invoiceId) => parseLedgerBillRef(invoiceId) ?? postedBill(userToken, qbConnectionId, invoiceId),

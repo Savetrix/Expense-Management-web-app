@@ -54,7 +54,7 @@ import { vendorNameKey } from "./lineCoding";
 import { confirmThenPost } from "./postWarning";
 import { findTransferPairs, pairPatches, type TransferPair } from "./transferPairs";
 import { ledgerBlock, TransactionsTab } from "./TransactionsTab";
-import type { BankAccount, BankTransaction } from "./types";
+import type { BankAccount, BankTransaction, CustomersStatus } from "./types";
 
 type Tab = "transactions" | "accounts" | "requests";
 
@@ -144,7 +144,13 @@ export function BankTransactionsContentV2() {
   // The chart of accounts in QuickBooks/Xero: bank accounts to map to, income
   // accounts for money coming in, and whether sending works at all.
   useEffect(() => {
-    if (qbConnectionId && canPost) dispatch(fetchLedgerAccounts());
+    if (!qbConnectionId || !canPost) return;
+    let timer: number | undefined;
+    // One quiet retry of a failure that isn't "reconnect": a lost first call left only the backend's expense accounts all visit (23 Dec).
+    void dispatch(fetchLedgerAccounts()).then((r) => {
+      if (fetchLedgerAccounts.rejected.match(r) && !r.payload?.reason) timer = window.setTimeout(() => dispatch(fetchLedgerAccounts()), 3000);
+    });
+    return () => window.clearTimeout(timer);
   }, [dispatch, qbConnectionId, canPost]);
 
   const sendLines = async (ids: string[]) => {
@@ -212,17 +218,35 @@ export function BankTransactionsContentV2() {
   );
   // The Payee box on money in lists customers (#56); a new one is added in QuickBooks/Xero.
   const [customers, setCustomers] = useState<CustomerDto[]>([]);
+  // Read when the page opens, retried once by itself and then from the box. A failure is
+  // said in the box (23 Dec): the list was silently empty, so only "Add as new customer"
+  // was left, which makes duplicates in QuickBooks.
+  const [customersTry, setCustomersTry] = useState(0);
+  const customersKey = `${qbConnectionId}:${customersTry}`;
+  const [customersResult, setCustomersResult] = useState<{ key: string; failed: string | null } | null>(null);
+  const customersStatus: CustomersStatus = customersResult?.key !== customersKey ? { state: "loading" } : customersResult.failed !== null ? { state: "failed", message: customersResult.failed } : { state: "ready" };
   useEffect(() => {
     setCustomers([]);
     if (!qbConnectionId || !canPost) return;
     let cancelled = false;
-    void dispatch(fetchCustomers()).then((r) => {
-      if (!cancelled && fetchCustomers.fulfilled.match(r)) setCustomers(r.payload);
-    });
+    let timer: number | undefined;
+    const read = (attempt: number) => {
+      void dispatch(fetchCustomers()).then((r) => {
+        if (cancelled) return;
+        if (fetchCustomers.fulfilled.match(r)) {
+          setCustomers(r.payload);
+          setCustomersResult({ key: customersKey, failed: null });
+        } else if (attempt === 0 && !r.payload?.reason) timer = window.setTimeout(() => read(1), 3000);
+        else setCustomersResult({ key: customersKey, failed: r.payload?.message ?? `Customers couldn't be loaded from ${provider.name}.` });
+      });
+    };
+    read(0);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [dispatch, qbConnectionId, canPost]);
+  }, [dispatch, qbConnectionId, canPost, customersKey, provider.name]);
+  const retryCustomers = () => setCustomersTry((n) => n + 1);
   const addCustomer = async (name: string): Promise<CustomerDto | null> => {
     const r = await dispatch(createCustomer(name));
     if (!createCustomer.fulfilled.match(r)) {
@@ -357,6 +381,8 @@ export function BankTransactionsContentV2() {
       picked.map((x) => ({ txn: x.txn, patch: { status: "matched" as const, matchedInvoiceId: x.invoice.id }, sendable: Boolean(x.invoice.billId) })),
       "match",
     );
+  // Money in matched to one customer's invoices: saved and sent as one payment (23 Dec).
+  const matchInvoices = (txn: BankTransaction, ref: string) => saveAndSend([{ txn, patch: { status: "matched", matchedInvoiceId: ref }, sendable: true }], "match");
   const postLines = (items: { txn: BankTransaction; patch: Partial<BankTransaction> }[]) =>
     // One popup per click: "Post it anyway?" when nothing is attached, or the batch count (postWarning.ts). A warning, never a block.
     confirmThenPost(
@@ -603,6 +629,8 @@ export function BankTransactionsContentV2() {
             onPostBillAndPay={(x) => void postBillAndPay(x)}
             billWaiting={billWaiting}
             customers={customers}
+            customersStatus={customersStatus}
+            onRetryCustomers={retryCustomers}
             onAddCustomer={addCustomer}
             aiPicksOn={settings?.aiPicksServer === "sandbox" || (settings?.aiPicksServer === "allowed" && features.aiPicks)}
             lookups={lookups}
@@ -700,7 +728,13 @@ export function BankTransactionsContentV2() {
           homeCurrency={homeCurrency}
           onRefreshAccounts={canPost ? refreshAccounts : undefined}
           customers={customers}
+          customersStatus={customersStatus}
+          onRetryCustomers={retryCustomers}
           onAddCustomer={addCustomer}
+          onMatchInvoices={(ref) => {
+            setOpenId(null);
+            void matchInvoices(openTxn, ref);
+          }}
         />
       )}
     </div>

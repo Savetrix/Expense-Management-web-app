@@ -71,6 +71,8 @@ export function SuggestedMatches({
 }: SuggestedMatchesProps) {
   if (suggestions.length === 0) return null;
   const n = suggestions.length;
+  // Only what can really be paid now: a bill not in QuickBooks/Xero yet is posted from its own row (23 Dec).
+  const payable = sends ? suggestions.filter((s) => s.invoice.billId).length : n;
 
   const columns: DataTableColumn<StrongSuggestion>[] = [
     {
@@ -271,16 +273,18 @@ export function SuggestedMatches({
               : `Match links the line to the bill; send it to ${providerName} from Matched.`}
           </p>
         </div>
-        <Button size="sm" onClick={onAcceptAll}>
-          {sends ? `Pay all ${n} bill${n === 1 ? "" : "s"}` : `Match all ${n}`}
-        </Button>
+        {payable > 0 && (
+          <Button size="sm" onClick={onAcceptAll}>
+            {sends ? `Pay all ${payable} bill${payable === 1 ? "" : "s"}` : `Match all ${n}`}
+          </Button>
+        )}
       </div>
       <DataTable
         columns={columns}
         rows={suggestions}
         getRowKey={(s) => s.txn.id}
         bordered={false}
-        maxHeightClassName="max-h-72"
+        // No inner scroll: "Suggested matches (8)" showed five rows (23 Dec). The count is the rows.
         minWidthClassName={LINE_TABLE_MIN_WIDTH}
       />
     </section>

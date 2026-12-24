@@ -3,6 +3,7 @@
 //         lines sees all; anyone else only the requests addressed to them).
 //   POST  { lineIds, assigneeUserId, note?, requesterName? } asks a team member
 //         for the receipts, and emails them a link when this server can send email.
+import { tidyBankText } from "@/lib/bankText";
 import { can } from "@/lib/bankFeeds/door";
 import { bankContext, errorResponse, fail, json, readJson } from "@/lib/bankFeeds/http";
 import { createRequest, hasPaperwork, LINE_DONE_FIELDS, lineDone, listRequests, paperworkEmail, paperworkEmailConfig, settleRequests, teamMembers, type PaperworkRequestDoc } from "@/lib/bankFeeds/paperwork";
@@ -28,7 +29,7 @@ async function withLines(db: Db, qbConnectionId: string, requests: PaperworkRequ
     lines: r.lineIds.map((id) => {
       const l = byId.get(id);
       return l
-        ? { id, date: l.date, description: l.description, amount: l.amountCents / 100, currency: l.currency ?? null, done: lineDone(l), handled: lineDone(l) && !hasPaperwork(l), attachments: (l.attachments ?? []).map((a) => ({ id: a.id, name: a.name })) }
+        ? { id, date: l.date, description: tidyBankText(l.description), amount: l.amountCents / 100, currency: l.currency ?? null, done: lineDone(l), handled: lineDone(l) && !hasPaperwork(l), attachments: (l.attachments ?? []).map((a) => ({ id: a.id, name: a.name })) }
         : { id, date: "", description: "This line was removed", amount: 0, currency: null, done: true, handled: true, attachments: [] };
     }),
   }));

@@ -114,7 +114,7 @@ describe("#55/#56: money in pays a customer invoice", () => {
   });
 
   it("QuickBooks: a customer payment links the invoice; Xero: a payment on the sales invoice", () => {
-    const posting: Posting = { kind: "customerPayment", date: "2026-12-10", amount: 2520, memo: "E-TRANSFER ACME LTD", currency: "CAD", bankAccount: { id: "91", isCard: false }, customerId: "9", invoiceId: "201" };
+    const posting: Posting = { kind: "customerPayment", date: "2026-12-10", amount: 2520, memo: "E-TRANSFER ACME LTD", currency: "CAD", bankAccount: { id: "91", isCard: false }, customerId: "9", invoices: [{ invoiceId: "201", amount: 2520 }] };
     const qb = buildQbRequest(posting, "sx-1-1");
     assert.equal(qb.request.path, "/payment");
     const body = qb.request.body as { CustomerRef: { value: string }; TotalAmt: number; DepositToAccountRef: { value: string }; Line: { LinkedTxn: { TxnId: string; TxnType: string }[] }[] };
@@ -249,7 +249,7 @@ describe("21 Dec tracker items, on the database", { skip: URL ? false : "BANK_TE
     await postLines(db, svc, { qbConnectionId: QB, ids: [line.id], userId: "u1" });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].kind, "customerPayment");
-    assert.deepEqual([(calls[0] as { customerId: string }).customerId, (calls[0] as { invoiceId: string }).invoiceId, calls[0].currency], ["9", "201", "USD"]);
+    assert.deepEqual([(calls[0] as { customerId: string }).customerId, (calls[0] as { invoices: { invoiceId: string }[] }).invoices[0].invoiceId, calls[0].currency], ["9", "201", "USD"]);
   });
 
   it("#55: money in matched to a bill is refused before anything is sent", async () => {

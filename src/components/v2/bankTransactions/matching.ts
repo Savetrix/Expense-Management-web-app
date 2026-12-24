@@ -1,3 +1,4 @@
+import { ledgerInvoicesRef, matchParts } from "@/lib/bankFeeds/ledger/types";
 import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
 
 import type { BankTransaction, InvoiceCandidate } from "./types";
@@ -14,11 +15,70 @@ export function withLedgerBills(candidates: InvoiceCandidate[], bills: readonly 
 }
 
 /** Open customer invoices from QuickBooks/Xero as candidates for money coming in (#55, 21 Dec). */
-export function withLedgerInvoices(candidates: InvoiceCandidate[], invoices: readonly { invoiceId: string; customerId: string; customerName: string; number: string; date: string; balance: number }[]): InvoiceCandidate[] {
+export function withLedgerInvoices(
+  candidates: InvoiceCandidate[],
+  invoices: readonly { invoiceId: string; customerId: string; customerName: string; number: string; date: string; balance: number; currency?: string | null }[],
+): InvoiceCandidate[] {
   return [
     ...candidates,
-    ...invoices.map((i) => ({ id: `ledgerinv:${i.invoiceId}:${i.customerId}`, kind: "invoice" as const, vendor: i.customerName || "Unknown customer", number: i.number, date: i.date, total: i.balance, billId: i.invoiceId, glAccountId: null, taxCodeId: null })),
+    ...invoices.map((i) => ({
+      id: `ledgerinv:${i.invoiceId}:${i.customerId}`,
+      kind: "invoice" as const,
+      vendor: i.customerName || "Unknown customer",
+      number: i.number,
+      date: i.date,
+      total: i.balance,
+      billId: i.invoiceId,
+      glAccountId: null,
+      taxCodeId: null,
+      customerId: i.customerId,
+      currency: i.currency ?? null,
+    })),
   ];
+}
+
+/** Who owes a customer invoice. */
+export const customerOf = (c: Pick<InvoiceCandidate, "id" | "customerId">) => c.customerId ?? c.id.split(":")[2];
+
+/** The bills or invoices a saved match covers (several invoices of one customer, 23 Dec). */
+export function matchedInvoices(ref: string | null | undefined, byId: ReadonlyMap<string, InvoiceCandidate>): InvoiceCandidate[] {
+  return ref ? matchParts(ref).flatMap((p) => byId.get(p) ?? []) : [];
+}
+
+/** A match in a few words: "#INV2026-009 + 1 more". */
+export function matchLabel(ref: string | null | undefined, byId: ReadonlyMap<string, InvoiceCandidate>): string | null {
+  const [first, ...rest] = matchedInvoices(ref, byId);
+  if (!first) return null;
+  return `${first.number ? `#${first.number}` : first.vendor}${rest.length ? ` + ${rest.length} more` : ""}`;
+}
+
+const cents = (n: number | null | undefined) => Math.round((n ?? 0) * 100);
+
+/**
+ * The money-in Match box, like QuickBooks (Saurabh, 23 Dec): the ticked invoices against
+ * the bank amount. Match turns on only when the difference is zero; one invoice for less
+ * than it owes is a part payment, which the person confirms.
+ */
+export function invoiceMatchCheck(
+  txn: Pick<BankTransaction, "amount">,
+  ticked: readonly InvoiceCandidate[],
+  bankCurrency: string | null,
+): { bank: number; selected: number; difference: number; canMatch: boolean; partPayment: boolean; reason: string | null; ref: string | null } {
+  const bank = cents(Math.abs(txn.amount));
+  const selected = ticked.reduce((sum, c) => sum + cents(c.total), 0);
+  const out = { bank: bank / 100, selected: selected / 100, difference: (bank - selected) / 100, canMatch: false, partPayment: false, ref: null as string | null };
+  if (ticked.length === 0) return { ...out, reason: "Tick the invoice this payment is for." };
+  const customers = new Set(ticked.map(customerOf));
+  if (customers.size > 1) return { ...out, reason: "All the invoices must be from one customer." };
+  const other = bankCurrency ? ticked.find((c) => c.currency && c.currency.toUpperCase() !== bankCurrency.toUpperCase()) : undefined;
+  if (other) return { ...out, reason: `Invoice ${other.number ? `#${other.number} ` : ""}is in ${other.currency?.toUpperCase()}, but this bank account is in ${bankCurrency?.toUpperCase()}. A payment can't change currency.` };
+  const ref = ledgerInvoicesRef(ticked.map((c) => c.billId ?? ""), [...customers][0]);
+  if (bank === selected) return { ...out, canMatch: true, reason: null, ref };
+  if (ticked.length === 1 && bank < selected) return { ...out, canMatch: true, partPayment: true, reason: null, ref };
+  return {
+    ...out,
+    reason: bank > selected ? "The payment is more than the invoices ticked. Tick the other invoices it pays." : "The invoices ticked are more than the payment. Untick one, so they add up to the bank amount.",
+  };
 }
 
 /** Money out pays a bill; money in pays a customer invoice (#55). Never the other way round. */
@@ -116,14 +176,15 @@ export function isStrongMatch(txn: MatchableLine, c: InvoiceCandidate): boolean 
  * pay in QuickBooks/Xero (`paidBillIds`, the provider's own bill ids).
  */
 export function closedBills(txns: BankTransaction[], candidates: InvoiceCandidate[], paidBillIds: ReadonlySet<string>): Set<string> {
-  const out = new Set(txns.filter((t) => t.status === "matched" && t.matchedInvoiceId).map((t) => t.matchedInvoiceId as string));
+  const out = new Set(txns.filter((t) => t.status === "matched" && t.matchedInvoiceId).flatMap((t) => matchParts(t.matchedInvoiceId as string)));
   for (const c of candidates) if (c.billId && paidBillIds.has(c.billId)) out.add(c.id);
   return out;
 }
 
 /** The bills a line may be matched to: open ones, plus the one it is matched to now. */
 export function billsFor(txn: Pick<BankTransaction, "matchedInvoiceId">, candidates: InvoiceCandidate[], closed: ReadonlySet<string>): InvoiceCandidate[] {
-  return candidates.filter((c) => c.id === txn.matchedInvoiceId || !closed.has(c.id));
+  const own = new Set(txn.matchedInvoiceId ? matchParts(txn.matchedInvoiceId) : []);
+  return candidates.filter((c) => own.has(c.id) || !closed.has(c.id));
 }
 
 /**
@@ -140,9 +201,10 @@ export function isPlausible(txn: Pick<BankTransaction, "amount" | "date">, c: In
 
 /** The Match dialog's list: the right direction, plausible ones unless the person searches, closest first. */
 export function dialogCandidates(txn: MatchableLine & Pick<BankTransaction, "matchedInvoiceId">, candidates: InvoiceCandidate[], closed: ReadonlySet<string>, search: string): InvoiceCandidate[] {
-  const open = billsFor(txn, candidates, closed).filter((c) => c.id === txn.matchedInvoiceId || fitsDirection(txn, c));
+  const own = new Set(txn.matchedInvoiceId ? matchParts(txn.matchedInvoiceId) : []);
+  const open = billsFor(txn, candidates, closed).filter((c) => own.has(c.id) || fitsDirection(txn, c));
   const q = search.trim().toLowerCase();
-  const shown = q ? open.filter((c) => `${c.vendor} ${c.number}`.toLowerCase().includes(q)) : open.filter((c) => c.id === txn.matchedInvoiceId || isPlausible(txn, c));
+  const shown = q ? open.filter((c) => `${c.vendor} ${c.number}`.toLowerCase().includes(q)) : open.filter((c) => own.has(c.id) || isPlausible(txn, c));
   return rankInvoices(txn, shown);
 }
 
@@ -158,8 +220,9 @@ export function customerInvoicesFor(
   lines: readonly Pick<BankTransaction, "id" | "status" | "matchedInvoiceId">[],
 ): InvoiceCandidate[] {
   if (txn.amount <= 0 || !txn.customerId) return [];
-  const taken = new Set(lines.filter((l) => l.id !== txn.id && l.status === "matched" && l.matchedInvoiceId).map((l) => l.matchedInvoiceId as string));
-  const mine = billsFor(txn, candidates, closed).filter((c) => c.kind === "invoice" && c.id.split(":")[2] === txn.customerId && !taken.has(c.id));
+  const taken = new Set(lines.filter((l) => l.id !== txn.id && l.status === "matched" && l.matchedInvoiceId).flatMap((l) => matchParts(l.matchedInvoiceId as string)));
+  // Every open invoice of the customer, whatever its date or amount (23 Dec), closest first.
+  const mine = billsFor(txn, candidates, closed).filter((c) => c.kind === "invoice" && customerOf(c) === txn.customerId && !taken.has(c.id));
   return rankInvoices(txn, mine);
 }
 
@@ -177,7 +240,7 @@ export interface StrongSuggestion {
  */
 export function findStrongSuggestions(txns: BankTransaction[], candidates: InvoiceCandidate[], closed: ReadonlySet<string> = new Set()): StrongSuggestion[] {
   const taken = new Set(closed);
-  for (const t of txns) if (t.status === "matched" && t.matchedInvoiceId) taken.add(t.matchedInvoiceId);
+  for (const t of txns) if (t.status === "matched" && t.matchedInvoiceId) for (const p of matchParts(t.matchedInvoiceId)) taken.add(p);
   const out: StrongSuggestion[] = [];
   for (const txn of txns) {
     // Money out pays a bill, money in a customer invoice (#55): the same rules either way.

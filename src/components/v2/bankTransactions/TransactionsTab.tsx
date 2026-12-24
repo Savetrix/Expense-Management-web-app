@@ -25,19 +25,20 @@ import type { TransferPair } from "./transferPairs";
 import type { AutoClassification } from "@/lib/suggestions/match";
 import type { FeaturesDto } from "@/store/bankFeeds/bankFeedsApi";
 import { formatAmount } from "./format";
-import { customerInvoicesFor, findStrongSuggestions, isExactAmount, isLedgerBill, payWords, type StrongSuggestion } from "./matching";
+import { canAddCustomer, customerNotice } from "./customerBox";
+import { findStrongSuggestions, isLedgerBill, matchedInvoices, matchLabel, type StrongSuggestion } from "./matching";
 import { LINE_COLUMN_WIDTH, LINE_TABLE_MIN_WIDTH, ROW_BTN, ROW_ICON_BTN, ROW_PRIMARY, SuggestedMatches } from "./SuggestedMatches";
 import { STATUS_LABEL } from "./TransactionModal";
 import type { CustomerDto, LedgerAccountDto, NamedAccountDto } from "@/store/bankFeeds/bankFeedsApi";
 import { suggestedVendorName } from "@/lib/suggestions/similar";
 
-import { bankLineGlChoices, lineCurrency, lineLedgerId, newVendorPatch, vendorFormDefaults } from "./glList";
+import { bankLineGlChoices, lineCurrency, lineLedgerId, MATCH_OPTION, newVendorPatch, vendorFormDefaults } from "./glList";
 import { openAttachment } from "./paperworkClient";
 import { RequestPaperworkModal } from "./RequestPaperworkModal";
 import { useAppSelector } from "@/store/hooks";
 
 import { dateBounds, inDates, inTab, localToday, PERIOD_LABEL, TAB_LABEL, tabOf, type DatePeriod, type ListTab } from "./listView";
-import type { BankAccount, BankTransaction, BankTxnStatus, InvoiceCandidate } from "./types";
+import type { BankAccount, BankTransaction, BankTxnStatus, CustomersStatus, InvoiceCandidate } from "./types";
 
 // The bank lines, coded on the row: vendor, GL account and tax code are
 // dropdowns in the line itself (pick one or add one), pre-filled when the payee
@@ -93,6 +94,8 @@ interface TransactionsTabProps {
   billWaiting?: (invoiceId: string) => string | null;
   /** Money in: the Payee box lists customers (#56, 21 Dec). */
   customers?: CustomerDto[];
+  customersStatus?: CustomersStatus;
+  onRetryCustomers?: () => void;
   onAddCustomer?: (name: string) => Promise<CustomerDto | null>;
   /** Step 4 (AI picks) runs for this company (#54). */
   aiPicksOn?: boolean;
@@ -154,6 +157,8 @@ export function TransactionsTab({
   onPostBillAndPay,
   billWaiting,
   customers = [],
+  customersStatus = { state: "ready" },
+  onRetryCustomers,
   onAddCustomer,
   aiPicksOn = false,
 }: TransactionsTabProps) {
@@ -169,7 +174,6 @@ export function TransactionsTab({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const lastClicked = useRef<string | null>(null);
   // An invoice picked in the GL account / Match box, until Record payment (not saved: shortcut, lost on reload; save it on the line if people ask).
-  const [matchPick, setMatchPick] = useState<Record<string, string>>({});
   const [adding, setAdding] = useState<{ txnId: string; kind: "vendor" | "gl"; name: string } | null>(null);
   const [requesting, setRequesting] = useState<BankTransaction[] | null>(null);
   const [emailing, setEmailing] = useState(false);
@@ -195,6 +199,11 @@ export function TransactionsTab({
   /** Picking a GL account; Accounts Payable means the line pays a bill, so the bill is picked instead (a bill payment, no new expense). */
   const setGl = (t: BankTransaction, id: string) => {
     const choice = id ? glChoicesFor(t).find((c) => c.id === id) : undefined;
+    // "Match to an invoice", or Accounts Receivable on money in: the payment is matched to the invoice, not posted to A/R (23 Dec).
+    if (id === MATCH_OPTION || (t.amount > 0 && choice?.kind === "receivable")) {
+      onOpen(t.id, "match");
+      return;
+    }
     if (choice?.kind === "payable") {
       if (t.amount > 0) showToast("Money coming in can't pay a bill. Pick an income account.", "error");
       else onOpen(t.id, "payBill");
@@ -303,17 +312,19 @@ export function TransactionsTab({
   // between"), when sending works now; a match also needs its bill there.
   const sendsNow = Boolean(onSend) && !blocked;
   const acceptAll = async () => {
-    const n = suggestions.length;
-    const waiting = sendsNow ? suggestions.filter((s) => !s.invoice.billId).length : 0;
+    // "Pay all" pays only what it can: a bill not in QuickBooks/Xero yet keeps its own "Post bill & pay" (23 Dec).
+    const list = sendsNow ? suggestions.filter((s) => s.invoice.billId) : suggestions;
+    const n = list.length;
+    if (n === 0) return;
     const ok = await confirmDialog({
       title: sendsNow ? `Pay ${n} bill${n === 1 ? "" : "s"} in ${providerName}?` : `Match ${n} line${n === 1 ? "" : "s"} to their bills?`,
       message: sendsNow
-        ? `Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days, and the payment is sent to ${providerName} on that bill. A sent line can only be changed in ${providerName}.${waiting > 0 ? ` ${waiting} of them will wait in Matched: their bill isn't in ${providerName} yet.` : ""}`
+        ? `Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days, and the payment is sent to ${providerName} on that bill. A sent line can only be changed in ${providerName}.`
         : "Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days. You can still change a match afterwards.",
       confirmLabel: sendsNow ? `Pay all ${n} bill${n === 1 ? "" : "s"}` : `Match all ${n}`,
     });
     if (!ok) return;
-    onAcceptMatches(suggestions);
+    onAcceptMatches(list);
   };
 
   const selectedIds = Array.from(selected).filter((id) => rows.some((r) => r.id === id));
@@ -383,27 +394,14 @@ export function TransactionsTab({
   };
 
   const editable = (t: BankTransaction) => t.status === "review";
-  const dropPick = (id: string) =>
-    setMatchPick((m) => {
-      const next = { ...m };
-      delete next[id];
-      return next;
-    });
-  const invoicesForLine = (t: BankTransaction) => customerInvoicesFor(t, invoices, closedBills ?? new Set(), txns);
-  const pickedMatch = (t: BankTransaction) => (matchPick[t.id] ? invoicesForLine(t).find((inv) => inv.id === matchPick[t.id]) : undefined);
-  // Record payment: the same match-and-send as Match. A different amount is never taken silently (#55).
-  const recordPayment = async (t: BankTransaction, inv: InvoiceCandidate) => {
-    if (!isExactAmount(t, inv)) {
-      const ok = await confirmDialog({
-        title: "The amounts are different",
-        message: `This line is ${formatAmount(t.amount)}, and invoice ${inv.number ? `#${inv.number}` : ""} has ${formatAmount(inv.total ?? 0)} still owed. Record ${formatAmount(t.amount)} against it in ${providerName} anyway?`,
-        confirmLabel: "Record payment",
-      });
-      if (!ok) return;
-    }
-    dropPick(t.id);
-    onAcceptMatches([{ txn: t, invoice: inv }]);
+  // Money in from a customer is matched to its invoices; GL and tax are for expenses (Saurabh, 23 Dec).
+  const customerPayment = (t: BankTransaction) => t.amount > 0 && Boolean(t.customerId);
+  const pickCustomer = (t: BankTransaction, cu: { id: string; name?: string }) => {
+    onUpdate(t.id, { customerId: cu.id, vendorId: undefined, payee: cu.name ?? customerName(cu.id), ...(t.amount > 0 ? { categoryId: undefined, taxCodeId: undefined } : {}) });
+    // The match screen opens by itself, with this customer's open invoices (23 Dec).
+    if (t.amount > 0) onOpen(t.id, "match");
   };
+  const notice = customerNotice(customersStatus, providerName, onRetryCustomers);
   // Dashed outline: ScanTrix filled it in and no person has confirmed it yet.
   const fieldTone = (t: BankTransaction) => (isSuggestedField(t) ? "suggested" : "default");
 
@@ -479,11 +477,13 @@ export function TransactionsTab({
         // first for money in, vendors first for money out. Ids carry "v:" or "c:".
         const moneyIn = t.amount > 0;
         const addVendor = (name: string) => setAdding({ txnId: t.id, kind: "vendor", name: name || newVendorName(t) });
-        const addCustomer = onAddCustomer
-          ? (name: string) => {
-              void onAddCustomer(name || newVendorName(t)).then((cu) => cu && onUpdate(t.id, { customerId: cu.id, vendorId: undefined, payee: cu.name }));
-            }
-          : undefined;
+        // No "Add as new customer" while the list isn't there: it would add a duplicate in QuickBooks (23 Dec).
+        const addCustomer =
+          onAddCustomer && canAddCustomer(customersStatus)
+            ? (name: string) => {
+                void onAddCustomer(name || newVendorName(t)).then((cu) => cu && pickCustomer(t, cu));
+              }
+            : undefined;
         const box = (
           <CreatableCombobox
             floating
@@ -501,8 +501,9 @@ export function TransactionsTab({
             title={c.reason ?? undefined}
             placeholder={moneyIn ? "Customer or vendor" : "Vendor or customer"}
             clearLabel="No vendor or customer"
+            notice={notice}
             onSelect={(id) => {
-              if (id.startsWith("c:")) onUpdate(t.id, { customerId: id.slice(2), vendorId: undefined, payee: customerName(id.slice(2)) });
+              if (id.startsWith("c:")) pickCustomer(t, { id: id.slice(2) });
               else if (id.startsWith("v:")) setVendor(t, id.slice(2));
               else onUpdate(t.id, { customerId: undefined, vendorId: undefined, payee: undefined });
             }}
@@ -541,53 +542,49 @@ export function TransactionsTab({
         }
         const c = codingFor(t);
         if (!editable(t)) {
-          const matched = t.matchedInvoiceId ? invoiceById.get(t.matchedInvoiceId) : undefined;
+          const [matched] = matchedInvoices(t.matchedInvoiceId, invoiceById);
+          const label = matchLabel(t.matchedInvoiceId, invoiceById);
           return (
-            <span className="block truncate text-content-secondary">
+            <span className="block truncate text-content-secondary" title={label ?? undefined}>
               {t.posting?.found
                 ? `Found in ${providerName}: ${t.posting.found.label}${t.posting.found.name ? ` · ${t.posting.found.name}` : ""}`
-                : t.status === "matched" ? `Bill: ${matched ? `${matched.vendor}${matched.number ? ` #${matched.number}` : ""}` : "matched"}` : t.status === "transfer" ? `Transfer · ${t.transferAccount ?? ""}` : glName(c.glAccountId) || "—"}
+                : t.status === "matched"
+                  ? `${t.amount > 0 ? "Invoice" : "Bill"}: ${matched ? `${matched.kind === "invoice" ? "" : `${matched.vendor} `}${label}` : "matched"}`
+                  : t.status === "transfer" ? `Transfer · ${t.transferAccount ?? ""}` : glName(c.glAccountId) || "—"}
             </span>
+          );
+        }
+        // A customer on money in: the payment is matched to its invoice, never coded to an account (23 Dec).
+        if (customerPayment(t)) {
+          return (
+            <button type="button" className={`${ROW_BTN} w-full justify-start`} onClick={() => onOpen(t.id, "match")} title="Pick the open invoices this payment is for">
+              Choose invoice
+            </button>
           );
         }
         const pre = prefillOf(t);
         const shown = shownCoding(t, pre);
         const glAi = shown.ai.has("glAccountId");
-        // A customer picked on money in: its open invoices first, then GL accounts (Saurabh, 21 Dec).
-        const custInvoices = invoicesForLine(t);
-        const picked = pickedMatch(t);
+        // Money in: "Match to an invoice" first, then the accounts (income, then liabilities and equity) (23 Dec).
         const glOptions = glOptionsFor(t);
         const glBox = (
           <CreatableCombobox
             floating
-            options={
-              custInvoices.length > 0
-                ? [
-                    ...custInvoices.map((inv) => ({ id: inv.id, label: `Invoice ${inv.number ? `#${inv.number}` : ""} · ${inv.date} · ${formatAmount(inv.total ?? 0)}${isExactAmount(t, inv) ? " · same amount" : ""}`, group: "Open invoices" })),
-                    ...glOptions.map((o) => ({ ...o, group: "GL accounts" })),
-                  ]
-                : glOptions
-            }
+            options={t.amount > 0 ? [{ id: MATCH_OPTION, label: "Match to an invoice", group: "Match" }, ...glOptions.map((o) => ({ ...o, group: "GL accounts" }))] : glOptions}
             noun="GL account"
             ariaLabel={`GL account or match for ${t.description}`}
-            value={picked?.id ?? shown.glAccountId ?? ""}
-            tone={glAi && !picked ? "suggested" : fieldTone(t)}
+            value={shown.glAccountId ?? ""}
+            tone={glAi ? "suggested" : fieldTone(t)}
             // Why a box is empty (#54): an unexplained blank looked like a fault.
             title={
-              picked
-                ? payWords(picked, providerName, true).title
-                : shown.glAccountId
+              shown.glAccountId
                   ? (c.reason ?? undefined)
                   : `${c.reason ?? "No suggestion yet: no past coding for this payee."}${aiPicksOn ? "" : " AI picks are off for this company (Autopilot > Settings)."}`
             }
             placeholder="GL account"
             clearLabel="No GL account"
             picks={picksFor(t, lookups, glName).map((p) => ({ id: p.pick.glAccountId, reason: p.reason, badge: <ConfidenceLabel level={p.pick.confidence} ai={p.pick.step === "ai"} /> }))}
-            onSelect={(id) => {
-              if (id.startsWith("ledgerinv:")) return setMatchPick((m) => ({ ...m, [t.id]: id }));
-              dropPick(t.id);
-              setGl(t, id);
-            }}
+            onSelect={(id) => setGl(t, id)}
             onAddNew={(name) => setAdding({ txnId: t.id, kind: "gl", name })}
             footerAction={refreshAction}
           />
@@ -614,7 +611,7 @@ export function TransactionsTab({
         const c = codingFor(t);
         const label = c.taxCodeId ? lookups.taxById.get(c.taxCodeId) : undefined;
         if (!editable(t)) return <span className="block truncate text-content-secondary">{label ? taxCodeLabel(label) : "—"}</span>;
-        if (taxOptions.length === 0) return <span className="text-content-muted">—</span>;
+        if (taxOptions.length === 0 || customerPayment(t)) return <span className="text-content-muted">—</span>;
         const pre = prefillOf(t);
         const shown = shownCoding(t, pre);
         const taxAi = shown.ai.has("taxCodeId");
@@ -647,9 +644,10 @@ export function TransactionsTab({
       width: LINE_COLUMN_WIDTH.paperwork,
       render: (t) => {
         if (t.matchedInvoiceId && isLedgerBill(t.matchedInvoiceId)) {
-          const inv = invoiceById.get(t.matchedInvoiceId);
+          const [inv] = matchedInvoices(t.matchedInvoiceId, invoiceById);
+          const doc = t.amount > 0 ? "an invoice" : "a bill";
           return (
-            <span title={inv ? `${inv.vendor}${inv.number ? ` #${inv.number}` : ""}: a bill in ${providerName}` : `A bill in ${providerName}`} className="inline-flex text-accent">
+            <span title={inv ? `${inv.vendor} ${matchLabel(t.matchedInvoiceId, invoiceById)}: ${doc} in ${providerName}` : `${doc[0].toUpperCase()}${doc.slice(1)} in ${providerName}`} className="inline-flex text-accent">
               <Paperclip size={16} strokeWidth={2.25} />
             </span>
           );
@@ -766,21 +764,22 @@ export function TransactionsTab({
           );
         }
         const patch = postPatch(t, lookups, prefillOf(t));
-        const picked = pickedMatch(t);
         return (
           <span className="inline-flex items-center gap-[var(--space-sm)]">
-            {picked ? (
-              <button type="button" className={ROW_PRIMARY} title={payWords(picked, providerName, true).title} onClick={() => void recordPayment(t, picked)}>
-                Record payment
+            {customerPayment(t) ? (
+              <button type="button" className={ROW_PRIMARY} onClick={() => onOpen(t.id, "match")} title="Pick the open invoices this payment is for">
+                Match
               </button>
             ) : (
-              <button type="button" className={ROW_PRIMARY} disabled={!patch} title={patch ? `Post to ${providerName}` : "Pick a GL account first"} onClick={() => patch && onPost([{ txn: t, patch }])}>
-                Post
-              </button>
+              <>
+                <button type="button" className={ROW_PRIMARY} disabled={!patch} title={patch ? `Post to ${providerName}` : "Pick a GL account first"} onClick={() => patch && onPost([{ txn: t, patch }])}>
+                  Post
+                </button>
+                <button type="button" className={ROW_BTN} onClick={() => onOpen(t.id, "match")} title="Match to a bill or an entry already in the books">
+                  Match
+                </button>
+              </>
             )}
-            <button type="button" className={ROW_BTN} onClick={() => onOpen(t.id, "match")} title="Match to a bill or an entry already in the books">
-              Match
-            </button>
             <button type="button" className={ROW_ICON_BTN} onClick={() => onOpen(t.id, "transfer")} title="Money moved between your own accounts" aria-label="Mark as transfer">
               <ArrowLeftRight size={13} strokeWidth={2.25} />
             </button>
@@ -841,8 +840,8 @@ export function TransactionsTab({
         glAccount:
           t.status === "matched"
             ? `Match: ${(() => {
-                const m = t.matchedInvoiceId ? invoiceById.get(t.matchedInvoiceId) : undefined;
-                return m ? `${m.vendor}${m.number ? ` #${m.number}` : ""}` : "matched";
+                const [m] = matchedInvoices(t.matchedInvoiceId, invoiceById);
+                return m ? `${m.vendor} ${matchLabel(t.matchedInvoiceId, invoiceById)}` : "matched";
               })()}`
             : (glName(c.glAccountId) ?? ""),
         tax: tax ? taxCodeLabel(tax) : "",

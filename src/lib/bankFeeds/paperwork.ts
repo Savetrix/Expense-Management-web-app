@@ -14,6 +14,7 @@
 // Invoices, as the drop box does (PaperworkTab), so it is scanned and posted
 // like any bill; the bank line is then matched to that bill, not posted as an
 // expense, so the cost is booked once.
+import { tidyBankText } from "@/lib/bankText";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 
@@ -254,7 +255,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 /** Pure: the short email to the person asked, with a link to their requests. */
 export function paperworkEmail(args: { request: PaperworkRequestDoc; companyName: string; link: string; lines: Pick<TxnDoc, "date" | "description" | "amountCents" | "currency">[] }) {
   const { request } = args;
-  const list = args.lines.map((l) => `${l.date}  ${l.description}  ${(Math.abs(l.amountCents) / 100).toFixed(2)}${l.currency ? ` ${l.currency}` : ""}`);
+  const list = args.lines.map((l) => `${l.date}  ${tidyBankText(l.description)}  ${(Math.abs(l.amountCents) / 100).toFixed(2)}${l.currency ? ` ${l.currency}` : ""}`);
   const intro = `${request.requestedBy.name} asked you for the receipts for ${args.lines.length === 1 ? "this bank line" : `these ${args.lines.length} bank lines`} in ${args.companyName}:`;
   const text = [`Hi ${request.assignee.name},`, "", intro, "", ...list, "", ...(request.note ? [`Note: ${request.note}`, ""] : []), `Upload them here: ${args.link}`, "", "ScanTrix"].join("\n");
   const html = `<p>Hi ${esc(request.assignee.name)},</p><p>${esc(intro)}</p><ul>${list.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>${request.note ? `<p>Note: ${esc(request.note)}</p>` : ""}<p><a href="${esc(args.link)}">Upload the receipts in ScanTrix</a></p>`;

@@ -16,7 +16,7 @@ import { linkFoundEntry } from "@/lib/bankFeeds/foundInLedger";
 import { bankContext } from "@/lib/bankFeeds/http";
 import { adapterFor, postingServices } from "@/lib/bankFeeds/ledger";
 import { getLedgerContext } from "@/lib/bankFeeds/ledger/backend";
-import { LedgerError, parseLedgerBillRef, parseLedgerInvoiceRef } from "@/lib/bankFeeds/ledger/types";
+import { LedgerError, ledgerInvoicesRef, matchParts, parseLedgerBillRef, parseLedgerInvoiceRef } from "@/lib/bankFeeds/ledger/types";
 import { listNamedAccounts } from "@/lib/bankFeeds/ledgerMappings";
 import { createRequest, hasPaperwork, paperworkEmail, paperworkEmailConfig, teamMembers } from "@/lib/bankFeeds/paperwork";
 import { plaidGateway } from "@/lib/bankFeeds/plaid";
@@ -28,7 +28,7 @@ import { payeeKeyOf, refreshSuggestions } from "@/lib/bankFeeds/suggest";
 import { syncItem } from "@/lib/bankFeeds/sync";
 import { decide, importCsv, readPatch, refuseTransferPair, toView, type CsvRowIn, type DecisionPatch } from "@/lib/bankFeeds/transactions";
 import { sendEmail } from "@/lib/email/send";
-import { billsFor, closedBills, dialogCandidates, isExactAmount, isStrongMatch, rankInvoices, toCandidates, withLedgerBills, withLedgerInvoices } from "@/components/v2/bankTransactions/matching";
+import { billsFor, closedBills, customerInvoicesFor, dialogCandidates, isExactAmount, isStrongMatch, rankInvoices, toCandidates, withLedgerBills, withLedgerInvoices } from "@/components/v2/bankTransactions/matching";
 import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import { listTaxCodes } from "./tools";
 
@@ -174,10 +174,13 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
         const ledger = await getLedgerContext(accessToken, qbConnectionId);
         const open = await (adapterFor(ledger.provider).openInvoices?.(ledger) ?? Promise.resolve([]));
         const matched = await ctx.db.txns.find({ qbConnectionId, removedAt: null, status: "matched", matchedInvoiceId: { $ne: null } }).toArray();
-        const taken = new Set(matched.filter((m) => m._id !== line._id).map((m) => m.matchedInvoiceId as string));
-        customerInvoices = dialogCandidates(view as unknown as Parameters<typeof dialogCandidates>[0], withLedgerInvoices([], open), taken, "")
-          .slice(0, 5)
-          .map((c) => ({ invoiceId: c.id, customer: c.vendor, number: c.number || null, date: c.date, openBalance: c.total, sameAmount: isExactAmount(view, c), strongMatch: isStrongMatch(view, c) }));
+        const taken = new Set(matched.filter((m) => m._id !== line._id).flatMap((m) => matchParts(m.matchedInvoiceId as string)));
+        const all = withLedgerInvoices([], open);
+        // A line with a customer: every open invoice of that customer, as the screen lists them (23 Dec); else the near ones.
+        const list = line.customerId
+          ? customerInvoicesFor({ ...(view as unknown as Parameters<typeof customerInvoicesFor>[0]), customerId: line.customerId }, all, taken, []).slice(0, 25)
+          : dialogCandidates(view as unknown as Parameters<typeof dialogCandidates>[0], all, taken, "").slice(0, 5);
+        customerInvoices = list.map((c) => ({ invoiceId: c.id, customer: c.vendor, number: c.number || null, date: c.date, openBalance: c.total, currency: c.currency ?? null, sameAmount: isExactAmount(view, c), strongMatch: isStrongMatch(view, c) }));
       } catch {
         invoicesNote = `The customer invoices couldn't be read from ${ctx.connection.providerName}. Try again in a few minutes.`;
       }
@@ -320,24 +323,47 @@ export async function restoreBankLine(accessToken: string, qbConnectionId: strin
   return decided.ok ? { success: true, message: "Back in To review." } : no(decided.error);
 }
 
-const BILL_REF = /^(ledger:[^:]{1,40}:[^:]{1,40}|ledgerinv:[^:]{1,40}:[^:]{1,40}|[A-Za-z0-9_-]{1,64})$/;
+const BILL_REF = /^(ledger:[^:]{1,40}:[^:]{1,40}|[A-Za-z0-9_-]{1,64})$/;
 
-/** Match: the line paid a bill, then it is sent as the bill's payment (the screen's Match, then Send). */
-export async function matchBankLineToBill(accessToken: string, qbConnectionId: string, args: { transactionId: string; billId: string }, loadInvoices: () => Promise<InvoiceRecord[]>): Promise<unknown> {
+export interface MatchArgs {
+  transactionId: string;
+  billId?: string;
+  /** Money in: several invoices of one customer, paid by one payment (23 Dec). */
+  invoiceIds?: string[];
+}
+
+/** The saved match for these args: one bill, one invoice, or several invoices of one customer. A string starting "!" is the refusal. */
+export function matchRefOf(args: Pick<MatchArgs, "billId" | "invoiceIds">): string {
+  const ids = Array.isArray(args.invoiceIds) && args.invoiceIds.length > 0 ? args.invoiceIds : null;
+  if (!ids) {
+    const ref = typeof args.billId === "string" ? args.billId : "";
+    return BILL_REF.test(ref) || parseLedgerInvoiceRef(ref) ? ref : "!Unknown bill. Call get_bank_line to see the bills this line may pay.";
+  }
+  const parts = ids.map((id) => (typeof id === "string" ? parseLedgerInvoiceRef(id) : null));
+  if (parts.some((p) => !p || p.invoiceIds.length !== 1)) return "!Unknown invoice. Use invoiceIds from get_bank_line's invoicesItMayPay.";
+  const customers = new Set(parts.map((p) => p?.customerId));
+  if (customers.size > 1) return "!All the invoices in one payment must be from the same customer.";
+  const ref = ledgerInvoicesRef(parts.map((p) => p?.invoiceId as string), [...customers][0] as string);
+  return parseLedgerInvoiceRef(ref) ? ref : "!Pick up to 25 different invoices from one customer.";
+}
+
+/** Match: the line paid a bill (or a customer's invoices), then it is sent as that payment (the screen's Match, then Send). */
+export async function matchBankLineToBill(accessToken: string, qbConnectionId: string, args: MatchArgs, loadInvoices: () => Promise<InvoiceRecord[]>): Promise<unknown> {
   if (!LINE_ID.test(args.transactionId ?? "")) return no(UNKNOWN_LINE);
-  if (!BILL_REF.test(args.billId ?? "")) return no("Unknown bill. Call get_bank_line to see the bills this line may pay.");
+  const ref = matchRefOf(args);
+  if (ref.startsWith("!")) return no(ref.slice(1));
   const ctx = await open(accessToken, qbConnectionId, "code");
   if ("success" in ctx) return ctx;
   const line = await findLine(ctx, args.transactionId);
   if (!line) return no(UNKNOWN_LINE);
   // Money in pays a customer invoice (invoicesItMayPay), money out a bill (#55).
-  const invoiceRef = parseLedgerInvoiceRef(args.billId);
+  const invoiceRef = parseLedgerInvoiceRef(ref);
   if (line.amountCents > 0 && !invoiceRef) return no("Money coming in pays a customer invoice. Use one from get_bank_line's invoicesItMayPay.");
   if (line.amountCents <= 0 && invoiceRef) return no("Only money coming in pays a customer invoice.");
   if (line.amountCents === 0) return no("Only money going out pays a bill.");
   // A ScanTrix bill not in the books yet is matched, but can't be sent until it is posted.
-  const inBooks = parseLedgerBillRef(args.billId) || invoiceRef ? true : Boolean((await loadInvoices()).find((i) => i._id === args.billId)?.quickbooks?.billId);
-  const decided = await decide(ctx.db, { qbConnectionId, id: args.transactionId, userId: ctx.caller.userId, patch: { status: "matched", matchedInvoiceId: args.billId }, action: "bank.match" });
+  const inBooks = parseLedgerBillRef(ref) || invoiceRef ? true : Boolean((await loadInvoices()).find((i) => i._id === ref)?.quickbooks?.billId);
+  const decided = await decide(ctx.db, { qbConnectionId, id: args.transactionId, userId: ctx.caller.userId, patch: { status: "matched", matchedInvoiceId: ref }, action: "bank.match" });
   if (!decided.ok) return no(decided.error);
   if (!inBooks) return { success: true, message: `Matched. Post the bill to ${ctx.connection.providerName} first, then send this line from the Matched tab.` };
   return send(ctx, [args.transactionId], "Matched.");

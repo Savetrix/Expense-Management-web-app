@@ -68,7 +68,7 @@ export type Posting =
   | (PostingBase & { kind: "billPayment"; bankAccount: { id: string; isCard: boolean }; vendorId: string; billId: string })
   | (PostingBase & { kind: "transfer"; fromAccountId: string; toAccountId: string })
   /** Money in paying a customer's invoice (#55, 21 Dec): a QuickBooks Payment, a Xero payment on the sales invoice. */
-  | (PostingBase & { kind: "customerPayment"; bankAccount: { id: string; isCard: boolean }; customerId: string; invoiceId: string });
+  | (PostingBase & { kind: "customerPayment"; bankAccount: { id: string; isCard: boolean }; customerId: string; invoices: { invoiceId: string; amount: number }[] });
 
 export interface PostedEntry {
   externalId: string;
@@ -195,11 +195,24 @@ export interface OpenInvoice {
   currency: string | null;
 }
 
-/** A match to a customer invoice is saved as "ledgerinv:<invoiceId>:<customerId>". */
+/**
+ * A match to customer invoices is saved as "ledgerinv:<invoiceId>[,<invoiceId>…]:<customerId>":
+ * one payment from one customer, linked to every invoice in it (Saurabh, 23 Dec).
+ */
+export const MAX_MATCH_INVOICES = 25;
 export const ledgerInvoiceRef = (i: Pick<OpenInvoice, "invoiceId" | "customerId">) => `ledgerinv:${i.invoiceId}:${i.customerId}`;
-export function parseLedgerInvoiceRef(ref: string | null | undefined): { invoiceId: string; customerId: string } | null {
-  const m = /^ledgerinv:([^:]{1,40}):([^:]{1,40})$/.exec(ref ?? "");
-  return m ? { invoiceId: m[1], customerId: m[2] } : null;
+export const ledgerInvoicesRef = (invoiceIds: readonly string[], customerId: string) => `ledgerinv:${invoiceIds.join(",")}:${customerId}`;
+export function parseLedgerInvoiceRef(ref: string | null | undefined): { invoiceId: string; invoiceIds: string[]; customerId: string } | null {
+  const m = /^ledgerinv:([^:]{1,1100}):([^:,]{1,40})$/.exec(ref ?? "");
+  if (!m) return null;
+  const invoiceIds = m[1].split(",");
+  if (invoiceIds.length > MAX_MATCH_INVOICES || invoiceIds.some((id) => !id || id.length > 40) || new Set(invoiceIds).size !== invoiceIds.length) return null;
+  return { invoiceId: invoiceIds[0], invoiceIds, customerId: m[2] };
+}
+/** The one-invoice refs a match covers, which "already matched" checks compare. Any other ref is itself. */
+export function matchParts(ref: string): string[] {
+  const inv = parseLedgerInvoiceRef(ref);
+  return inv ? inv.invoiceIds.map((invoiceId) => ledgerInvoiceRef({ invoiceId, customerId: inv.customerId })) : [ref];
 }
 
 /** A bill in QuickBooks/Xero with money still owed on it (a match candidate). */

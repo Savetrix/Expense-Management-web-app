@@ -8,9 +8,9 @@
 import { accountNames, readLists } from "@/lib/bankFeeds/companyLists";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { bankContext } from "@/lib/bankFeeds/http";
-import { parseLedgerBillRef } from "@/lib/bankFeeds/ledger/types";
+import { parseLedgerBillRef, parseLedgerInvoiceRef } from "@/lib/bankFeeds/ledger/types";
 import type { TxnDoc } from "@/lib/bankFeeds/schema";
-import { asRequest, lineName } from "./bankTools";
+import { asRequest, lineName, matchRefOf } from "./bankTools";
 import { listPrepayments, listReimbursementsToApprove } from "./workTools";
 
 /** Lookups that live in tools.ts (backend calls), passed in to keep the imports one way. */
@@ -82,7 +82,9 @@ async function bankPreview(name: string, args: Record<string, unknown>, accessTo
     case "restore_bank_line":
       return `Put the bank line ${text} back in To review.`;
     case "match_bank_line_to_bill": {
-      const ref = str(args.billId) ?? "";
+      const ref = matchRefOf({ billId: str(args.billId) ?? undefined, invoiceIds: Array.isArray(args.invoiceIds) ? (args.invoiceIds as string[]) : undefined });
+      const several = parseLedgerInvoiceRef(ref)?.invoiceIds.length ?? 0;
+      if (several > 1) return `Match the bank line ${text} to ${several} invoices of one customer in ${provider}, and send it to ${provider} as one payment from that customer.`;
       if (ref.startsWith("ledgerinv:")) return `Match the bank line ${text} to the customer invoice picked in ${provider}, and send it to ${provider} as that customer's payment.`;
       const ledger = parseLedgerBillRef(ref);
       const invoice = ledger ? null : await quiet(lookups.invoice(ref));
