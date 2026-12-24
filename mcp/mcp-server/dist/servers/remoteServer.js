@@ -71,6 +71,11 @@ export const createRemoteApp = (config) => {
     // One proxy hop (Vercel / most PaaS). Avoids the permissive-trust-proxy
     // error from the rate limiter that a bare `true` triggers.
     app.set("trust proxy", 1);
+    // The login and upload pages must not be framed (clickjacking); the header is harmless on JSON.
+    app.use((_req, res, next) => {
+        res.set({ "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'" });
+        next();
+    });
     // Alias-host discovery. Registered ahead of mcpAuthRouter so it wins for a
     // request on an allowlisted alias; on the canonical host these call next()
     // and the SDK router serves the documents byte-for-byte as before.

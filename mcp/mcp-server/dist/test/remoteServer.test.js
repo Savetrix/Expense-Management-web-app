@@ -343,3 +343,21 @@ test("isAllowedRedirectUri allows only Claude (https) and loopback (http)", () =
         assert.equal(isAllowedRedirectUri(bad), false, bad);
     }
 });
+test("pages refuse to be framed", async () => {
+    const { baseUrl, close } = await startServer(makeConfig());
+    try {
+        const assertNoFraming = (res) => {
+            assert.equal(res.headers.get("x-frame-options"), "DENY");
+            assert.match(res.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+        };
+        const upload = await fetch(`${baseUrl}/upload?t=${encodeURIComponent(await makeTicket())}`);
+        assert.equal(upload.status, 200);
+        assertNoFraming(upload);
+        const login = await fetch(`${baseUrl}/login`);
+        assert.equal(login.status, 400);
+        assertNoFraming(login);
+    }
+    finally {
+        await close();
+    }
+});
