@@ -31,7 +31,7 @@ import {
 } from "@/store/bankFeeds/bankFeedsApi";
 import { getInvoices, postInvoiceToQuickBooks } from "@/store/invoice/invoiceApi";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
-import { selectActiveHomeCurrency } from "@/store/quickBooks/quickBooksSlice";
+import { selectActiveConnection, selectActiveHomeCurrency } from "@/store/quickBooks/quickBooksSlice";
 import { requestAiPick, requestHistoryRead, requestSimilarSync } from "@/components/v2/suggestions/historyClient";
 
 import { useBankLookups } from "./coding";
@@ -67,8 +67,7 @@ export function BankTransactionsContentV2() {
   const qbConnectionId = useAppSelector((s) => s.quickBooks.qbConnectionId);
   // Mirrors the server's role rules (lib/bankFeeds/door.ts): owners and admins
   // connect banks; accountants code and post; contributors have no bank access.
-  const connections = useAppSelector((s) => s.quickBooks.connections);
-  const active = connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId);
+  const active = useAppSelector(selectActiveConnection);
   const role = active?.role?.toLowerCase();
   const canConnect = role !== "accountant" && role !== "contributor";
   const noAccess = role === "contributor";

@@ -80,6 +80,7 @@ import {
   rankSuggestedVendors,
 } from "@/lib/invoiceReviewChecks";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
+import { selectActiveConnection } from "@/store/quickBooks/quickBooksSlice";
 
 // Zoom only applies to the <img> case — a PDF's own embedded viewer already
 // has native zoom/scroll. Ported from InvoiceReviewContent (v1) so the two
@@ -425,8 +426,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const taxCodesLoading = useAppSelector((state) => state.quickBooks.taxCodesLoading);
   const taxCodesError = useAppSelector((state) => state.quickBooks.taxCodesError);
   const realmId = useAppSelector((state) => state.quickBooks.realmId);
-  const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
-  const connections = useAppSelector((state) => state.quickBooks.connections);
+  const activeConnection = useAppSelector(selectActiveConnection);
   const invoicesLoading = useAppSelector((state) => state.invoice.loading);
   // A vendor resolution belongs to ONE invoice — see vendorSlice.ts. Gated
   // here (as well as cleared in the mount effect below) because the first
@@ -1703,7 +1703,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
       action: owner ? { label: `Use ${owner.displayName}`, onClick: () => handleVendorSelect(owner._id) } : undefined,
     });
   }
-  const companyName = (connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId))?.name;
+  const companyName = activeConnection?.name;
   const billTo = invoiceObject?.extractedData?.billToName?.trim();
   if (isPendingReview && !isClaimReceipt && billTo && billToMismatch(billTo, companyName)) {
     reviewIssues.push({ text: `Billed to “${billTo}”, not ${companyName}. Check this invoice belongs to this company.`, tone: "warning" });

@@ -397,3 +397,9 @@ export const selectConnectedAccounts = createSelector(
   [(state: { quickBooks: QuickBooksState }) => state.quickBooks.connections],
   (connections) => connections.filter((c) => c.status !== "disconnected"),
 );
+
+// The company pages work in: the only connected one, else the one picked in the switcher (AppShell's rule).
+export const selectActiveConnection = createSelector(
+  [selectConnectedAccounts, (state: { quickBooks: QuickBooksState }) => state.quickBooks.qbConnectionId],
+  (connected, qbConnectionId) => (connected.length === 1 ? connected[0] : connected.find((c) => c._id === qbConnectionId)),
+);

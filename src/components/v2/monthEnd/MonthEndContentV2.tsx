@@ -11,6 +11,7 @@ import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { fetchMonthEndList, fetchMonthEndSettings, fetchPrepayment } from "@/store/monthEnd/monthEndApi";
 import type { AwaitingInvoiceDto, MonthEndSettingsDto, PrepaymentDto, ScheduleKind } from "@/store/monthEnd/monthEndApi";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
+import { selectActiveConnection } from "@/store/quickBooks/quickBooksSlice";
 import { showToast } from "@/lib/dialogManager";
 
 import { ERROR_NOTE_CLASS } from "./shared";
@@ -36,9 +37,7 @@ export function MonthEndContentV2({ openSchedule = null }: { openSchedule?: { id
   const dispatch = useAppDispatch();
   const router = useRouter();
   const provider = useActiveProvider();
-  const connections = useAppSelector((state) => state.quickBooks.connections);
-  const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
-  const active = connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId);
+  const active = useAppSelector(selectActiveConnection);
   const activeId = active?._id ?? "";
   const canPost = POSTING_ROLES.has(active?.role ?? "");
 

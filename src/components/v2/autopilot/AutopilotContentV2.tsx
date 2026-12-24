@@ -12,6 +12,7 @@ import { confirmDialog } from "@/lib/dialogManager";
 import { formatDetailAmount } from "@/lib/invoiceDetailTheme";
 import { useAppSelector } from "@/store/hooks";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
+import { selectActiveConnection } from "@/store/quickBooks/quickBooksSlice";
 import { CompactListRow, DataTable, PageHeader, SearchInput, Tabs } from "@/components/v2/ui";
 import type { DataTableColumn } from "@/components/v2/ui";
 
@@ -30,13 +31,11 @@ export function AutopilotContentV2() {
   const router = useRouter();
   const provider = useActiveProvider();
   useEnsureInvoices();
-  const connections = useAppSelector((state) => state.quickBooks.connections);
-  const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
   const accounts = useAppSelector((state) => state.quickBooks.accounts);
   const { invoices, pendingInvoices, autoPostedInvoices, manualPostedInvoices, loading: invoicesLoading } = useAppSelector(
     (state) => state.invoice,
   );
-  const activeConnection = connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId);
+  const activeConnection = useAppSelector(selectActiveConnection);
   const companyName = activeConnection?.name || "this company";
 
   const [activeTab, setActiveTab] = useState<AutopilotTab>("overview");

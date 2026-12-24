@@ -15,6 +15,7 @@ import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import { fetchPrepayments } from "@/store/monthEnd/monthEndApi";
 import type { PrepaymentDto, ScheduleKind } from "@/store/monthEnd/monthEndApi";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
+import { selectActiveConnection } from "@/store/quickBooks/quickBooksSlice";
 
 import { prepaymentError, servicePeriodDays } from "./PrepaymentFields";
 
@@ -136,9 +137,7 @@ function MarkAsPrepaymentModal({
 
 export function InvoicePrepaymentCard({ invoice }: { invoice: InvoiceRecord }) {
   const dispatch = useAppDispatch();
-  const connections = useAppSelector((state) => state.quickBooks.connections);
-  const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
-  const active = connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId);
+  const active = useAppSelector(selectActiveConnection);
   const canPost = POSTING_ROLES.has(active?.role ?? "");
   const posted = invoice.postedStatus === "auto" || invoice.postedStatus === "manual";
   const eligible = canPost && posted && !invoice.claimReceipt && !invoice.expenseClaimId;

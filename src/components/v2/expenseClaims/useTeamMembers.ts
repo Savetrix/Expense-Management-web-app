@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { canOpenPage } from "@/lib/pageAccess";
 import { fetchQBMembers } from "@/store/quickBooks/quickBooksApi";
+import { selectActiveConnection } from "@/store/quickBooks/quickBooksSlice";
 
 import type { CompanyRole } from "./shared";
 
@@ -49,11 +50,9 @@ function toPerson(user: RawUser, role?: string): TeamPerson | null {
  */
 export function useTeamMembers() {
   const dispatch = useAppDispatch();
-  const connections = useAppSelector((state) => state.quickBooks.connections);
-  const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
   const selfId: string = useAppSelector((state) => state.auth.user?.data?.user?._id) ?? "";
 
-  const activeConnection = connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId);
+  const activeConnection = useAppSelector(selectActiveConnection);
   const activeId = activeConnection?._id ?? "";
   const role = (activeConnection?.role ?? "") as CompanyRole;
 

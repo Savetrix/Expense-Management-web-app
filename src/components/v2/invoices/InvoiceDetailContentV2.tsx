@@ -15,6 +15,7 @@ import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { deleteInvoice, getInvoiceDetails, postInvoiceToQuickBooks } from "@/store/invoice/invoiceApi";
 import { fetchQuickBooksAccounts, fetchQuickBooksTaxCodes } from "@/store/quickBooks/quickBooksApi";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
+import { selectActiveConnection } from "@/store/quickBooks/quickBooksSlice";
 import { billReadiness } from "@/components/v2/bankTransactions/billPay";
 import {
   computeLineItemsTax,
@@ -224,11 +225,7 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
   const posting = useAppSelector((state) => state.invoice.posting);
   const provider = useActiveProvider();
   // Same role rule as the bank screen: contributors never post.
-  const role = useAppSelector((state) => {
-    const { connections, qbConnectionId } = state.quickBooks;
-    const active = connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId);
-    return active?.role?.toLowerCase();
-  });
+  const role = useAppSelector((state) => selectActiveConnection(state)?.role?.toLowerCase());
 
   const [scanLoading, setScanLoading] = useState(true);
   const [scanZoom, setScanZoom] = useState(1);
