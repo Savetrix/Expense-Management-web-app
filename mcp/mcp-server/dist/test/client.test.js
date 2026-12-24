@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { SavetrixClient } from "../client/savetrixClient.js";
 import { SessionStore } from "../session.js";
 import { unwrapList, unwrapOne, getPagination, UpstreamPayloadError, } from "../client/unwrap.js";
-import { uploadInvoice, resolveUploadSource } from "../client/invoices.js";
+import { uploadInvoice, resolveUploadSource, publicLookup } from "../client/invoices.js";
 import { listConnections } from "../client/quickbooks.js";
 import { getMySubscription, listPlans } from "../client/subscription.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
@@ -368,14 +368,46 @@ test("resolveUploadSource refuses filePath when the caller disallows it", async 
 });
 test("resolveUploadSource downloads fileUrl and infers name and type", async () => {
     const scope = new MockAdapter(axios);
-    scope.onGet("https://files.test/bill-42.pdf").reply(200, Buffer.from("%PDF-1.7 bytes"), {
-        "content-type": "application/pdf",
+    let sawLookup;
+    scope.onGet("https://files.test/bill-42.pdf").reply((config) => {
+        sawLookup = config.lookup;
+        return [200, Buffer.from("%PDF-1.7 bytes"), { "content-type": "application/pdf" }];
     });
     const resolved = await resolveUploadSource({ fileUrl: "https://files.test/bill-42.pdf" });
     assert.equal(resolved.fileName, "bill-42.pdf");
     assert.equal(resolved.mimeType, "application/pdf");
     assert.ok(resolved.bytes.length > 0);
+    assert.equal(sawLookup, publicLookup, "the download must connect through the pinned public lookup");
     scope.restore();
+});
+// L-36: the old string patterns let these through. Nothing dials the network
+// either way: the mock answers anything that gets past the guard.
+test("resolveUploadSource refuses the ranges the old patterns missed", async () => {
+    const scope = new MockAdapter(axios);
+    scope.onAny().reply(200, Buffer.from("%PDF"));
+    try {
+        for (const url of [
+            "http://[::]/x.pdf",
+            "http://[::1]/x.pdf",
+            "http://[fe80::1]/x.pdf",
+            "http://[::7f00:1]/x.pdf",
+            "http://100.64.0.1/x.pdf",
+            "http://224.0.0.1/x.pdf",
+            "http://localhost./x.pdf",
+        ]) {
+            await assert.rejects(resolveUploadSource({ fileUrl: url }), /public host/, url);
+        }
+        assert.equal(scope.history.get.length, 0);
+    }
+    finally {
+        scope.restore();
+    }
+});
+test("publicLookup refuses a host that resolves to a private address", async () => {
+    await assert.rejects(publicLookup("localhost"), /public host/);
+});
+test("publicLookup returns a public IP literal without DNS traffic", async () => {
+    assert.deepEqual(await publicLookup("8.8.8.8"), [[{ address: "8.8.8.8", family: 4 }]]);
 });
 // 21 Dec findings, items 14 and 16.
 const subClient = async () => {
