@@ -8,6 +8,7 @@ import {
   logoutUser,
   updateProfileIcon,
   updateUserProfile,
+  setAccountPassword,
   googleLogin,
   appleLogin,
   microsoftLogin,
@@ -242,6 +243,10 @@ const authSlice = createSlice({
       .addCase(updateUserProfile.rejected, (state, action) => {
         state.loading = false;
         state.error = action.payload;
+      })
+
+      .addCase(setAccountPassword.fulfilled, (state, action) => {
+        state.user = action.payload;
       })
 
       // =========================

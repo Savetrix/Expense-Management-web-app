@@ -233,7 +233,7 @@ export const createRemoteApp = (config) => {
             }
             else if (/social|google|apple|microsoft|oauth|provider|no.*password|password.*not.*set/i.test(msg)) {
                 userError =
-                    "This account uses social login. If it's Google, use Continue with Google above. For Apple or Microsoft, set a password at scantrix.ai/forgot-password, then try again.";
+                    "This account uses social login. If it's Google, use Continue with Google above. For Apple or Microsoft, sign in to ScanTrix on the web with that account first, then add a password under Account → Set a password and try again.";
             }
             else if (/timeout|ETIMEDOUT|ECONNRESET|network|ENOTFOUND/i.test(msg)) {
                 userError = "Could not reach ScanTrix servers. Please check your connection and try again.";

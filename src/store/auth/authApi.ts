@@ -316,9 +316,10 @@ export const logoutUser = createAsyncThunk(
 // ================================
 // Backend contract (src/routes/auth.routes.js + auth.controller.js):
 // POST /auth/forgot-password { email } sends a 6-digit OTP (10-min expiry,
-// 60s resend cooldown) to that email if an active account exists for it —
-// including Google/Apple-only accounts with no password yet, since
-// resetPassword doubles as a way to add a password to an OAuth account.
+// 60s resend cooldown) to that email if an active account with a password
+// exists for it. Google/Apple/Microsoft-only accounts get the same answer and
+// no code (D-44); they add a password from Account → Set a password
+// (setAccountPassword).
 
 interface ForgotPasswordPayload {
   email: string;
@@ -413,6 +414,47 @@ export const resetPassword = createAsyncThunk(
         "Could not reset password";
 
       return thunkAPI.rejectWithValue(errorMessage);
+    }
+  }
+);
+
+
+
+// ================================
+// SET PASSWORD (social-only accounts)
+// ================================
+// POST /auth/set-password { password } — a Google/Apple/Microsoft-only
+// account adds a password (to sign in with email, e.g. in Claude). It
+// signs out every other session and returns fresh tokens, which replace
+// the stored ones at once (the old ones stop working).
+
+export const setAccountPassword = createAsyncThunk(
+  "auth/setAccountPassword",
+
+  async (data: { password: string }, thunkAPI) => {
+    try {
+      const response = await api.post("/auth/set-password", data);
+      const { accessToken, refreshToken } = response.data?.data ?? {};
+      await saveAccessToken(accessToken);
+      await saveRefreshToken(refreshToken);
+
+      const current = (thunkAPI.getState() as RootState).auth.user;
+      const next = {
+        ...current,
+        data: {
+          ...current?.data,
+          accessToken,
+          refreshToken,
+          user: { ...current?.data?.user, hasPassword: true },
+        },
+      };
+      await saveUser(next);
+
+      return next;
+    } catch (error: any) {
+      return thunkAPI.rejectWithValue(
+        error?.response?.data?.message || error?.message || "Could not set the password"
+      );
     }
   }
 );
