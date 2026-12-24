@@ -99,7 +99,6 @@ export const getInvoiceDetails = createAsyncThunk(
       return withScheduleSummary(payload?.data) ?? payload?.data ?? payload;
     } catch (error: any) {
       console.log("========== GET DETAILS ERROR ==========");
-      console.log(error);
       return thunkAPI.rejectWithValue(getErrorMessage(error));
     }
   },
@@ -172,7 +171,6 @@ export const getInvoices = createAsyncThunk(
       return uniqueInvoices;
     } catch (error: any) {
       console.log("========== GET INVOICES ERROR ==========");
-      console.log(error);
       return thunkAPI.rejectWithValue(getErrorMessage(error));
     }
   },
@@ -360,7 +358,6 @@ export const postInvoiceToQuickBooks = createAsyncThunk(
         return response.data;
       } catch (error: any) {
         console.log("========== POST QB ERROR ==========");
-        console.log(error);
         // No answer (timeout, dropped connection, gateway 504): the server may
         // still be creating the bill, so say so instead of inviting a re-post.
         const outcomeUnknown =
@@ -412,7 +409,6 @@ export const updateInvoiceExtractedData = createAsyncThunk(
       return response.data;
     } catch (error: any) {
       console.log("========== UPDATE INVOICE EXTRACTED DATA ERROR ==========");
-      console.log(error);
       return thunkAPI.rejectWithValue(getErrorMessage(error));
     }
   },
@@ -445,7 +441,6 @@ export const rejectInvoice = createAsyncThunk(
       return response.data;
     } catch (error: any) {
       console.log("========== REJECT INVOICE ERROR ==========");
-      console.log(error);
       return thunkAPI.rejectWithValue(getErrorMessage(error));
     }
   },
@@ -477,7 +472,6 @@ export const deleteInvoice = createAsyncThunk(
       return { invoiceId: data.invoiceId };
     } catch (error: any) {
       console.log("========== DELETE INVOICE ERROR ==========");
-      console.log(error);
       return thunkAPI.rejectWithValue(getErrorMessage(error));
     }
   },
