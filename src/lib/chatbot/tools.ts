@@ -16,6 +16,7 @@ import axios from "axios";
 import type { ExtractedData, InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import type { GLAccount, TaxCode, Vendor } from "@/store/quickBooks/quickBooksSlice";
 import { getInvoiceStatus, getInvoiceTitle } from "@/lib/invoiceDisplay";
+import { fetchRemainingPages, retryOn429 } from "@/lib/fetchAllPages";
 import { ConsumedOperations, mintConsentTicket, verifyConsentTicket } from "./consent";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { pendingForChat } from "@/lib/dashboard/pending";
@@ -135,10 +136,10 @@ function savetrixPost<T>(path: string, body: unknown, accessToken: string, qbCon
   });
 }
 
-function savetrixPatch<T>(path: string, body: unknown, accessToken: string, qbConnectionId: string) {
+function savetrixPatch<T>(path: string, body: unknown, accessToken: string, qbConnectionId: string, timeout = 30000) {
   return axios.patch<T>(path, body, {
     baseURL: BASE_URL,
-    timeout: 30000,
+    timeout,
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "X-QB-Id": qbConnectionId,
@@ -222,24 +223,15 @@ async function fetchAllInvoices(
 
   // The backend filters on `postedStatus` and ignores `status`.
   const baseParams = { limit: PAGE_LIMIT, ...(status ? { postedStatus: status } : {}) };
-  const first = await savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, {
-    page: 1,
-    ...baseParams,
-  });
+  const first = await retryOn429(() => savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, { page: 1, ...baseParams }));
   const totalPages = first.data?.data?.pagination?.totalPages || 1;
   let invoices = first.data?.data?.invoices || [];
 
-  // A few pages at a time and at most 50 (the backend refuses 30 at once with
-  // 429); an invoice returned on two pages counts once, as in invoiceApi.ts.
+  // At most 50 pages, 4 at a time with a 429 retry (fetchAllPages.ts); an
+  // invoice returned on two pages counts once, as in invoiceApi.ts.
   const pages = Math.min(totalPages, 50);
-  for (let page = 2; page <= pages; page += 4) {
-    const batch = await Promise.all(
-      Array.from({ length: Math.min(4, pages - page + 1) }, (_, i) =>
-        savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, { page: page + i, ...baseParams }),
-      ),
-    );
-    for (const res of batch) invoices = invoices.concat(res.data?.data?.invoices || []);
-  }
+  const rest = await fetchRemainingPages(pages, (page) => savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, { page, ...baseParams }));
+  for (const res of rest) invoices = invoices.concat(res.data?.data?.invoices || []);
 
   const seen = new Set<string>();
   // The backend ignores ?status=, so the status is checked here too.
@@ -348,6 +340,7 @@ export interface SummarizeSpendArgs {
   groupBy: "vendor" | "month" | "status";
   fromDate?: string;
   toDate?: string;
+  status?: "posted" | "all" | "pending" | "manual" | "auto" | "failed" | "processing";
 }
 
 export interface SpendGroup {
@@ -364,8 +357,13 @@ export async function summarizeSpend(
   accessToken: string,
   qbConnectionId: string,
   args: SummarizeSpendArgs,
-): Promise<{ groups: SpendGroup[]; notCounted?: { count: number; invoices: string[]; reason: string } }> {
-  const invoices = await fetchAllInvoices(accessToken, qbConnectionId);
+): Promise<{ status: string; groups: SpendGroup[]; notCounted?: { count: number; invoices: string[]; reason: string } }> {
+  // Posted (auto + manual) by default, like the dashboard (topVendors.ts): a
+  // failed duplicate or an unreviewed scan isn't spend (M-32). A by-status
+  // breakdown keeps each status in its own group, so it counts them all.
+  const status = args.status ?? (args.groupBy === "status" ? "all" : "posted");
+  const invoices = (await fetchAllInvoices(accessToken, qbConnectionId, status === "posted" || status === "all" ? undefined : status))
+    .filter((i) => status !== "posted" || i.postedStatus === "auto" || i.postedStatus === "manual");
   const from = parseRangeStart(args.fromDate);
   const to = parseRangeEnd(args.toDate);
 
@@ -420,6 +418,7 @@ export async function summarizeSpend(
   }
 
   return {
+    status,
     groups: [...groups.entries()].map(([key, currencyTotals]) => ({
       key,
       totals: [...currencyTotals.entries()].map(([currency, data]) => ({ currency, ...data })),
@@ -616,6 +615,7 @@ export async function postInvoiceToQuickBooks(
       { vendorId: args.vendorId, postedStatus: "manual", extractedData: args.extractedData },
       accessToken,
       qbConnectionId,
+      90_000, // 90 s, as the review page: a bill with a large attachment can outlast 30 s.
     );
     const invoice = unwrapWriteResult(res.data, ["invoice"]);
     return isInvoiceRecord(invoice) ? toInvoiceDetailChatContext(invoice) : { success: true };
@@ -1153,7 +1153,7 @@ function previewLookups(accessToken: string, qbConnectionId: string): PreviewLoo
   return {
     invoice: async (id) => {
       const detail = await getInvoiceDetail(accessToken, qbConnectionId, { invoiceId: id });
-      return "error" in detail ? null : { vendor: detail.vendor, invoiceNumber: detail.invoiceNumber, totalAmount: detail.totalAmount, currency: detail.currency };
+      return "error" in detail ? null : { vendor: detail.vendor, invoiceNumber: detail.invoiceNumber, totalAmount: detail.totalAmount, currency: detail.currency, posted: detail.status === "auto" || detail.status === "manual" };
     },
     vendorName: async (id) => {
       const [active, inactive] = await Promise.all(["active", "inactive"].map((status) => savetrixGet<{ data?: { vendors?: Vendor[] } }>("/quickbooks/vendors", accessToken, qbConnectionId, status === "inactive" ? { status } : undefined).then((r) => r.data?.data?.vendors ?? []).catch(() => [] as Vendor[])));
@@ -1280,6 +1280,8 @@ export async function callTool(
         const ticket = requestId ? mintConsentTicket(name, args, accessToken, requestId) : undefined;
         if (ticket) {
           options.pendingTickets?.push(ticket);
+          // Same index as its ticket: else the dialog shows the model's prose, or another call's preview, over this ticket (M-33).
+          options.pendingPreviews?.push(await describeChange(name, args, accessToken, qbConnectionId, previewLookups(accessToken, qbConnectionId)));
           options.pendingCalls?.push({ name, args });
         }
         return {

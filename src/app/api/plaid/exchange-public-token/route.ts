@@ -9,8 +9,8 @@ import { after } from "next/server";
 import { connectItem, findDuplicateItem } from "@/lib/bankFeeds/connect";
 import { bankContext, errorResponse, fail, json, readJson } from "@/lib/bankFeeds/http";
 import { plaidGateway } from "@/lib/bankFeeds/plaid";
-import { listAccountViews } from "@/lib/bankFeeds/store";
-import { syncItem } from "@/lib/bankFeeds/sync";
+import { listAccountViews, logEvent } from "@/lib/bankFeeds/store";
+import { removeLogin, syncItem } from "@/lib/bankFeeds/sync";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -35,6 +35,8 @@ export async function POST(request: Request) {
     if (duplicate) {
       return fail(409, `${duplicate.institutionName} is already connected to ${ctx.connection.name}.`, { reason: "duplicate" });
     }
+    // A revoked login of the same bank is replaced by this fresh one (M-28).
+    const twin = await findDuplicateItem(ctx.db, ctx.connection.id, meta, "revoked");
     const gateway = plaidGateway(ctx.config);
     const item = await connectItem(ctx.db, gateway, ctx.config, {
       qbConnectionId: ctx.connection.id,
@@ -42,6 +44,10 @@ export async function POST(request: Request) {
       publicToken,
       meta,
     });
+    if (twin) {
+      await removeLogin(ctx.db, gateway, ctx.config, twin);
+      await logEvent(ctx.db, { qbConnectionId: ctx.connection.id, itemId: twin._id, actor: ctx.caller.userId, action: "bank.login_replaced", detail: { by: item._id } });
+    }
     // Plaid sends SYNC_UPDATES_AVAILABLE only after the first sync call, so
     // make it now — after the response, so the user is not kept waiting.
     after(() => syncItem(ctx.db, gateway, ctx.config, item._id, ctx.caller.userId).catch((e) => console.error("[bank] first sync failed", e?.message)));

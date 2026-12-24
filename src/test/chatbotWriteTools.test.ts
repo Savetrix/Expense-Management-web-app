@@ -234,6 +234,22 @@ describe("post_invoice_to_qb (PATCH /invoices/:id — destructive)", () => {
     assert.equal((result as ToolResult).status, "manual");
   });
 
+  it("post_invoice_to_qb waits 90 s for the API (R-14)", async () => {
+    const stub = stubPostToQb(
+      { _id: "inv-1", postedStatus: "pending" },
+      { data: { data: { invoice: { _id: "inv-1", postedStatus: "manual" } } } },
+    );
+
+    await postInvoiceToQuickBooks(ACCESS_TOKEN, QB_CONNECTION_ID, {
+      invoiceId: "inv-1",
+      vendorId: "v-1",
+      extractedData: {},
+      confirm: true,
+    });
+
+    assert.equal((stub.mock.patchCalls[0][2] as { timeout: number }).timeout, 90_000);
+  });
+
   it("refuses to re-post an invoice already in QuickBooks (preflight guard)", async () => {
     // A "pending" invoice that actually already has a billId — the exact
     // non-transactional-scan failure mode. The preflight GET must stop the

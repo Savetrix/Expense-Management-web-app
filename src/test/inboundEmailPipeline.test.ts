@@ -38,6 +38,7 @@ import {
 import { hashAliasLocalPart } from "../lib/inboundEmail/alias";
 import { publicAlias } from "../lib/inboundEmail/apiAuth";
 import { classifyRejection } from "../lib/inboundEmail/idempotency";
+import { InboundTransientError } from "../lib/inboundEmail/types";
 import type { NormalizedInboundEvent } from "../lib/inboundEmail/types";
 
 // ==============================
@@ -649,7 +650,8 @@ interface FakeOptions {
     message?: string;
   }>;
   acquireFails?: "unauthorized" | "transient";
-  fetchThrows?: boolean;
+  fetchThrows?: boolean | "permanent";
+  listThrows?: "transient" | "permanent";
   downloadTransient?: boolean;
   /** What the roster re-check of the alias's creator reports (H-06). */
   creator?: CreatorCheck;
@@ -712,7 +714,8 @@ function fakes(options: FakeOptions = {}) {
 
   const provider = {
     async fetchEmail() {
-      if (options.fetchThrows) throw new Error("boom");
+      if (options.fetchThrows === "permanent") throw new Error("resend-permanent-401");
+      if (options.fetchThrows) throw new InboundTransientError("resend-503");
       return {
         id: "em_1",
         from: options.fetchedFrom ?? "nikhil@savetrix.com",
@@ -727,6 +730,8 @@ function fakes(options: FakeOptions = {}) {
       };
     },
     async listAttachments() {
+      if (options.listThrows === "permanent") throw new Error("resend-permanent-404");
+      if (options.listThrows) throw new InboundTransientError("resend-503");
       return metas;
     },
     async download(url: string) {
@@ -1089,6 +1094,31 @@ describe("inbound pipeline", () => {
 
   it("asks for redelivery when the provider fetch fails", async () => {
     const { authority, provider } = fakes({ fetchThrows: true });
+    const result = await processInboundEvent(event(), { config: config(), authority, provider });
+    assert.equal(result.kind, "retry");
+  });
+
+  it("settles a permanent provider fetch error instead of asking for redelivery (L-32)", async () => {
+    const { authority, provider, uploads } = fakes({ fetchThrows: "permanent" });
+    const result = await processInboundEvent(event(), { config: config(), authority, provider });
+    assert.equal(result.kind, "rejected");
+    if (result.kind === "rejected") assert.equal(result.code, "invalid_payload");
+    const record = await readMessage("msg_1");
+    assert.equal(record?.status, "rejected");
+    assert.equal(record?.detail, "resend-permanent-401");
+    assert.equal(uploads.length, 0);
+  });
+
+  it("settles a permanent attachment-listing error (L-32)", async () => {
+    const { authority, provider, uploads } = fakes({ listThrows: "permanent" });
+    const result = await processInboundEvent(event(), { config: config(), authority, provider });
+    assert.equal(result.kind, "rejected");
+    if (result.kind === "rejected") assert.equal(result.code, "invalid_payload");
+    assert.equal(uploads.length, 0);
+  });
+
+  it("still asks for redelivery when attachment listing is transiently down", async () => {
+    const { authority, provider } = fakes({ listThrows: "transient" });
     const result = await processInboundEvent(event(), { config: config(), authority, provider });
     assert.equal(result.kind, "retry");
   });

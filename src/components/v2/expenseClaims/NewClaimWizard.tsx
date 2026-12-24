@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Spinner } from "@/components/ui/Spinner";
 import { Modal, ModalDefinitionRow, ProgressBar } from "@/components/v2/ui";
+import { UPLOAD_ACCEPT } from "@/components/v2/invoices/InvoiceDropzone";
 import { confirmDialog, showToast } from "@/lib/dialogManager";
 import {
   createExpenseClaim,
@@ -268,7 +269,7 @@ export function NewClaimWizard({ open, onClose, role, selfId, canOpenInvoices, i
         ref={fileInputRef}
         type="file"
         multiple
-        accept="image/*,.pdf"
+        accept={UPLOAD_ACCEPT}
         className="hidden"
         onChange={(e) => void handleFiles(e.target.files)}
       />

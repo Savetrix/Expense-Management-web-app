@@ -11,7 +11,7 @@ import { connectItem, findDuplicateItem } from "../lib/bankFeeds/connect";
 import { __closeBankDbForTests, type Db } from "../lib/bankFeeds/db";
 import { PlaidCallError, type PlaidGateway, type SyncPage } from "../lib/bankFeeds/plaid";
 import { listAccountViews, markItemRemoved, removeAccount } from "../lib/bankFeeds/store";
-import { openAccessToken, syncItem } from "../lib/bankFeeds/sync";
+import { openAccessToken, removeLogin, retryRemovals, syncDueItems, syncItem } from "../lib/bankFeeds/sync";
 import { __seedWebhookKeyForTests, actionFor, verifyPlaidWebhook } from "../lib/bankFeeds/webhook";
 
 import { BANK_TEST_DB_NAME, clearBankTestData, openTestDb, resetBankTestDatabase } from "./helpers/bankTestDb";
@@ -54,6 +54,7 @@ class FakePlaid implements PlaidGateway {
   syncCalls: (string | null)[] = [];
   failNext: PlaidCallError | null = null;
   removed: string[] = [];
+  failRemove: PlaidCallError | null = null;
   accounts = [account("acc-1", "0000"), account("acc-2", "1111", "Plaid Saving")];
   async createLinkToken() {
     return { linkToken: "link-sandbox-1", expiration: "2026-10-21T00:00:00Z" };
@@ -75,6 +76,11 @@ class FakePlaid implements PlaidGateway {
     return page ?? { added: [], modified: [], removed: [], accounts: [], nextCursor: cursor ?? "c0", hasMore: false };
   }
   async removeItem(token: string) {
+    if (this.failRemove) {
+      const e = this.failRemove;
+      this.failRemove = null;
+      throw e;
+    }
     this.removed.push(token);
   }
   async itemError() {
@@ -140,6 +146,21 @@ describe("bank connect and sync", { skip: URL ? false : "BANK_TEST_MONGODB_URI n
     assert.ok(dup);
     const otherCompany = await findDuplicateItem(db, "qb-2", { institutionId: "ins_109508", institutionName: null, accountMasks: ["0000"] });
     assert.equal(otherCompany, null);
+  });
+
+  it("a revoked login doesn't block connecting the bank fresh (M-28)", async () => {
+    const item = await connect();
+    await db.items.updateOne({ _id: item._id }, { $set: { status: "revoked" } });
+    const meta = { institutionId: "ins_109508", institutionName: null, accountMasks: ["0000"] };
+    assert.equal(await findDuplicateItem(db, "qb-1", meta), null);
+    assert.equal((await findDuplicateItem(db, "qb-1", meta, "revoked"))?._id, item._id);
+  });
+
+  it("a live login still blocks a duplicate connect and is never taken for a revoked twin", async () => {
+    const item = await connect();
+    const meta = { institutionId: "ins_109508", institutionName: null, accountMasks: ["0000"] };
+    assert.equal((await findDuplicateItem(db, "qb-1", meta))?._id, item._id);
+    assert.equal(await findDuplicateItem(db, "qb-1", meta, "revoked"), null);
   });
 
   it("pages through a sync, flips the sign, skips pending, and saves the cursor at the end", async () => {
@@ -212,6 +233,30 @@ describe("bank connect and sync", { skip: URL ? false : "BANK_TEST_MONGODB_URI n
     assert.ok(row?.removedAt);
   });
 
+  it("a change from the bank to a line already sent is flagged, not applied", async () => {
+    const item = await connect();
+    plaid.pages = [page({ added: [txn("t1", "acc-1", 120)], nextCursor: "c1" })];
+    await syncItem(db, plaid, config, item._id);
+    await db.txns.updateOne({ plaidTransactionId: "t1" }, { $set: { postingStatus: "posted" } });
+    plaid.pages = [page({ modified: [txn("t1", "acc-1", 100)], nextCursor: "c2" })];
+    await syncItem(db, plaid, config, item._id);
+    const row = (await db.txns.findOne({ plaidTransactionId: "t1" }))!;
+    assert.equal(row.amountCents, -12000);
+    assert.deepEqual({ ...row.bankChange, at: undefined }, { kind: "modified", amountCents: -10000, date: "2026-10-01", at: undefined });
+  });
+
+  it("a removal of a line already sent keeps it shown", async () => {
+    const item = await connect();
+    plaid.pages = [page({ added: [txn("t1", "acc-1", 120)], nextCursor: "c1" })];
+    await syncItem(db, plaid, config, item._id);
+    await db.txns.updateOne({ plaidTransactionId: "t1" }, { $set: { postingStatus: "posted" } });
+    plaid.pages = [page({ removed: [{ transaction_id: "t1", account_id: "acc-1" }], nextCursor: "c2" })];
+    await syncItem(db, plaid, config, item._id);
+    const row = (await db.txns.findOne({ plaidTransactionId: "t1" }))!;
+    assert.equal(row.removedAt, null);
+    assert.equal(row.bankChange?.kind, "removed");
+  });
+
   it("marks the login as needing re-login when the bank asks for it", async () => {
     const item = await connect();
     plaid.failNext = new PlaidCallError("ITEM_LOGIN_REQUIRED", "ITEM_ERROR", "login required", null, 400, "r");
@@ -223,6 +268,26 @@ describe("bank connect and sync", { skip: URL ? false : "BANK_TEST_MONGODB_URI n
     // The next clean sync clears it.
     await syncItem(db, plaid, config, item._id);
     assert.equal((await listAccountViews(db, "qb-1"))[0].status, "connected");
+  });
+
+  it("a login with a sync error shows it", async () => {
+    const item = await connect();
+    plaid.failNext = new PlaidCallError("INSTITUTION_DOWN", "INSTITUTION_ERROR", "x", null, 400, null);
+    assert.equal((await syncItem(db, plaid, config, item._id)).status, "failed");
+    const [view] = await listAccountViews(db, "qb-1");
+    assert.equal(view.status, "error");
+    assert.match(view.statusDetail ?? "", /INSTITUTION_DOWN/);
+    // The next clean sync clears it.
+    await syncItem(db, plaid, config, item._id);
+    assert.equal((await listAccountViews(db, "qb-1"))[0].status, "connected");
+  });
+
+  it("a login the webhook marked in error shows it", async () => {
+    const item = await connect();
+    await db.items.updateOne({ _id: item._id }, { $set: { status: "error", errorCode: "ITEM_LOCKED" } });
+    const [view] = await listAccountViews(db, "qb-1");
+    assert.equal(view.status, "error");
+    assert.match(view.statusDetail ?? "", /ITEM_LOCKED/);
   });
 
   it("lets only one sync run per login; a second request is folded into the running one", async () => {
@@ -253,6 +318,37 @@ describe("bank connect and sync", { skip: URL ? false : "BANK_TEST_MONGODB_URI n
     assert.ok(row.removedAt);
     assert.equal(row.sealedAccessToken, "removed");
     assert.equal(await removeAccount(db, "qb-2", a.id), -1, "another company cannot touch it");
+  });
+
+  it("a removal Plaid doesn't confirm keeps the token, and the retry finishes it", async () => {
+    const item = await connect();
+    plaid.failRemove = new PlaidCallError("INTERNAL_SERVER_ERROR", "API_ERROR", "x", null, 500, null);
+    assert.equal(await removeLogin(db, plaid, config, item), false);
+    let row = (await db.items.findOne({ _id: item._id }))!;
+    assert.ok(row.removedAt);
+    assert.equal(openAccessToken(config, row), "access-sandbox-p1");
+    assert.deepEqual(await listAccountViews(db, "qb-1"), []);
+    assert.equal(await retryRemovals(db, plaid, config, { qbConnectionId: "qb-1" }), 1);
+    row = (await db.items.findOne({ _id: item._id }))!;
+    assert.equal(row.sealedAccessToken, "removed");
+    assert.ok(plaid.removed.includes("access-sandbox-p1"));
+    assert.equal(await retryRemovals(db, plaid, config, { qbConnectionId: "qb-1" }), 0, "nothing left to retry");
+  });
+
+  it("a login already gone at Plaid counts as removed", async () => {
+    const item = await connect();
+    plaid.failRemove = new PlaidCallError("ITEM_NOT_FOUND", "ITEM_ERROR", "x", null, 400, null);
+    assert.equal(await removeLogin(db, plaid, config, item), true);
+    assert.equal((await db.items.findOne({ _id: item._id }))!.sealedAccessToken, "removed");
+  });
+
+  it("syncDueItems retries a failed removal first", async () => {
+    const item = await connect();
+    plaid.failRemove = new PlaidCallError("INTERNAL_SERVER_ERROR", "API_ERROR", "x", null, 500, null);
+    assert.equal(await removeLogin(db, plaid, config, item), false);
+    await syncDueItems(db, plaid, config, "qb-1");
+    assert.equal((await db.items.findOne({ _id: item._id }))!.sealedAccessToken, "removed");
+    assert.ok(plaid.removed.includes("access-sandbox-p1"));
   });
 });
 

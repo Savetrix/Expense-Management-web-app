@@ -62,7 +62,7 @@ const REJECTION_COPY: Record<string, string> = {
   no_supported_attachments: "No invoice attachment found — only images or inline logos.",
   forwarded_as_attachment:
     "This was forwarded as an attachment, so the invoice is nested inside another email. Forward it normally instead, or attach the invoice file directly.",
-  unsupported_file_type: "Attachment wasn't a PDF or an image.",
+  unsupported_file_type: "Attachment wasn't a PDF, JPEG, PNG, WebP or HEIC file.",
   content_type_mismatch: "Attachment's contents didn't match its file type.",
   file_too_large: "Attachment was too large.",
   too_many_attachments: "Too many attachments in one email.",
@@ -259,7 +259,7 @@ function UsernameEditor({
     const outcome = await dispatch(checkInboundUsername({ username: value }));
     setChecking(false);
     if (checkInboundUsername.fulfilled.match(outcome)) setResult(outcome.payload);
-    else showToast("Couldn't check that username. Please try again.", "error");
+    else showToast(outcome.payload?.message ?? "Couldn't check that username. Please try again.", "error");
   };
 
   const confirm = async () => {

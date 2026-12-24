@@ -59,6 +59,7 @@ import {
   type MessageAttachmentRecord,
   type MessageRecord,
 } from "./store";
+import { InboundTransientError } from "./types";
 import type {
   InboundAuthResultsDiagnostics,
   InboundMessageStatus,
@@ -259,9 +260,14 @@ export async function processInboundEvent(
   let fetched;
   try {
     fetched = await provider.fetchEmail(event.providerEmailId, config.providerApiKey);
-  } catch {
-    // Transient by classification inside the client. Do NOT mark terminal —
-    // returning 503 lets the provider redeliver into a resumable record.
+  } catch (error) {
+    // Only what the client classified as transient is redelivered (503).
+    // A 4xx (bad API key, unknown email) fails identically every time (L-32).
+    if (!(error instanceof InboundTransientError)) {
+      const detail = error instanceof Error ? error.message : "provider fetch failed";
+      await finish("rejected", "invalid_payload", detail, alias);
+      return { kind: "rejected", code: "invalid_payload", correlationId, detail };
+    }
     record = { ...record, status: "fetching", detail: "provider fetch failed" };
     return retry("provider-fetch-failed");
   }
@@ -359,7 +365,13 @@ export async function processInboundEvent(
       config.providerApiKey,
       config.limits.maxAttachments,
     );
-  } catch {
+  } catch (error) {
+    // Same split as step 4: only a transient listing failure is redelivered (L-32).
+    if (!(error instanceof InboundTransientError)) {
+      const detail = error instanceof Error ? error.message : "attachment listing failed";
+      await finish("rejected", "invalid_payload", detail, alias);
+      return { kind: "rejected", code: "invalid_payload", correlationId, detail };
+    }
     record = { ...record, status: "fetching", detail: "attachment listing failed" };
     return retry("attachment-list-failed");
   }

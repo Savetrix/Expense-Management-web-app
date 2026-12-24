@@ -255,7 +255,7 @@ export async function listBankAccounts(accessToken: string, qbConnectionId: stri
       currency: a.currency,
       balance: a.currentBalance,
       lastSynced: a.lastSyncedAt,
-      status: a.status === "needs_relogin" ? "needs the bank sign-in again (Bank screen)" : a.status,
+      status: a.status === "needs_relogin" ? "needs the bank sign-in again (Bank screen)" : a.status === "error" ? `not syncing: ${a.statusDetail}` : a.status,
       inAccountingSoftwareAs: a.mappedGlAccountName ?? null,
     })),
     statementAccounts: named.map((n) => ({ name: n.accountLabel, lines: n.lines, inAccountingSoftwareAs: n.mappedLedgerAccountName ?? null })),

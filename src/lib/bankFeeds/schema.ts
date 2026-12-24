@@ -33,7 +33,7 @@ export interface ItemDoc {
   plaidEnv: string;
   institutionId: string | null;
   institutionName: string;
-  /** AES-256-GCM sealed access token (secretBox), bound to plaidItemId. "removed" once disconnected. */
+  /** AES-256-GCM sealed access token (secretBox), bound to plaidItemId. "removed" once Plaid confirmed the disconnect (kept until then so the removal can be retried). */
   sealedAccessToken: string;
   syncCursor: string | null;
   status: ItemStatus;
@@ -151,6 +151,8 @@ export interface TxnDoc {
   ledgerCandidates?: FoundEntry[] | null;
   /** Entry keys a person said are NOT this line ("Not this"); never linked again. */
   ledgerRejected?: string[];
+  /** The bank changed or removed this line after it was sent to the books (sync.ts); ScanTrix keeps what it sent. */
+  bankChange?: { kind: "modified" | "removed"; amountCents: number | null; date: string | null; at: Date } | null;
 
   version: number;
   createdAt: Date;

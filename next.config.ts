@@ -1,6 +1,18 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Nothing frames our own pages (every <iframe> shows S3 files), so no site may frame them (L-34).
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+        ],
+      },
+    ];
+  },
   // The page was renamed from Expense Claims to Reimbursements; keep old links working.
   async redirects() {
     return [

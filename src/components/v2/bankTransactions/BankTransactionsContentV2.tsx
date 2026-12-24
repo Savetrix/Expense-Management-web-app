@@ -31,7 +31,7 @@ import {
 } from "@/store/bankFeeds/bankFeedsApi";
 import { getInvoices, postInvoiceToQuickBooks } from "@/store/invoice/invoiceApi";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
-import { selectActiveHomeCurrency } from "@/store/quickBooks/quickBooksSlice";
+import { selectActiveConnection, selectActiveHomeCurrency } from "@/store/quickBooks/quickBooksSlice";
 import { requestAiPick, requestHistoryRead, requestSimilarSync } from "@/components/v2/suggestions/historyClient";
 
 import { useBankLookups } from "./coding";
@@ -67,8 +67,7 @@ export function BankTransactionsContentV2() {
   const qbConnectionId = useAppSelector((s) => s.quickBooks.qbConnectionId);
   // Mirrors the server's role rules (lib/bankFeeds/door.ts): owners and admins
   // connect banks; accountants code and post; contributors have no bank access.
-  const connections = useAppSelector((s) => s.quickBooks.connections);
-  const active = connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId);
+  const active = useAppSelector(selectActiveConnection);
   const role = active?.role?.toLowerCase();
   const canConnect = role !== "accountant" && role !== "contributor";
   const noAccess = role === "contributor";
@@ -124,10 +123,12 @@ export function BankTransactionsContentV2() {
 
   // Bills are only needed for matching; load them if nothing is cached yet.
   const noInvoices = pendingInvoices.length + autoPostedInvoices.length + manualPostedInvoices.length === 0 && invoices.length === 0;
+  // Waits for the company: without X-QB-Id the request is a 400 (O6).
   useEffect(() => {
-    if (noInvoices && !loading) dispatch(getInvoices());
+    if (qbConnectionId && noInvoices && !loading) dispatch(getInvoices());
+    // Once per company; getInvoices de-duplicates a request already in flight.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [qbConnectionId]);
 
   // Bank accounts belong to the company picked in the header: reload on switch.
   useEffect(() => {

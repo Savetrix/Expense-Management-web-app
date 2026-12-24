@@ -1,5 +1,6 @@
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import api from "../../lib/api";
+import { retryOn429 } from "../../lib/fetchAllPages";
 import { RootState } from "..";
 import { PROVIDERS, providerIdOf, type AccountingProviderId } from "../../lib/accountingProvider";
 
@@ -70,9 +71,12 @@ export const getMyQBConnections = createAsyncThunk(
     try {
       console.log("========== GET MY QB CONNECTIONS REQUEST ==========");
       // Try the correct endpoint from Postman "Get My Connections"
-      const response = await api.get("/qb-connections", {
-        headers: { Authorization: `Bearer ${data.accessToken}` },
-      });
+      // A 429 is the limiter, not "no companies": wait it out (O3).
+      const response = await retryOn429(() =>
+        api.get("/qb-connections", {
+          headers: { Authorization: `Bearer ${data.accessToken}` },
+        }),
+      );
       console.log("========== GET MY QB CONNECTIONS SUCCESS ==========");
       console.log(JSON.stringify(response.data, null, 2));
       return response.data;

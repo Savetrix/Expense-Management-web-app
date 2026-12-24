@@ -14,7 +14,9 @@
 //     sends it again as a new posted transaction.
 //   * Only Plaid-fact fields are written ($set); the user's decision, the
 //     suggestion and the posting state are written only when a row is first
-//     created ($setOnInsert), so a sync can never overwrite them.
+//     created ($setOnInsert), so a sync can never overwrite them. The exception
+//     is a line already sent to the books: it keeps its values, and a change or
+//     removal from the bank is recorded in bankChange instead (L-28).
 import { randomUUID } from "node:crypto";
 
 import type { Transaction } from "plaid";
@@ -26,7 +28,7 @@ import type { Db } from "./db";
 import { mapPlaidTransaction } from "./plaidMap";
 import { PlaidCallError, type PlaidGateway } from "./plaid";
 import type { ItemDoc, TxnDoc } from "./schema";
-import { logEvent, setItemStatus, upsertAccounts } from "./store";
+import { logEvent, markItemRemoved, setItemStatus, upsertAccounts } from "./store";
 import { refreshSuggestions } from "./suggest";
 
 const LEASE_MS = 120_000;
@@ -47,6 +49,41 @@ export function tokenAad(plaidItemId: string): string {
 
 export function openAccessToken(config: BankFeedsConfig, item: Pick<ItemDoc, "sealedAccessToken" | "plaidItemId">): string | null {
   return openSecret(item.sealedAccessToken, config.tokenEncryptionKey, tokenAad(item.plaidItemId));
+}
+
+/** True when Plaid confirmed the login is gone (removed now, or already gone there). */
+async function removeAtPlaid(gateway: PlaidGateway, token: string): Promise<boolean> {
+  try {
+    await gateway.removeItem(token);
+    return true;
+  } catch (error) {
+    if (error instanceof PlaidCallError && error.itemGone) return true;
+    console.error("[bank] item remove failed", error instanceof PlaidCallError ? error.code : (error as Error)?.message);
+    return false;
+  }
+}
+
+/** Removes a bank login at Plaid, then here. Plaid's "already gone" counts as removed. When Plaid can't be reached or refuses, the login is still hidden and never syncs, but its token is kept so retryRemovals can finish the job (the Item would otherwise stay live and billed). True when Plaid confirmed. */
+export async function removeLogin(db: Db, gateway: PlaidGateway, config: BankFeedsConfig, item: ItemDoc): Promise<boolean> {
+  const token = openAccessToken(config, item);
+  // An unreadable token can never be used, so it is dropped as before.
+  const confirmed = token ? await removeAtPlaid(gateway, token) : true;
+  await markItemRemoved(db, item._id, { keepToken: !confirmed });
+  return confirmed;
+}
+
+/** Finishes removals that Plaid didn't confirm (removeLogin). Scoped to one company or one Plaid login. */
+export async function retryRemovals(db: Db, gateway: PlaidGateway, config: BankFeedsConfig, scope: { qbConnectionId: string } | { plaidItemId: string }): Promise<number> {
+  // Every confirmed removal has sealedAccessToken "removed", so this finds exactly the unconfirmed ones.
+  const pending = await db.items.find({ ...scope, removedAt: { $ne: null }, sealedAccessToken: { $ne: "removed" } }).limit(20).toArray();
+  let done = 0;
+  for (const item of pending) {
+    const token = openAccessToken(config, item);
+    if (token && !(await removeAtPlaid(gateway, token))) continue;
+    await db.items.updateOne({ _id: item._id }, { $set: { sealedAccessToken: "removed", updatedAt: new Date() } });
+    done += 1;
+  }
+  return done;
 }
 
 async function takeLease(db: Db, itemId: string): Promise<ItemDoc | null> {
@@ -78,11 +115,23 @@ async function applyTransactions(db: Db, item: ItemDoc, txns: Transaction[]): Pr
   // Only accounts still shown: a line for an account the user disconnected is dropped.
   const accounts = await db.accounts.find({ itemId: item._id, removedAt: null, plaidAccountId: { $in: [...new Set(posted.map((p) => p.plaidAccountId))] } }).toArray();
   const byPlaidId = new Map(accounts.map((a) => [a.plaidAccountId, a]));
+  // L-28: a line already sent (or being sent) keeps its values; a real change is flagged instead.
+  const sentRows = await db.txns
+    .find({ plaidTransactionId: { $in: posted.map((p) => p.plaidTransactionId) }, postingStatus: { $in: ["posted", "processing"] } }, { projection: { plaidTransactionId: 1, amountCents: 1, date: 1 } })
+    .toArray();
+  const sent = new Map(sentRows.map((t) => [t.plaidTransactionId as string, t]));
   const now = new Date();
   const ops = [];
   for (const p of posted) {
     const account = byPlaidId.get(p.plaidAccountId);
     if (!account) continue;
+    const was = sent.get(p.plaidTransactionId);
+    if (was) {
+      if (was.amountCents !== p.amountCents || was.date !== p.date) {
+        ops.push({ updateOne: { filter: { plaidTransactionId: p.plaidTransactionId }, update: { $set: { bankChange: { kind: "modified" as const, amountCents: p.amountCents, date: p.date, at: now }, updatedAt: now } } } });
+      }
+      continue;
+    }
     const facts: Partial<TxnDoc> = {
       qbConnectionId: item.qbConnectionId,
       accountId: account._id,
@@ -144,9 +193,15 @@ async function applyTransactions(db: Db, item: ItemDoc, txns: Transaction[]): Pr
 
 async function applyRemoved(db: Db, item: ItemDoc, ids: string[]): Promise<number> {
   if (ids.length === 0) return 0;
+  const now = new Date();
+  // L-28: a line already sent to the books stays shown and is flagged instead of hidden.
+  await db.txns.updateMany(
+    { plaidTransactionId: { $in: ids }, qbConnectionId: item.qbConnectionId, removedAt: null, postingStatus: { $in: ["posted", "processing"] } },
+    { $set: { bankChange: { kind: "removed", amountCents: null, date: null, at: now }, updatedAt: now } },
+  );
   const r = await db.txns.updateMany(
-    { plaidTransactionId: { $in: ids }, qbConnectionId: item.qbConnectionId, removedAt: null },
-    { $set: { removedAt: new Date(), updatedAt: new Date() } },
+    { plaidTransactionId: { $in: ids }, qbConnectionId: item.qbConnectionId, removedAt: null, postingStatus: { $nin: ["posted", "processing"] } },
+    { $set: { removedAt: now, updatedAt: now } },
   );
   return r.modifiedCount;
 }
@@ -262,6 +317,7 @@ export interface SyncDueOutcome {
  */
 export async function syncDueItems(db: Db, gateway: PlaidGateway, config: BankFeedsConfig, qbConnectionId: string, now = Date.now()): Promise<SyncDueOutcome> {
   const out: SyncDueOutcome = { checked: 0, synced: 0, added: 0, webhooksSet: 0 };
+  await retryRemovals(db, gateway, config, { qbConnectionId }).catch((e) => console.error("[bank] remove retry", (e as Error)?.message));
   const items = await db.items.find({ qbConnectionId, removedAt: null, status: { $in: ["active", "pending_expiration"] } }).toArray();
   for (const item of items) {
     out.checked += 1;

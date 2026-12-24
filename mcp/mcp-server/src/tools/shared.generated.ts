@@ -711,7 +711,7 @@ export const SHARED_TOOLS: SharedTool[] = [
   {
     "name": "summarize_spend",
     "title": "Summarize spend",
-    "description": "Compute total spend/counts grouped by vendor, month, or status, already aggregated server-side. ALWAYS use this for any question involving a sum, total, or count of invoices/spend — never add up amounts from savetrix_list_invoices yourself.",
+    "description": "Compute total spend/counts grouped by vendor, month, or status, already aggregated server-side. ALWAYS use this for any question involving a sum, total, or count of invoices/spend — never add up amounts from savetrix_list_invoices yourself. Counts posted invoices only unless you pass status; say which invoices a total covers.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -730,6 +730,19 @@ export const SHARED_TOOLS: SharedTool[] = [
         "toDate": {
           "type": "string",
           "description": "ISO date (YYYY-MM-DD)."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "posted",
+            "all",
+            "pending",
+            "manual",
+            "auto",
+            "failed",
+            "processing"
+          ],
+          "description": "Which invoices to count. Default: posted (auto + manual), the spend that is in the books. groupBy status defaults to all."
         }
       },
       "required": [
@@ -857,6 +870,7 @@ export const SHARED_TOOLS: SharedTool[] = [
             },
             "lineItems": {
               "type": "array",
+              "description": "Replaces every line on the invoice. Send all of them, each with the glAccountId and taxCodeId it already has, changing only what the person asked for.",
               "items": {
                 "type": "object",
                 "properties": {
@@ -873,7 +887,16 @@ export const SHARED_TOOLS: SharedTool[] = [
                     "type": "number"
                   },
                   "glAccountId": {
-                    "type": "string"
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "taxCodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 }
               }
@@ -965,6 +988,7 @@ export const SHARED_TOOLS: SharedTool[] = [
             },
             "lineItems": {
               "type": "array",
+              "description": "Replaces every line on the invoice. Send all of them, each with the glAccountId and taxCodeId it already has, changing only what the person asked for.",
               "items": {
                 "type": "object",
                 "properties": {
@@ -981,7 +1005,16 @@ export const SHARED_TOOLS: SharedTool[] = [
                     "type": "number"
                   },
                   "glAccountId": {
-                    "type": "string"
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "taxCodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 }
               }

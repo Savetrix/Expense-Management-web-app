@@ -40,6 +40,6 @@ export async function postingServices(userToken: string, qbConnectionId: string)
 
 /** A LedgerError as a response; anything else is the caller's to handle. */
 export function ledgerErrorResponse(error: LedgerError): Response {
-  const status = error.code === "not_configured" ? 503 : error.code === "permission" ? 403 : error.code === "reconnect" || error.code === "scope" ? 409 : error.code === "rate_limit" ? 429 : 502;
+  const status = error.code === "not_configured" ? 503 : error.code === "permission" ? 403 : error.code === "subscription" ? 402 : error.code === "reconnect" || error.code === "scope" ? 409 : error.code === "rate_limit" ? 429 : 502;
   return fail(status, error.message, { reason: error.code === "not_configured" ? "posting_not_configured" : error.code });
 }

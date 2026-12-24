@@ -11,7 +11,8 @@
 // idempotency key stored on the line. After a definite refusal (nothing was
 // created) the next attempt gets a new key; after an unclear failure
 // (timeout, 5xx) the key is kept, so QuickBooks/Xero answer a retry with the
-// entry they already made instead of making a second one.
+// entry they already made instead of making a second one. A transfer side
+// claims itself first, then backs off if the other side is claimed or sent.
 import type { Db } from "./db";
 import { ledgerAccountFor } from "./ledgerMappings";
 import { LedgerError, type LedgerAccount, type LedgerAdapter, type LedgerContext, type Posting } from "./ledger/types";
@@ -52,7 +53,7 @@ export const MAX_POST_BATCH = 100;
 const STALE_CLAIM_MS = 10 * 60_000;
 const POSTABLE: TxnDoc["status"][] = ["ready", "matched", "transfer"];
 /** These stop the whole batch: every other line would fail the same way. */
-const BATCH_STOPPERS = new Set(["reconnect", "scope", "permission", "not_configured", "rate_limit"]);
+const BATCH_STOPPERS = new Set(["reconnect", "scope", "permission", "subscription", "not_configured", "rate_limit"]);
 const DAY_MS = 86_400_000;
 
 const days = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / DAY_MS;
@@ -124,9 +125,17 @@ function counterpartFilter(txn: TxnDoc) {
   };
 }
 
-async function findCounterpart(db: Db, txn: TxnDoc, posted: boolean): Promise<TxnDoc | null> {
+/** posted: already sent. open: not sent yet. busy: being sent now (fresh claim) or just sent by itself (last 10 min). */
+async function findCounterpart(db: Db, txn: TxnDoc, state: "posted" | "open" | "busy"): Promise<TxnDoc | null> {
+  const status =
+    state === "posted"
+      ? { postingStatus: "posted" as const }
+      : state === "open"
+        ? { postingStatus: { $in: [null, "failed" as const] } }
+        : // $and: counterpartFilter already has a top-level $or.
+          { $and: [{ $or: [{ postingStatus: "posted" as const, "posting.viaTransactionId": null, "posting.postedAt": { $gte: new Date(Date.now() - STALE_CLAIM_MS) } }, { postingStatus: "processing" as const, "posting.startedAt": { $gte: new Date(Date.now() - STALE_CLAIM_MS) } }] }] };
   const rows = await db.txns
-    .find({ ...counterpartFilter(txn), ...(posted ? { postingStatus: "posted" as const } : { postingStatus: { $in: [null, "failed" as const] } }) })
+    .find({ ...counterpartFilter(txn), ...status })
     .limit(20)
     .toArray();
   return rows.filter((r) => days(r.date, txn.date) <= 5).sort((a, b) => days(a.date, txn.date) - days(b.date, txn.date))[0] ?? null;
@@ -198,7 +207,7 @@ export async function postLines(db: Db, svc: PostingServices, args: { qbConnecti
 
       // The other side of this transfer already made the entry: link to it.
       if (txn.status === "transfer") {
-        const done = await findCounterpart(db, txn, true);
+        const done = await findCounterpart(db, txn, "posted");
         if (done?.posting && !done.posting.viaTransactionId) {
           const claimed = await claim(db, txn, args.userId, svc.ledger.provider, "transfer");
           if (!claimed) {
@@ -222,6 +231,13 @@ export async function postLines(db: Db, svc: PostingServices, args: { qbConnecti
         continue;
       }
       const key = (claimed.posting as PostingRecord).idempotencyKey;
+      // L-37: claim first, then look: if the other side is being sent (or was just sent) from another tab,
+      // give this line back untouched, so the two sides can't make two transfers.
+      if (posting.kind === "transfer" && (await findCounterpart(db, txn, "busy"))) {
+        await finish(db, id, { postingStatus: txn.postingStatus ?? null, posting: txn.posting ?? null });
+        out.push({ id, ok: false, error: "The other side of this transfer is being sent from another tab. Refresh in a moment." });
+        continue;
+      }
 
       let entry;
       try {
@@ -250,7 +266,7 @@ export async function postLines(db: Db, svc: PostingServices, args: { qbConnecti
 
       // One transfer entry covers both bank lines: mark the other side too.
       if (posting.kind === "transfer") {
-        const other = await findCounterpart(db, txn, false);
+        const other = await findCounterpart(db, txn, "open");
         if (other) {
           const otherClaim = await claim(db, other, args.userId, svc.ledger.provider, "transfer");
           if (otherClaim) {

@@ -13,9 +13,8 @@ const OTP_LENGTH = 6;
 const RESEND_COUNTDOWN = 60;
 
 const validatePassword = (value: string) => {
-  const trimmed = value.trim();
-  if (!trimmed) return "Password is required";
-  if (trimmed.length < 6) return "Password must be at least 6 characters";
+  if (!value) return "Password is required";
+  if (value.length < 6) return "Password must be at least 6 characters";
   return "";
 };
 
@@ -119,7 +118,7 @@ export function ResetPasswordContent() {
     if (!isOtpComplete || currentPasswordError || currentConfirmError) return;
 
     const result = await dispatch(
-      resetPassword({ email, otp: otp.join(""), newPassword: newPassword.trim() }),
+      resetPassword({ email, otp: otp.join(""), newPassword }),
     );
 
     if (resetPassword.fulfilled.match(result)) {

@@ -40,7 +40,7 @@ describe("item 7b: spend never sums a missing currency or a missing total silent
       return { data: { data: { invoices, pagination: { totalPages: 1 } } } };
     }) as typeof axios.get;
 
-    const result = (await summarizeSpend("t", "qb", { groupBy: "month" })) as { groups: { key: string; totals: { currency: string; total: number; count: number }[] }[]; notCounted?: { count: number; reason: string } };
+    const result = (await summarizeSpend("t", "qb", { groupBy: "month", status: "all" })) as { groups: { key: string; totals: { currency: string; total: number; count: number }[] }[]; notCounted?: { count: number; reason: string } };
     const currencies = result.groups.flatMap((g) => g.totals.map((t) => t.currency));
     assert.equal(currencies.includes("Unknown"), false);
     assert.deepEqual(result.groups.find((g) => g.key === "2026-10")?.totals, [{ currency: "CAD", total: 89.4, count: 1 }]);

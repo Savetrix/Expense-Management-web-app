@@ -8,6 +8,8 @@ import { Spinner } from "@/components/ui/Spinner";
 // Moved from DashboardContentV2 (30 Nov) so the Invoices screen can show the
 // same upload box. Unchanged, except the label now says the real limit (10).
 export const MAX_UPLOAD_FILES = 10;
+/** What POST /invoices accepts (Scantrix_API invoice.upload.middleware.js). Drag-and-drop ignores this; the API skips other files and reports them. */
+export const UPLOAD_ACCEPT = "application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif";
 
 export function InvoiceDropzoneV2({
   uploading,
@@ -84,7 +86,7 @@ export function InvoiceDropzoneV2({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*,.pdf"
+        accept={UPLOAD_ACCEPT}
         multiple
         className="hidden"
         disabled={uploading}

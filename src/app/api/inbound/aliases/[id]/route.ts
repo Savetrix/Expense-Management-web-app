@@ -15,6 +15,7 @@ import {
   mintAliasForCompany,
   mintAliasForUsername,
   normalizeUsername,
+  usernameLookupLimited,
 } from "@/lib/inboundEmail/alias";
 import { readAliasConfig } from "@/lib/inboundEmail/config";
 import { findOwnedConnection } from "@/lib/inboundEmail/connections";
@@ -278,6 +279,11 @@ async function claimUsername(
       },
       { status: 400 },
     );
+  }
+
+  // A 409 "taken" here answers the same question as the check (L-31).
+  if (usernameLookupLimited(userId)) {
+    return Response.json({ error: "Too many username changes. Please try again later.", reason: "rate_limited" }, { status: 429 });
   }
 
   const minted = mintAliasForUsername(username);

@@ -26,9 +26,8 @@ const validateEmail = (value: string) => {
 };
 
 const validatePassword = (value: string) => {
-  const trimmed = value.trim();
-  if (!trimmed) return "Password is required";
-  if (trimmed.length < 6) return "Password must be at least 6 characters";
+  if (!value) return "Password is required";
+  if (value.length < 6) return "Password must be at least 6 characters";
   return "";
 };
 
@@ -50,7 +49,7 @@ export function LoginFormV2() {
   const [touched, setTouched] = useState({ email: false, password: false });
   const [formError, setFormError] = useState("");
 
-  const isFormValid = isValidEmail(email) && password.trim().length >= 6;
+  const isFormValid = isValidEmail(email) && password.length >= 6;
 
   const goToDashboard = async () => {
     await acceptInviteAfterSignIn();
@@ -69,7 +68,7 @@ export function LoginFormV2() {
 
     setFormError("");
     const result = await dispatch(
-      loginUser({ email: email.trim().toLowerCase(), password: password.trim() }),
+      loginUser({ email: email.trim().toLowerCase(), password }),
     );
 
     if (loginUser.fulfilled.match(result)) {
@@ -171,7 +170,7 @@ export function LoginFormV2() {
                     if (touched.password) setPasswordError(validatePassword(value));
                   }}
                   onBlur={() => {
-                    if (!password.trim()) return;
+                    if (!password) return;
                     setTouched((prev) => ({ ...prev, password: true }));
                     setPasswordError(validatePassword(password));
                   }}

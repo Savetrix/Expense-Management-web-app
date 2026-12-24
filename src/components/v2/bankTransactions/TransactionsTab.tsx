@@ -353,6 +353,14 @@ export function TransactionsTab({
               Possibly in {providerName}: check
             </span>
           )}
+          {t.bankChange && (
+            <span className="flex items-start gap-0.5 font-semibold text-status-warning-text" title={`The entry in ${providerName} still has what was sent. Fix it there if the bank is right.`}>
+              <AlertTriangle size={12} strokeWidth={2.25} className="mt-0.5 shrink-0" />
+              <span className="line-clamp-2">
+                {t.bankChange.kind === "removed" ? "The bank removed this line after it was sent" : `The bank now says ${t.bankChange.amount?.toFixed(2)} on ${t.bankChange.date}`}: check {providerName}
+              </span>
+            </span>
+          )}
         </button>
       ),
     },

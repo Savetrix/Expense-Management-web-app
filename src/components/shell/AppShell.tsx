@@ -183,9 +183,21 @@ export function AppShell({ children }: { children: ReactNode }) {
   // actually end the session (e.g. a failed logout) clears the list, and
   // nothing else would load it again.
   const connectionsLoaded = useAppSelector((state) => state.quickBooks.connectionsLoaded);
+  // A failed first load (429 after its retries, 5xx, network) leaves
+  // connectionsLoaded false, so try again after the limiter's window.
   useEffect(() => {
     if (!accessToken || connectionsLoaded) return;
-    dispatch(getMyQBConnections({ accessToken }));
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () =>
+      void dispatch(getMyQBConnections({ accessToken })).then((result) => {
+        if (!cancelled && getMyQBConnections.rejected.match(result)) timer = setTimeout(load, 5000);
+      });
+    load();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [accessToken, connectionsLoaded, dispatch]);
 
   useEffect(() => {
@@ -640,7 +652,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="flex shrink-0 items-center justify-end gap-[var(--space-xs)] lg:gap-[var(--space-sm)]">
             <GlobalSearchBar />
 
-            <ChatWidget companyName={activeConnection?.name} showButton={!greetsOnPage} />
+            <ChatWidget companyName={activeConnection?.name} showButton={!greetsOnPage && memberRole !== "contributor"} />
 
             <ThemeToggle />
 

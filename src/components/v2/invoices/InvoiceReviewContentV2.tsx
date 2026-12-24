@@ -80,6 +80,7 @@ import {
   rankSuggestedVendors,
 } from "@/lib/invoiceReviewChecks";
 import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
+import { selectActiveConnection } from "@/store/quickBooks/quickBooksSlice";
 
 // Zoom only applies to the <img> case — a PDF's own embedded viewer already
 // has native zoom/scroll. Ported from InvoiceReviewContent (v1) so the two
@@ -425,8 +426,10 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   const taxCodesLoading = useAppSelector((state) => state.quickBooks.taxCodesLoading);
   const taxCodesError = useAppSelector((state) => state.quickBooks.taxCodesError);
   const realmId = useAppSelector((state) => state.quickBooks.realmId);
+  // A cold deep link renders before AppShell picks the company; fetching then
+  // sends no X-QB-Id and the API answers 400 (same as InvoiceDetailContentV2).
   const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
-  const connections = useAppSelector((state) => state.quickBooks.connections);
+  const activeConnection = useAppSelector(selectActiveConnection);
   const invoicesLoading = useAppSelector((state) => state.invoice.loading);
   // A vendor resolution belongs to ONE invoice — see vendorSlice.ts. Gated
   // here (as well as cleared in the mount effect below) because the first
@@ -480,6 +483,16 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
 
   useEffect(() => {
     dispatch(clearVendorResolutionForOtherInvoice(invoiceId));
+    // A genuine invoice switch (not a same-invoice Save refresh) — let
+    // originalExtractedTotal/frozenConfidenceScore be captured fresh for
+    // whichever invoice loads next.
+    setOriginalExtractedTotal(null);
+    setFrozenConfidenceScore(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoiceId]);
+
+  useEffect(() => {
+    if (!qbConnectionId) return;
     dispatch(getInvoiceDetails(invoiceId));
     // Pull the full invoice list so the pre-post duplicate-number check below
     // can compare against every invoice this tab knows about — skipped when
@@ -489,13 +502,8 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
     // global rate limiter on rapid invoice navigation even after
     // GlobalSearchBar was fixed).
     if (allInvoices.length === 0 && !invoicesLoading) dispatch(getInvoices());
-    // A genuine invoice switch (not a same-invoice Save refresh) — let
-    // originalExtractedTotal/frozenConfidenceScore be captured fresh for
-    // whichever invoice loads next.
-    setOriginalExtractedTotal(null);
-    setFrozenConfidenceScore(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [invoiceId]);
+  }, [invoiceId, qbConnectionId]);
 
   // A bad/stale/deleted invoiceId (e.g. an old bookmarked link, or the
   // invoice was deleted from another tab) — bounce back to the list instead
@@ -505,15 +513,17 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   // a stale error from another invoice thunk would otherwise bounce a valid
   // invoice back to the list before its own fetch even ran.
   const detailsFailed = useAppSelector((state) => state.invoice.invoiceDetailsErrorFor === invoiceId);
+  // Only a real 404 means gone; any other error shows "Try again" below.
+  const notFound = useAppSelector((state) => detailsFailed && state.invoice.invoiceDetailsErrorStatus === 404);
   useEffect(() => {
-    if (!detailsFailed || invoiceObject) return;
+    if (!notFound || invoiceObject) return;
     showToast(typeof fetchError === "string" ? fetchError : "This invoice could not be found.", "error");
     router.replace("/invoices");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fetchError is only the toast text
-  }, [detailsFailed, invoiceObject, router]);
+  }, [notFound, invoiceObject, router]);
 
   useEffect(() => {
-    if (!accessToken) return;
+    if (!accessToken || !qbConnectionId) return;
     // Sequential, not parallel — see InvoiceReviewContent.tsx (v1) for why:
     // near-simultaneous requests sharing one QuickBooks connection can race a
     // backend token refresh. Each one only fires if that list is BOTH empty
@@ -526,7 +536,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
       if (taxCodes.length === 0 && !taxCodesLoading) await dispatch(fetchQuickBooksTaxCodes({ accessToken }));
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessToken]);
+  }, [accessToken, qbConnectionId]);
 
   useEffect(() => {
     if (!quickActionsOpen) return;
@@ -915,7 +925,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   // billed through their claim and never are one; without the tags (loading,
   // or a contributor the month-end API refuses) there's no switch, and the
   // API's own GL rule decides at post.
-  const faTags = useFixedAssetTags(!isClaimReceipt);
+  const faTags = useFixedAssetTags(!isClaimReceipt && !!qbConnectionId);
   const glFaCost = faTags.faCostIds.has(cleanValue(invoice.glAccountId));
   const fixedAssetOn =
     faTags.ready &&
@@ -1512,7 +1522,20 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
   if (!invoiceObject) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
-        <Spinner size="md" />
+        {detailsFailed && !notFound ? (
+          <p className="text-body-sm text-content-secondary">
+            {typeof fetchError === "string" ? fetchError : "This invoice couldn't be loaded."}{" "}
+            <button type="button" onClick={() => dispatch(getInvoiceDetails(invoiceId))} className="font-bold text-accent hover:underline">
+              Try again
+            </button>{" "}
+            or{" "}
+            <Link href="/invoices" className="font-bold text-accent hover:underline">
+              go back to invoices
+            </Link>
+          </p>
+        ) : (
+          <Spinner size="md" />
+        )}
       </div>
     );
   }
@@ -1703,7 +1726,7 @@ export function InvoiceReviewContentV2({ invoiceId, returnTo }: { invoiceId: str
       action: owner ? { label: `Use ${owner.displayName}`, onClick: () => handleVendorSelect(owner._id) } : undefined,
     });
   }
-  const companyName = (connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId))?.name;
+  const companyName = activeConnection?.name;
   const billTo = invoiceObject?.extractedData?.billToName?.trim();
   if (isPendingReview && !isClaimReceipt && billTo && billToMismatch(billTo, companyName)) {
     reviewIssues.push({ text: `Billed to “${billTo}”, not ${companyName}. Check this invoice belongs to this company.`, tone: "warning" });

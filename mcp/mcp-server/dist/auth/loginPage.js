@@ -129,7 +129,7 @@ export const loginPage = (opts) => {
   <form method="POST" action="/login" id="loginForm">
     <div class="info">
       Use your <strong>ScanTrix email &amp; password</strong>.${googleClientIdJs ? " Signed up with Google? Use <strong>Continue with Google</strong> above." : ""} If you signed up with ${googleClientIdJs ? "Microsoft or Apple" : "Google, Microsoft, or Apple"},
-      you&apos;ll need to <a href="${esc(opts.webUrl)}/forgot-password" target="_blank" rel="noopener">set a password first</a>.
+      sign in to ScanTrix on the web with that account first, then add a password under <a href="${esc(opts.webUrl)}/profile" target="_blank" rel="noopener">Account → Set a password</a>.
     </div>
 
     <input type="hidden" name="req" value="${esc(opts.reqToken)}" />

@@ -61,7 +61,8 @@ Protect it with an API key:
 SAVETRIX_MCP_API_KEY=some-long-random-secret
 ```
 
-Every `/mcp` request must then send `Authorization: Bearer <key>`. Terminate
+Every `/mcp` request must then send `Authorization: Bearer <key>`. Without a
+key the server listens on 127.0.0.1 only. Terminate
 TLS at your load balancer / proxy. A single instance serves one Savetrix user;
 run one instance per user for multi-tenant, or add MCP OAuth later.
 

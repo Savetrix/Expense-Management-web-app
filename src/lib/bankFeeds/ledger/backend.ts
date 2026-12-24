@@ -14,6 +14,25 @@ export function serviceKey(): string | null {
   return process.env.WEB_APP_SERVICE_KEY?.trim() || null;
 }
 
+/** The company's state at the backend, asked with the service key alone (no user): "deleted" = closed by its owner's account deletion. null = unknown (not set up, unreachable, unrecognised) — callers then change nothing. */
+export async function companyState(qbConnectionId: string): Promise<"live" | "disconnected" | "deleted" | null> {
+  const key = serviceKey();
+  if (!key) return null;
+  try {
+    const res = await fetch(`${SAVETRIX_API_BASE_URL}/accounting/service/connections/${encodeURIComponent(qbConnectionId)}/state`, {
+      headers: { "X-Service-Key": key, Accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const body = (await res.json().catch(() => null)) as { data?: { state?: unknown } } | null;
+    const state = body?.data?.state;
+    return state === "live" || state === "disconnected" || state === "deleted" ? state : null;
+  } catch {
+    return null;
+  }
+}
+
 const headers = (userToken: string, qbConnectionId: string) => ({
   Authorization: `Bearer ${userToken}`,
   "X-QB-Id": qbConnectionId,
@@ -43,6 +62,7 @@ export async function getLedgerContext(userToken: string, qbConnectionId: string
   const body = (await res.json().catch(() => null)) as { message?: string; data?: Record<string, unknown> | null } | null;
   if (res.status === 409) throw new LedgerError(body?.message || "Reconnect the accounting software first.", "definite", "reconnect");
   if (res.status === 403) throw new LedgerError(body?.message || "Your role can't post to the accounting software.", "definite", "permission");
+  if (res.status === 402) throw new LedgerError(body?.message || "This company's plan isn't active. The plan's owner can renew it on the Account page.", "definite", "subscription");
   if (res.status === 404 && !body?.data) throw new LedgerError("This backend doesn't support posting bank lines yet.", "definite", "not_configured");
   if (res.status === 503) throw new LedgerError("Posting isn't switched on on the backend yet.", "definite", "not_configured");
   const d = body?.data;

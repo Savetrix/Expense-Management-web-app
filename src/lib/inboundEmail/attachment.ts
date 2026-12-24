@@ -8,14 +8,12 @@ import { createHash } from "node:crypto";
 
 import type { NormalizedAttachment, RejectionCode, ValidationOutcome } from "./types";
 
-/** Matches manual upload's `accept="image/*,.pdf"` (DashboardContent.tsx:127). */
+/** Exactly what POST /invoices accepts (Scantrix_API invoice.upload.middleware.js ALLOWED_TYPES). GIF and TIFF are still detected below, so their refusal names the type. */
 export const ALLOWED_MIME_TYPES = [
   "application/pdf",
   "image/jpeg",
   "image/png",
-  "image/gif",
   "image/webp",
-  "image/tiff",
   "image/heic",
   "image/heif",
 ] as const;

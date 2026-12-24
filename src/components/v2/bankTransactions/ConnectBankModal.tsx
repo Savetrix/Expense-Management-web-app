@@ -34,11 +34,14 @@ export function ConnectBankModal({ open, onClose, Launcher = DefaultLauncher, on
   const [linkToken, setLinkToken] = useState<string | null>(null);
   const [sandbox, setSandbox] = useState(false);
   const [error, setError] = useState("");
+  // A revoked login comes back with a connect-mode token: finish it as a new connection.
+  const [fresh, setFresh] = useState(false);
 
   const close = () => {
     setStep(relogin ? "start" : "intro");
     setLinkToken(null);
     setError("");
+    setFresh(false);
     onClose();
   };
 
@@ -48,6 +51,7 @@ export function ConnectBankModal({ open, onClose, Launcher = DefaultLauncher, on
     const result = await dispatch(createLinkToken(reloginAccountId ? { accountId: reloginAccountId } : undefined));
     if (createLinkToken.fulfilled.match(result)) {
       setSandbox(result.payload.environment === "sandbox");
+      setFresh(result.payload.mode === "connect");
       setLinkToken(result.payload.linkToken);
     } else {
       setError(result.payload?.message ?? "Couldn't start Plaid. Please try again.");
@@ -57,8 +61,9 @@ export function ConnectBankModal({ open, onClose, Launcher = DefaultLauncher, on
 
   const finish = async (publicToken: string, meta: PlaidLinkMetadata) => {
     setStep("saving");
-    const result = reloginAccountId
-      ? await dispatch(completeBankRelogin(reloginAccountId))
+    const relogged = fresh ? null : reloginAccountId;
+    const result = relogged
+      ? await dispatch(completeBankRelogin(relogged))
       : await dispatch(
           exchangePublicToken({
             publicToken,
@@ -67,7 +72,7 @@ export function ConnectBankModal({ open, onClose, Launcher = DefaultLauncher, on
           }),
         );
     if (result.meta.requestStatus === "fulfilled") {
-      showToast(reloginAccountId ? "Bank reconnected. Syncing now." : `${meta.institutionName ?? "Bank"} connected. Transactions are on their way.`, "success");
+      showToast(relogged ? "Bank reconnected. Syncing now." : `${meta.institutionName ?? "Bank"} connected. Transactions are on their way.`, "success");
       onConnected?.(publicToken, meta);
       close();
     } else {

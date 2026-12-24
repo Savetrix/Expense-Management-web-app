@@ -8,7 +8,8 @@
 // forwarding makes (identity, then ownership).
 //
 // The company id is never taken on trust: it must be in the caller's own list.
-// Results are cached for 60 s per instance by sha256(token); an "unavailable"
+// Results are cached for 60 s per instance by sha256(token), except for connect
+// and configure, which always ask; an "unavailable"
 // answer is never cached, so a backend blip does not lock anyone out for a minute.
 // Requests that arrive together share one backend call, and a busy or slow
 // backend is asked once more: the backend limits each address to 20 calls per
@@ -21,15 +22,16 @@ export type BankRole = "owner" | "admin" | "accountant" | "contributor" | "unkno
 
 /** What each role may do, mirroring the backend's ROLE_PERMISSIONS (Scantrix_API src/constants/permissions.js). */
 /** "paperwork": see the paperwork requests addressed to you and upload their receipts (every role, contributors included). */
-export type BankAbility = "view" | "code" | "post" | "connect" | "configure" | "paperwork";
+/** "chat": use the in-app assistant (USE_CHAT: not contributors). */
+export type BankAbility = "view" | "code" | "post" | "connect" | "configure" | "paperwork" | "chat";
 
 const ABILITIES: Record<BankRole, BankAbility[]> = {
   // CONNECT_QBO, REVIEW_EDIT_GL, APPROVE_POST_QBO, VIEW_ALL_SCANS. "configure" =
   // company settings such as Smart Suggestions' Auto-classification (PRD: Owner or Admin).
-  owner: ["view", "code", "post", "connect", "configure", "paperwork"],
-  admin: ["view", "code", "post", "connect", "configure", "paperwork"],
+  owner: ["view", "code", "post", "connect", "configure", "paperwork", "chat"],
+  admin: ["view", "code", "post", "connect", "configure", "paperwork", "chat"],
   // REVIEW_EDIT_GL, APPROVE_POST_QBO, VIEW_ALL_SCANS — but not CONNECT_QBO
-  accountant: ["view", "code", "post", "paperwork"],
+  accountant: ["view", "code", "post", "paperwork", "chat"],
   // Upload only: bank data is not theirs to see, except the lines someone
   // asked them for receipts for (paperwork.ts checks it's their request).
   contributor: ["paperwork"],
@@ -190,10 +192,10 @@ async function vouchUncached(token: string, key: string): Promise<VouchResult> {
   return { ok: true, caller };
 }
 
-async function vouch(token: string): Promise<VouchResult> {
+async function vouch(token: string, fresh = false): Promise<VouchResult> {
   const key = createHash("sha256").update(token).digest("hex");
   const hit = cache.get(key);
-  if (hit && hit.expiresAt > Date.now()) return { ok: true, caller: hit.caller };
+  if (!fresh && hit && hit.expiresAt > Date.now()) return { ok: true, caller: hit.caller };
 
   const pending = inflight.get(key);
   if (pending) return pending;
@@ -219,7 +221,8 @@ export async function authorizeBank(
   const qbConnectionId = request.headers.get("x-qb-id")?.trim();
   if (!qbConnectionId) return { ok: false, status: 403, error: "Pick a company first." };
 
-  const vouched = await vouch(token);
+  // L-33: rare, high-impact actions always ask the backend, so a just-removed or demoted member can't use a cached role.
+  const vouched = await vouch(token, ability === "connect" || ability === "configure");
   if (!vouched.ok) {
     return vouched.reason === "unauthenticated"
       ? { ok: false, status: 401, error: "Your session has expired. Sign in again." }
@@ -240,7 +243,9 @@ export async function authorizeBank(
             ? "code bank transactions"
             : ability === "configure"
               ? "change this company's settings"
-              : "see bank transactions";
+              : ability === "chat"
+                ? "use the assistant"
+                : "see bank transactions";
     return { ok: false, status: 403, error: `Your role in ${connection.name} can't ${verb}.` };
   }
   if (options.requireLiveConnection && connection.status === "reconnect_required") {

@@ -87,6 +87,8 @@ export interface PrepaymentDto {
   balanced: boolean;
   /** How many releases were typed in instead of calculated. */
   editedCount: number;
+  /** Typed releases were typed against other months: retype them before publishing. */
+  releasesNeedReview?: boolean;
   postedCount: number;
   failedCount: number;
   /** A background job is running (posting or removing journals) — poll until false. */

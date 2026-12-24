@@ -155,7 +155,8 @@ function decodeJwtSubject(accessToken: string): string | null {
  * `/users/me` is the ideal answer — it both vouches for the token and names
  * the user in one call. It isn't in this repo's ported client (which only ever
  * calls `/users/{id}`), so we can't assume it exists; module-scoped so one
- * 404/405 is enough to stop paying for the probe on this instance.
+ * 400/404/405 is enough to stop paying for the probe on this instance
+ * (ScanTrix answers 400: `/me` hits its `/:id` route).
  */
 let profileEndpointUsable = true;
 
@@ -184,7 +185,7 @@ async function resolveUncached(accessToken: string): Promise<IdentityOutcome> {
       if (response.ok) {
         vouched = true;
         reportedUserId = pickSelfUserId(await response.json().catch(() => null));
-      } else if (response.status === 404 || response.status === 405) {
+      } else if (response.status === 400 || response.status === 404 || response.status === 405) {
         profileEndpointUsable = false;
       }
     }

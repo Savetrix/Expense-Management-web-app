@@ -4,6 +4,8 @@
 // own THEME_CONFIG copies, PendingInvoicesScreen's getPrimaryIssue). One
 // source of truth here instead of repeating that per-screen drift.
 
+import { formatPlainDate } from "./plainDate";
+
 export type InvoiceStatus = "auto" | "manual" | "pending" | "processing" | "failed";
 
 export interface InvoiceStatusTheme {
@@ -242,10 +244,7 @@ export function translateInvoiceReason(reason?: string | null): TranslatedInvoic
 }
 
 export function formatInvoiceDate(dateStr?: string | null): string {
-  if (!dateStr) return "—";
-  const parsed = new Date(dateStr);
-  if (Number.isNaN(parsed.getTime())) return dateStr;
-  return parsed.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return formatPlainDate(dateStr, { month: "short", day: "numeric", year: "numeric" });
 }
 
 interface InvoiceWithDatesLike extends InvoiceLike {

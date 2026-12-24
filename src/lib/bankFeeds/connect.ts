@@ -20,10 +20,18 @@ export interface LinkMetadata {
  * two Items. Plaid's own guidance is to compare the institution and account
  * masks from Link's onSuccess metadata BEFORE exchanging the public token
  * (plaid.com/docs/link/duplicate-items/), so a duplicate is never created.
+ * A revoked login is dead at Plaid, so it never blocks a fresh connect; its
+ * "revoked" twin is looked up (which = "revoked") to be replaced.
  */
-export async function findDuplicateItem(db: Db, qbConnectionId: string, meta: LinkMetadata): Promise<ItemDoc | null> {
+export async function findDuplicateItem(
+  db: Db,
+  qbConnectionId: string,
+  meta: LinkMetadata,
+  which: "live" | "revoked" = "live",
+): Promise<ItemDoc | null> {
   if (!meta.institutionId || meta.accountMasks.length === 0) return null;
-  const items = await db.items.find({ qbConnectionId, institutionId: meta.institutionId, removedAt: null }).toArray();
+  const status = which === "revoked" ? "revoked" : { $ne: "revoked" as const };
+  const items = await db.items.find({ qbConnectionId, institutionId: meta.institutionId, removedAt: null, status }).toArray();
   if (items.length === 0) return null;
   const hit = await db.accounts.findOne({ itemId: { $in: items.map((i) => i._id) }, removedAt: null, mask: { $in: meta.accountMasks } });
   return hit ? (items.find((i) => i._id === hit.itemId) ?? null) : null;

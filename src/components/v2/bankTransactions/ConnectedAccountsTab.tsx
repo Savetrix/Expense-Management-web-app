@@ -171,8 +171,8 @@ export function ConnectedAccountsTab({ accounts, glAccounts, providerName, onCon
                   <p className="text-caption text-content-muted">Plaid is still bringing in older transactions. They appear as they arrive.</p>
                 )}
               </div>
-              <Badge variant={acct.status === "needs_relogin" ? "warning" : "success"}>
-                {acct.status === "needs_relogin" ? "Needs re-login" : acct.status === "syncing" ? "Syncing" : "Connected"}
+              <Badge variant={acct.status === "needs_relogin" || acct.status === "error" ? "warning" : "success"}>
+                {acct.status === "needs_relogin" ? "Needs re-login" : acct.status === "error" ? "Sync problem" : acct.status === "syncing" ? "Syncing" : "Connected"}
               </Badge>
             </div>
 
@@ -189,6 +189,7 @@ export function ConnectedAccountsTab({ accounts, glAccounts, providerName, onCon
                 )}
               </div>
             )}
+            {acct.status === "error" && acct.statusDetail && <p className="text-body-sm text-status-warning-text">{acct.statusDetail}</p>}
 
             <div className="flex flex-col gap-[var(--space-sm)] sm:flex-row sm:items-end">
               <div className="min-w-0 flex-1">

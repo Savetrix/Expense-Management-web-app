@@ -223,10 +223,6 @@ api.interceptors.response.use(
   async (error: AxiosError | any) => {
     const originalRequest = error.config;
 
-    console.log("========== API RESPONSE ERROR ==========");
-    console.log(error);
-    console.log(JSON.stringify(error?.response?.data, null, 2));
-
     // ==============================
     // ACCESS TOKEN EXPIRED
     // ==============================
@@ -274,8 +270,6 @@ api.interceptors.response.use(
 
         return api(originalRequest);
       } catch (refreshError) {
-        console.log("Refresh token failed:", refreshError);
-
         removeLocalStorageKeys(["accessToken", "refreshToken", "user"]);
 
         sessionEmitter.emit(SESSION_EXPIRED);

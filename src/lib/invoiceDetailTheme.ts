@@ -4,6 +4,8 @@
 // INVOICE_STATUS_THEME (used for lists/dashboard) — this screen has more
 // per-status surfaces (section headers, dividers, timeline accents) than
 // that shared theme carries.
+import { formatPlainDate } from "./plainDate";
+
 export type InvoiceDetailType = "auto" | "manual" | "pending" | "failed";
 
 export interface InvoiceDetailTheme {
@@ -100,10 +102,7 @@ export function safeDetailValue(value?: string | number | null): string {
 }
 
 export function formatDetailDate(dateStr?: string | null): string {
-  if (!dateStr) return "—";
-  const parsed = new Date(dateStr);
-  if (Number.isNaN(parsed.getTime())) return dateStr;
-  return parsed.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+  return formatPlainDate(dateStr, { month: "long", day: "numeric", year: "numeric" });
 }
 
 // Status-history entries carry a real changedAt timestamp (unlike invoiceDate/

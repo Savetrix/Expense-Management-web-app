@@ -11,7 +11,8 @@ import type {
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { Config } from "../config.js";
 import { createClientForLogin, createClientForTokens } from "../client/savetrixClient.js";
-import { InvalidClientMetadataError, InvalidGrantError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { InvalidClientMetadataError, InvalidGrantError, InvalidTokenError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import axios from "axios";
 import { decodeJwt } from "jose";
 import { encryptToken, decryptToken } from "./tokens.js";
 
@@ -294,9 +295,12 @@ export class SavetrixOAuthProvider implements OAuthServerProvider {
       });
       const fresh = await client.refreshSession();
       return { ...session, st_at: fresh.accessToken, st_rt: fresh.refreshToken };
-    } catch {
+    } catch (error) {
       // Still usable: keep it and try again at the next refresh.
       if (expiresAt !== undefined && expiresAt > now) return session;
+      // No answer, 5xx, 408 or 429: nothing rotated, so Claude may retry later (M-36).
+      const status = axios.isAxiosError(error) ? (error.response?.status ?? 503) : 0;
+      if (status >= 500 || status === 408 || status === 429) throw new ServerError("Could not reach ScanTrix to renew the session.");
       // Gone for good (e.g. revoked, or the account signed in elsewhere):
       // invalid_grant makes Claude ask the person to sign in again.
       throw new InvalidGrantError("Your ScanTrix session has ended. Please sign in again.");
@@ -341,11 +345,14 @@ export class SavetrixOAuthProvider implements OAuthServerProvider {
   }
 
   private async mintTokens(session: AccessPayload): Promise<OAuthTokens> {
+    // Claude refreshes when this expires; outliving the Savetrix token inside it would fail every call until then.
+    const left = (savetrixTokenExpiry(session.st_at) ?? Infinity) - Math.floor(Date.now() / 1000);
+    const accessTtl = Math.max(60, Math.min(ACCESS_TTL, left - 60));
     const access_token = await encryptToken(
       this.secret,
       "access",
       { session },
-      ACCESS_TTL,
+      accessTtl,
     );
     const refresh_token = await encryptToken(
       this.secret,
@@ -356,7 +363,7 @@ export class SavetrixOAuthProvider implements OAuthServerProvider {
     return {
       access_token,
       token_type: "Bearer",
-      expires_in: ACCESS_TTL,
+      expires_in: accessTtl,
       refresh_token,
       scope: "mcp",
     };

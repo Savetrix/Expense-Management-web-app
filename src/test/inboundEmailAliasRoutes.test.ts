@@ -10,6 +10,8 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
 import { POST } from "../app/api/inbound/aliases/route";
 import { PATCH } from "../app/api/inbound/aliases/[id]/route";
+import { GET as checkUsername } from "../app/api/inbound/username/route";
+import { __resetAbuseStateForTests } from "../lib/customPlanEnquiry/abuse";
 import { findOwnedConnection } from "../lib/inboundEmail/connections";
 import { __resetInboundIdentityForTests } from "../lib/inboundEmail/identity";
 import {
@@ -228,6 +230,30 @@ describe("inbound alias routes: owner/admin only, server-side owner email", () =
     });
     assert.equal(response.status, 200);
     assert.deepEqual((await readAlias(seeded.tokenHash))?.additionalSenders, ["x@ext.test"]);
+  });
+  it("(f) a new address carries a random suffix, never the bare company name (L-31)", async () => {
+    upstream();
+    const response = await post({ qbConnectionId: "qb_1" });
+    assert.equal(response.status, 201);
+    const [alias] = await listUserAliases("u1");
+    assert.match(alias.localPart, /^acme-corp-[a-z0-9]{6}$/);
+  });
+
+  it("(g) username look-ups are rate-limited per user, check and claim alike (L-31)", async () => {
+    __resetAbuseStateForTests();
+    upstream();
+    const seeded = await seedAlias();
+    const check = (i: number) =>
+      checkUsername(
+        new Request(`http://x/api/inbound/username?username=free-name-${i}`, {
+          headers: { authorization: `Bearer ${TOKEN}` },
+        }),
+      );
+    for (let i = 0; i < 30; i += 1) assert.equal((await check(i)).status, 200);
+    assert.equal((await check(30)).status, 429);
+    const response = await patch(seeded.tokenHash, { action: "username", username: "brand-new-name" });
+    assert.equal(response.status, 429);
+    assert.notEqual(await readAlias(seeded.tokenHash), null);
   });
 });
 

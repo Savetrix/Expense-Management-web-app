@@ -227,6 +227,29 @@ test("an expired sign-in asks to reconnect, not to run a login tool", async () =
   mock.restore();
 });
 
+test("deep eval R2: a remote call with an expired session and no company asks to sign in again, not to connect QuickBooks", async () => {
+  const instance = axios.create();
+  const mock = new MockAdapter(instance as never);
+  // The remote per-request client: never refreshes in place (createClientForTokens).
+  const client = new SavetrixClient({ baseURL: "https://api.test", webUrl: "https://web.test", session: new MemorySessionStore(), axiosInstance: instance as never, refreshOnUnauthorized: false });
+  client.setTokens("expired-at", "rt");
+  mock.onGet("/qb-connections").reply(401, { message: "jwt expired" });
+  // The web route answers a call with no X-QB-Id before it checks auth.
+  mock.onPost(`${ROUTE}list_vendors`).reply(400, { error: "Pick a company first." });
+  const server = new McpServer({ name: "test", version: "0.0.0" });
+  registerSavetrixTools(server, client, {});
+  const mcpClient = new Client({ name: "test", version: "0.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await mcpClient.connect(clientTransport);
+  const result: any = await mcpClient.callTool({ name: "savetrix_list_vendors", arguments: {} });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /Sign in again/);
+  assert.doesNotMatch(result.content[0].text, /Connect QuickBooks|savetrix_qb_connect/);
+  assert.equal(mock.history.post.length, 0, "the call never goes out without a company");
+  mock.restore();
+});
+
 test("an upstream 200-with-success:false on a company list is a tool error, not an empty list", async () => {
   const { mock, mcpClient } = await connectWith(() => {});
   mock.onGet("/qb-connections").reply(200, { success: false, message: "QuickBooks token revoked — reconnect required" });
@@ -299,4 +322,16 @@ test("qb_status names the company, its status and what to do, without the realm 
   assert.match(body.whatToDo, /reconnect/i);
   assert.equal("realmId" in body, false);
   mock.restore();
+});
+
+test("line items keep their tax code and accept a null GL", () => {
+  for (const name of ["update_invoice", "post_invoice_to_qb"]) {
+    const schema = toZod(SHARED_TOOLS.find((t) => t.name === name)!.parameters as never);
+    const parsed: any = schema.parse({
+      invoiceId: "inv1",
+      vendorId: "v1",
+      extractedData: { lineItems: [{ description: "x", quantity: 1, unitPrice: 1, amount: 1, glAccountId: null, taxCodeId: "EXEMPT" }] },
+    });
+    assert.equal(parsed.extractedData.lineItems[0].taxCodeId, "EXEMPT", name);
+  }
 });

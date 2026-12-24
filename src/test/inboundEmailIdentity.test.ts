@@ -216,4 +216,19 @@ describe("resolveInboundIdentity", () => {
 
     assert.equal(calls.length, 1);
   });
+  it("a 400 from /users/me turns the probe off", async () => {
+    // ScanTrix routes GET /users/me to /users/:id and answers 400.
+    const calls = stubUpstream({
+      "/users/me": { status: 400 },
+      "/qb-connections": { status: 200, body: { success: true, data: [] } },
+    });
+
+    await resolveInboundIdentity(jwtWith({ sub: "user-a", email: "a@corp.com" }));
+    await resolveInboundIdentity(jwtWith({ sub: "user-b", email: "b@corp.com" }));
+
+    assert.deepEqual(
+      calls.map((c) => c.path),
+      ["/users/me", "/qb-connections", "/qb-connections"],
+    );
+  });
 });

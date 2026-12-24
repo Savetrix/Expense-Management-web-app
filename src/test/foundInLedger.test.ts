@@ -228,4 +228,51 @@ describe("lines already entered in the accounting software", { skip: URL ? false
     const refused = await unlinkFoundEntry(db, { qbConnectionId: QB, id: sent.id, userId: "u1" });
     assert.equal(refused.ok, false);
   });
+
+  // M-29: the same bank movement arriving from a second feed (a file, then Plaid; or two logins).
+  const ROW = { date: "2026-11-04", description: "PETRO-CANADA 1234", amount: -54.2 };
+  const mapLabel = (accountLabel: string) => setNamedMapping(db, { qbConnectionId: QB, accountLabel, ledger: { id: "35", name: "Business Chequing" }, userId: "u1" });
+  const postE1 = async (id: string) => {
+    const { adapter } = fakeLedger(() => []);
+    adapter.post = async () => ({ externalId: "E1", url: "https://qbo.test/expense?txnId=E1" });
+    assert.ok((await decide(db, { qbConnectionId: QB, id, userId: "u1", patch: { status: "ready", glAccountId: "7" } })).ok);
+    const posted = await postLines(db, { ledger: { ...ctx }, adapter, vendorIds: async () => new Map(), taxRates: async () => new Map(), bill: async () => null }, { qbConnectionId: QB, ids: [id], userId: "u1" });
+    assert.equal(posted[0].ok, true);
+  };
+
+  it("an entry posted from a file import is offered for the same line from another feed, never linked by itself", async () => {
+    await importCsv(db, { qbConnectionId: QB, userId: "u1", accountLabel: "Chase file", rows: [ROW] });
+    await mapLabel("Chase file");
+    const [first] = await listTransactions(db, QB);
+    await postE1(first.id);
+
+    await importCsv(db, { qbConnectionId: QB, userId: "u1", accountLabel: "Chase feed", rows: [ROW] });
+    await mapLabel("Chase feed");
+    const { adapter } = fakeLedger(() => [entry({ id: "E1" })]);
+    const outcome = await findInLedger(db, { ctx, adapter }, { qbConnectionId: QB, userId: "u1" });
+    assert.equal(outcome.linked, 0);
+
+    const second = (await listTransactions(db, QB)).find((t) => t.accountName === "Chase feed");
+    assert.equal(second?.status, "review");
+    assert.equal(second?.postingStatus ?? null, null);
+    assert.deepEqual((await db.txns.findOne({ _id: second!.id }))?.ledgerCandidates?.map((c) => c.id), ["E1"]);
+
+    const picked = await linkFoundEntry(db, { qbConnectionId: QB, id: second!.id, key: "Purchase:E1", userId: "u1", provider: "quickbooks" });
+    assert.ok(picked.ok, picked.ok ? "" : picked.error);
+    assert.equal(picked.ok && picked.txn.status, "matched");
+  });
+
+  it("an entry held by a line of the same feed stays out", async () => {
+    await importCsv(db, { qbConnectionId: QB, userId: "u1", accountLabel: "Chase file", rows: [ROW, ROW] });
+    await mapLabel("Chase file");
+    const [a, b] = await listTransactions(db, QB);
+    await postE1(a.id);
+
+    const { adapter } = fakeLedger(() => [entry({ id: "E1" })]);
+    const outcome = await findInLedger(db, { ctx, adapter }, { qbConnectionId: QB, userId: "u1" });
+    assert.deepEqual(outcome, { checked: 1, linked: 0, possible: 0 });
+    const other = await db.txns.findOne({ _id: b.id });
+    assert.equal(other?.status, "review");
+    assert.deepEqual(other?.ledgerCandidates, []);
+  });
 });

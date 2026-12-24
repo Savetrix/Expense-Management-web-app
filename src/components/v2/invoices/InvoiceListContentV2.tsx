@@ -8,6 +8,7 @@ import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { fetchEmailInvoiceIds } from "@/store/inboundEmail/inboundEmailApi";
 import { getInvoices, rejectInvoice } from "@/store/invoice/invoiceApi";
 import { setSelectedInvoice } from "@/store/invoice/invoiceSlice";
+import { selectActiveConnection } from "@/store/quickBooks/quickBooksSlice";
 import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import {
   INVOICE_STATUS_THEME,
@@ -100,9 +101,7 @@ export function InvoiceListContentV2() {
   const newLayout = useNewDashboard();
   const emailInvoiceIds = useAppSelector((state) => state.inboundEmail.emailInvoiceIds);
   // Rejecting needs APPROVE_POST_QBO on the backend: everyone but contributors.
-  const connections = useAppSelector((state) => state.quickBooks.connections);
-  const activeConnection =
-    connections.length === 1 ? connections[0] : connections.find((c) => c._id === qbConnectionId);
+  const activeConnection = useAppSelector(selectActiveConnection);
   const canReject = activeConnection?.role?.toLowerCase() !== "contributor";
 
   const [searchText, setSearchText] = useState("");

@@ -1,6 +1,8 @@
 import { readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
-import axios from "axios";
+import { BlockList, isIP } from "node:net";
+import { lookup as dnsLookup } from "node:dns/promises";
+import axios, { type LookupAddressEntry } from "axios";
 import FormData from "form-data";
 import type { SavetrixClient } from "./savetrixClient.js";
 
@@ -66,23 +68,28 @@ const mimeFromName = (name: string): string => {
   return MIME_BY_EXT[ext] ?? "application/octet-stream";
 };
 
-/**
- * `::ffff:169.254.169.254` (and the hex form the WHATWG URL parser actually
- * normalizes it to, `::ffff:a9fe:a9fe`) is the SAME address as
- * 169.254.169.254 to the network stack, but matches none of the dotted-quad
- * patterns below. Fold any IPv4-mapped IPv6 address back to its IPv4 form so
- * one deny-list covers both spellings.
- */
-const toIpv4IfMapped = (host: string): string => {
-  const mapped = /^(?:0{1,4}:)*:{0,2}0{0,4}ffff:(.+)$/i.exec(host);
-  if (!mapped) return host;
-  const rest = mapped[1];
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(rest)) return rest;
-  const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(rest);
-  if (!hex) return host;
-  const high = parseInt(hex[1], 16);
-  const low = parseInt(hex[2], 16);
-  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
+// Everything that isn't the public internet, both families. BlockList also
+// matches IPv4-mapped IPv6 (::ffff:a.b.c.d) against the IPv4 rules (L-36).
+const PRIVATE_RANGES = new BlockList();
+for (const [net, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4]] as const) {
+  PRIVATE_RANGES.addSubnet(net, prefix, "ipv4");
+}
+// ::/96 = unspecified, loopback and IPv4-compatible (::a.b.c.d).
+for (const [net, prefix] of [["::", 96], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]] as const) {
+  PRIVATE_RANGES.addSubnet(net, prefix, "ipv6");
+}
+const isPrivateIp = (ip: string): boolean => {
+  const family = isIP(ip);
+  return family !== 0 && PRIVATE_RANGES.check(ip, family === 6 ? "ipv6" : "ipv4");
+};
+
+/** DNS for fileUrl downloads: refuses a host if ANY address is private, and the socket connects only to these addresses. */
+export const publicLookup = async (hostname: string): Promise<[LookupAddressEntry[]]> => {
+  const addresses = await dnsLookup(hostname, { all: true });
+  if (addresses.length === 0 || addresses.some((a) => isPrivateIp(a.address))) {
+    throw new Error("fileUrl must point at a public host.");
+  }
+  return [addresses.map((a) => ({ address: a.address, family: a.family as 4 | 6 }))];
 };
 
 /**
@@ -90,12 +97,7 @@ const toIpv4IfMapped = (host: string): string => {
  * fetches whatever URL it is handed, so without this a caller could use the
  * connector as a proxy to read cloud metadata endpoints or internal services.
  *
- * Residual limitation, accepted deliberately: this checks the LITERAL host
- * only. A public hostname whose DNS record resolves to an internal address
- * still passes. Closing that needs resolve-then-pin-the-socket (dns.lookup
- * plus a custom agent), which is a much larger change and brings its own
- * TOCTOU handling; the redirect refusal below removes the easy version of
- * this attack, which is what was actually exploitable.
+ * Hostnames are checked again at connect time by publicLookup, which pins the socket to the addresses it checked.
  */
 const assertFetchableUrl = (raw: string): URL => {
   let url: URL;
@@ -107,19 +109,8 @@ const assertFetchableUrl = (raw: string): URL => {
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error("fileUrl must be an http(s) URL.");
   }
-  const host = toIpv4IfMapped(url.hostname.toLowerCase().replace(/^\[|\]$/g, ""));
-  const blocked =
-    host === "localhost" ||
-    host === "::1" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".internal") ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^0\./.test(host) ||
-    /^f[cd][0-9a-f]{2}:/.test(host);
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const blocked = host === "localhost" || host.endsWith(".localhost") || host.endsWith(".internal") || isPrivateIp(host);
   if (blocked) {
     throw new Error("fileUrl must point at a public host.");
   }
@@ -182,6 +173,8 @@ export const resolveUploadSource = async (
         // adapter — a check that can vanish is worse than no redirect at all,
         // and a share link that 302s can just be resolved by the caller.
         maxRedirects: 0,
+        // Resolve, refuse private addresses, and connect only to the checked ones (no rebinding).
+        lookup: publicLookup,
       });
     } catch (error) {
       const status = (error as { response?: { status?: number } })?.response?.status;

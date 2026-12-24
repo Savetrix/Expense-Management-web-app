@@ -29,6 +29,7 @@ export class SavetrixClient {
   private activeQbId?: string;
   private resolvingQb = false;
   private refreshing?: Promise<{ accessToken: string; refreshToken: string }>;
+  private readonly refreshOnUnauthorized: boolean;
 
   constructor(opts: {
     baseURL: string;
@@ -36,11 +37,13 @@ export class SavetrixClient {
     session: SessionStore;
     axiosInstance?: AxiosInstance;
     qbOverride?: string;
+    refreshOnUnauthorized?: boolean;
   }) {
     this.baseURL = opts.baseURL;
     this.webUrl = (opts.webUrl ?? "https://scantrix.ai").replace(/\/$/, "");
     this.session = opts.session;
     this.qbOverride = opts.qbOverride;
+    this.refreshOnUnauthorized = opts.refreshOnUnauthorized ?? true;
 
     const initial = opts.session.load();
     this.accessToken = initial.accessToken;
@@ -67,6 +70,7 @@ export class SavetrixClient {
         const original = error.config as RetryConfig | undefined;
         if (error.response?.status === 401 && original && !original._retry) {
           original._retry = true;
+          if (!this.refreshOnUnauthorized) return Promise.reject(new Error(SESSION_EXPIRED));
           try {
             const { accessToken } = await this.refreshSession();
             original.headers.Authorization = `Bearer ${accessToken}`;
@@ -161,7 +165,9 @@ export class SavetrixClient {
         this.activeQbId = chosen._id;
         return this.activeQbId;
       }
-    } catch {
+    } catch (error) {
+      // An expired session must say "sign in again", not go out without a company and read as "connect QuickBooks".
+      if (error instanceof Error && error.message === SESSION_EXPIRED) throw error;
       // no connection yet — QB-scoped calls will fail with a clear backend error
     } finally {
       this.resolvingQb = false;
@@ -253,6 +259,8 @@ export const createClientForTokens = (
     webUrl: config.webUrl,
     session: new MemorySessionStore(tokens),
     qbOverride: config.qbConnectionId,
+    // Stateless: a refresh here would rotate the refresh token Claude holds and lose the new one with this request. The OAuth refresh renews it (provider.ts renewSavetrixSession).
+    refreshOnUnauthorized: false,
   });
   client.setTokens(tokens.accessToken, tokens.refreshToken);
   return client;

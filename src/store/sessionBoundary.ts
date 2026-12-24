@@ -1,6 +1,14 @@
 import { isAnyOf } from "@reduxjs/toolkit";
 
-import { appleLogin, googleLogin, loginUser, logoutUser, verifyRegisterOtp } from "./auth/authApi";
+import {
+  appleLogin,
+  googleLogin,
+  loginUser,
+  logoutUser,
+  microsoftLogin,
+  resetPassword,
+  verifyRegisterOtp,
+} from "./auth/authApi";
 
 // Every action that starts or ends a session on this browser. Any slice that
 // holds session-scoped data (QB connection info, invoices, vendors,
@@ -14,6 +22,8 @@ import { appleLogin, googleLogin, loginUser, logoutUser, verifyRegisterOtp } fro
 // like loginUser, no separate login step follows it), so it belongs in this
 // list alongside loginUser/googleLogin/appleLogin/logoutUser. Add any future
 // session-establishing thunk here — every slice below picks it up for free.
+// resetPassword signs the user in too (authSlice sets isAuthenticated), and so
+// does microsoftLogin.
 export const isSessionBoundary = isAnyOf(
   logoutUser.fulfilled,
   logoutUser.rejected,
@@ -21,4 +31,6 @@ export const isSessionBoundary = isAnyOf(
   googleLogin.fulfilled,
   appleLogin.fulfilled,
   verifyRegisterOtp.fulfilled,
+  microsoftLogin.fulfilled,
+  resetPassword.fulfilled,
 );

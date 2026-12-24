@@ -70,7 +70,7 @@ list, so team members never see each other's inbound mail.
 
 | | |
 |---|---|
-| Formats | PDF, or an image (JPEG, PNG, HEIC, TIFF, WebP) |
+| Formats | PDF, or an image (JPEG, PNG, HEIC, WebP) |
 | Attachments per email | Up to 10 |
 | Size | 15 MB per file, 40 MB per email |
 | Ignored automatically | Signature logos, tracking pixels |

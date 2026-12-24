@@ -71,6 +71,11 @@ export const createRemoteApp = (config) => {
     // One proxy hop (Vercel / most PaaS). Avoids the permissive-trust-proxy
     // error from the rate limiter that a bare `true` triggers.
     app.set("trust proxy", 1);
+    // The login and upload pages must not be framed (clickjacking); the header is harmless on JSON.
+    app.use((_req, res, next) => {
+        res.set({ "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'" });
+        next();
+    });
     // Alias-host discovery. Registered ahead of mcpAuthRouter so it wins for a
     // request on an allowlisted alias; on the canonical host these call next()
     // and the SDK router serves the documents byte-for-byte as before.
@@ -228,7 +233,7 @@ export const createRemoteApp = (config) => {
             }
             else if (/social|google|apple|microsoft|oauth|provider|no.*password|password.*not.*set/i.test(msg)) {
                 userError =
-                    "This account uses social login. If it's Google, use Continue with Google above. For Apple or Microsoft, set a password at scantrix.ai/forgot-password, then try again.";
+                    "This account uses social login. If it's Google, use Continue with Google above. For Apple or Microsoft, sign in to ScanTrix on the web with that account first, then add a password under Account → Set a password and try again.";
             }
             else if (/timeout|ETIMEDOUT|ECONNRESET|network|ENOTFOUND/i.test(msg)) {
                 userError = "Could not reach ScanTrix servers. Please check your connection and try again.";

@@ -1,6 +1,8 @@
 import { createAsyncThunk } from "@reduxjs/toolkit";
 
 import api from "../../lib/api";
+import { getQbConnectionId } from "../../lib/qbConnection";
+import { fetchRemainingPages, retryOn429 } from "../../lib/fetchAllPages";
 import { RootState } from "..";
 import type { InvoiceRecord } from "./invoiceSlice";
 import { PROVIDERS, providerIdOf } from "../../lib/accountingProvider";
@@ -80,14 +82,17 @@ export const scanInvoice = createAsyncThunk(
 // GET INVOICE DETAILS
 // ======================================
 
-export const getInvoiceDetails = createAsyncThunk(
+// rejectedMeta.status lets the detail page bounce to the list only on a real 404.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const getInvoiceDetails = createAsyncThunk<any, string, { rejectedMeta: { status?: number } }>(
   "invoice/getInvoiceDetails",
 
   async (invoiceId: string, thunkAPI) => {
     try {
       console.log("========== GET INVOICE DETAILS ==========");
 
-      const response = await api.get(`/invoices/${invoiceId}`);
+      // One page load sends ~10 requests against the 20 req / 5 s limiter (O2).
+      const response = await retryOn429(() => api.get(`/invoices/${invoiceId}`), 1);
 
       console.log("========== GET DETAILS SUCCESS ==========");
 
@@ -97,8 +102,7 @@ export const getInvoiceDetails = createAsyncThunk(
       return withScheduleSummary(payload?.data) ?? payload?.data ?? payload;
     } catch (error: any) {
       console.log("========== GET DETAILS ERROR ==========");
-      console.log(error);
-      return thunkAPI.rejectWithValue(getErrorMessage(error));
+      return thunkAPI.rejectWithValue(getErrorMessage(error), { status: error?.response?.status });
     }
   },
   {
@@ -131,22 +135,19 @@ export const getInvoices = createAsyncThunk(
 
   // Options are read by the slice via action.meta.arg, not here.
   async (_options: GetInvoicesOptions | void, thunkAPI) => {
+    // Pin the company this load started for, so a switch mid-load can't send later pages elsewhere.
+    const qbId = getQbConnectionId();
+    const config = qbId ? { headers: { "X-QB-Id": qbId } } : undefined;
     try {
       console.log("========== GET ALL INVOICES ==========");
 
-      const firstResponse = await api.get("/invoices?page=1&limit=100");
+      const firstResponse = await retryOn429(() => api.get("/invoices?page=1&limit=100", config));
       const firstData = firstResponse.data?.data;
       const totalPages = firstData?.pagination?.totalPages || 1;
       const allInvoices: InvoiceRecord[] = [...(firstData?.invoices || [])];
 
       if (totalPages > 1) {
-        const pageRequests = [];
-
-        for (let page = 2; page <= totalPages; page++) {
-          pageRequests.push(api.get(`/invoices?page=${page}&limit=100`));
-        }
-
-        const remainingResponses = await Promise.all(pageRequests);
+        const remainingResponses = await fetchRemainingPages(totalPages, (page) => api.get(`/invoices?page=${page}&limit=100`, config));
 
         remainingResponses.forEach((res) => {
           allInvoices.push(...(res.data?.data?.invoices || []));
@@ -173,7 +174,6 @@ export const getInvoices = createAsyncThunk(
       return uniqueInvoices;
     } catch (error: any) {
       console.log("========== GET INVOICES ERROR ==========");
-      console.log(error);
       return thunkAPI.rejectWithValue(getErrorMessage(error));
     }
   },
@@ -184,7 +184,13 @@ export const getInvoices = createAsyncThunk(
     // `invoicesFetchPending` is dedicated to this thunk (unlike the shared
     // `loading` flag), so this can't falsely block on an unrelated
     // getInvoiceDetails call that happens to be in flight at the same time.
-    condition: (_, { getState }) => !(getState() as RootState).invoice.invoicesFetchPending,
+    // Only a load for the same company is de-duplicated: one for another
+    // company goes through, and the slice drops the older reply by requestId.
+    getPendingMeta: () => ({ qbId: getQbConnectionId() }),
+    condition: (_, { getState }) => {
+      const inv = (getState() as RootState).invoice;
+      return !(inv.invoicesFetchPending && inv.invoicesFetchQbId === getQbConnectionId());
+    },
   },
 );
 
@@ -355,7 +361,6 @@ export const postInvoiceToQuickBooks = createAsyncThunk(
         return response.data;
       } catch (error: any) {
         console.log("========== POST QB ERROR ==========");
-        console.log(error);
         // No answer (timeout, dropped connection, gateway 504): the server may
         // still be creating the bill, so say so instead of inviting a re-post.
         const outcomeUnknown =
@@ -407,7 +412,6 @@ export const updateInvoiceExtractedData = createAsyncThunk(
       return response.data;
     } catch (error: any) {
       console.log("========== UPDATE INVOICE EXTRACTED DATA ERROR ==========");
-      console.log(error);
       return thunkAPI.rejectWithValue(getErrorMessage(error));
     }
   },
@@ -440,7 +444,6 @@ export const rejectInvoice = createAsyncThunk(
       return response.data;
     } catch (error: any) {
       console.log("========== REJECT INVOICE ERROR ==========");
-      console.log(error);
       return thunkAPI.rejectWithValue(getErrorMessage(error));
     }
   },
@@ -472,7 +475,6 @@ export const deleteInvoice = createAsyncThunk(
       return { invoiceId: data.invoiceId };
     } catch (error: any) {
       console.log("========== DELETE INVOICE ERROR ==========");
-      console.log(error);
       return thunkAPI.rejectWithValue(getErrorMessage(error));
     }
   },

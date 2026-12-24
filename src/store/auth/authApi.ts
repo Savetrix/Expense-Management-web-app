@@ -46,49 +46,13 @@ export const registerUser = createAsyncThunk(
     thunkAPI
   ) => {
     try {
-      console.log(
-        "========== API REQUEST =========="
-      );
-
-      console.log(
-        "POST /auth/register"
-      );
-
-      console.log("Request Body:");
-
-      console.log(
-        JSON.stringify(
-          userData,
-          null,
-          2
-        )
-      );
-
       const response = await api.post(
         "/auth/register",
         userData
       );
 
-      console.log(
-        "========== API SUCCESS RESPONSE =========="
-      );
-
-      console.log(
-        JSON.stringify(
-          response.data,
-          null,
-          2
-        )
-      );
-
       return response.data;
     } catch (error: any) {
-      console.log(
-        "========== API ERROR =========="
-      );
-
-      console.log(error);
-
       const errorMessage =
         error?.response?.data
           ?.message ||
@@ -123,29 +87,9 @@ export const verifyRegisterOtp = createAsyncThunk(
     thunkAPI
   ) => {
     try {
-      console.log(
-        "========== VERIFY REGISTER OTP API REQUEST =========="
-      );
-
-      console.log(
-        "POST /auth/verify-register"
-      );
-
-      console.log(
-        JSON.stringify(data, null, 2)
-      );
-
       const response = await api.post(
         "/auth/verify-register",
         data
-      );
-
-      console.log(
-        "========== VERIFY REGISTER OTP API SUCCESS =========="
-      );
-
-      console.log(
-        JSON.stringify(response.data, null, 2)
       );
 
       // Defensively reset any QB session data left over from a previous
@@ -188,12 +132,6 @@ export const verifyRegisterOtp = createAsyncThunk(
 
       return response.data;
     } catch (error: any) {
-      console.log(
-        "========== VERIFY REGISTER OTP API ERROR =========="
-      );
-
-      console.log(error);
-
       const errorMessage =
         error?.response?.data?.message ||
         error?.response?.data?.error ||
@@ -223,35 +161,13 @@ export const resendRegisterOtp = createAsyncThunk(
     thunkAPI
   ) => {
     try {
-      console.log(
-        "========== RESEND REGISTER OTP API REQUEST =========="
-      );
-
-      console.log(
-        JSON.stringify(data, null, 2)
-      );
-
       const response = await api.post(
         "/auth/resend-register-otp",
         data
       );
 
-      console.log(
-        "========== RESEND REGISTER OTP API SUCCESS =========="
-      );
-
-      console.log(
-        JSON.stringify(response.data, null, 2)
-      );
-
       return response.data;
     } catch (error: any) {
-      console.log(
-        "========== RESEND REGISTER OTP API ERROR =========="
-      );
-
-      console.log(error);
-
       const errorMessage =
         error?.response?.data?.message ||
         error?.response?.data?.error ||
@@ -282,39 +198,9 @@ export const loginUser = createAsyncThunk(
     thunkAPI
   ) => {
     try {
-      console.log(
-        "========== LOGIN API REQUEST =========="
-      );
-
-      console.log(
-        "POST /auth/login"
-      );
-
-      console.log("Request Body:");
-
-      console.log(
-        JSON.stringify(
-          userData,
-          null,
-          2
-        )
-      );
-
       const response = await api.post(
         "/auth/login",
         userData
-      );
-
-      console.log(
-        "========== LOGIN API SUCCESS =========="
-      );
-
-      console.log(
-        JSON.stringify(
-          response.data,
-          null,
-          2
-        )
       );
 
       // Defensively reset any QB session data left over from a previous
@@ -364,12 +250,6 @@ export const loginUser = createAsyncThunk(
 
       return response.data;
     } catch (error: any) {
-      console.log(
-        "========== LOGIN API ERROR =========="
-      );
-
-      console.log(error);
-
       const errorMessage =
         error?.response?.data
           ?.message ||
@@ -403,10 +283,6 @@ export const logoutUser = createAsyncThunk(
     thunkAPI
   ) => {
     try {
-      console.log(
-        "========== LOGOUT API REQUEST =========="
-      );
-
       const response = await api.post(
         "/auth/logout",
         data
@@ -440,9 +316,10 @@ export const logoutUser = createAsyncThunk(
 // ================================
 // Backend contract (src/routes/auth.routes.js + auth.controller.js):
 // POST /auth/forgot-password { email } sends a 6-digit OTP (10-min expiry,
-// 60s resend cooldown) to that email if an active account exists for it —
-// including Google/Apple-only accounts with no password yet, since
-// resetPassword doubles as a way to add a password to an OAuth account.
+// 60s resend cooldown) to that email if an active account with a password
+// exists for it. Google/Apple/Microsoft-only accounts get the same answer and
+// no code (D-44); they add a password from Account → Set a password
+// (setAccountPassword).
 
 interface ForgotPasswordPayload {
   email: string;
@@ -456,39 +333,13 @@ export const forgotPassword = createAsyncThunk(
     thunkAPI
   ) => {
     try {
-      console.log(
-        "========== FORGOT PASSWORD API REQUEST =========="
-      );
-
-      console.log(
-        "POST /auth/forgot-password"
-      );
-
-      console.log(
-        JSON.stringify(data, null, 2)
-      );
-
       const response = await api.post(
         "/auth/forgot-password",
         data
       );
 
-      console.log(
-        "========== FORGOT PASSWORD API SUCCESS =========="
-      );
-
-      console.log(
-        JSON.stringify(response.data, null, 2)
-      );
-
       return response.data;
     } catch (error: any) {
-      console.log(
-        "========== FORGOT PASSWORD API ERROR =========="
-      );
-
-      console.log(error);
-
       const errorMessage =
         error?.response?.data?.message ||
         error?.response?.data?.error ||
@@ -525,25 +376,9 @@ export const resetPassword = createAsyncThunk(
     thunkAPI
   ) => {
     try {
-      console.log(
-        "========== RESET PASSWORD API REQUEST =========="
-      );
-
-      console.log(
-        "POST /auth/reset-password"
-      );
-
       const response = await api.post(
         "/auth/reset-password",
         data
-      );
-
-      console.log(
-        "========== RESET PASSWORD API SUCCESS =========="
-      );
-
-      console.log(
-        JSON.stringify(response.data, null, 2)
       );
 
       // Defensively reset any QB session data left over from a previous
@@ -572,12 +407,6 @@ export const resetPassword = createAsyncThunk(
 
       return response.data;
     } catch (error: any) {
-      console.log(
-        "========== RESET PASSWORD API ERROR =========="
-      );
-
-      console.log(error);
-
       const errorMessage =
         error?.response?.data?.message ||
         error?.response?.data?.error ||
@@ -585,6 +414,47 @@ export const resetPassword = createAsyncThunk(
         "Could not reset password";
 
       return thunkAPI.rejectWithValue(errorMessage);
+    }
+  }
+);
+
+
+
+// ================================
+// SET PASSWORD (social-only accounts)
+// ================================
+// POST /auth/set-password { password } — a Google/Apple/Microsoft-only
+// account adds a password (to sign in with email, e.g. in Claude). It
+// signs out every other session and returns fresh tokens, which replace
+// the stored ones at once (the old ones stop working).
+
+export const setAccountPassword = createAsyncThunk(
+  "auth/setAccountPassword",
+
+  async (data: { password: string }, thunkAPI) => {
+    try {
+      const response = await api.post("/auth/set-password", data);
+      const { accessToken, refreshToken } = response.data?.data ?? {};
+      await saveAccessToken(accessToken);
+      await saveRefreshToken(refreshToken);
+
+      const current = (thunkAPI.getState() as RootState).auth.user;
+      const next = {
+        ...current,
+        data: {
+          ...current?.data,
+          accessToken,
+          refreshToken,
+          user: { ...current?.data?.user, hasPassword: true },
+        },
+      };
+      await saveUser(next);
+
+      return next;
+    } catch (error: any) {
+      return thunkAPI.rejectWithValue(
+        error?.response?.data?.message || error?.message || "Could not set the password"
+      );
     }
   }
 );
@@ -699,14 +569,6 @@ export const updateUserProfile = createAsyncThunk(
     try {
       const { userId, accessToken, ...fields } = data;
 
-      console.log(
-        "========== UPDATE USER PROFILE API REQUEST =========="
-      );
-
-      console.log(
-        JSON.stringify(fields, null, 2)
-      );
-
       const response = await api.patch(
         `/users/${userId}`,
         fields,
@@ -715,14 +577,6 @@ export const updateUserProfile = createAsyncThunk(
             Authorization: `Bearer ${accessToken}`,
           },
         }
-      );
-
-      console.log(
-        "========== UPDATE USER PROFILE API SUCCESS =========="
-      );
-
-      console.log(
-        JSON.stringify(response.data, null, 2)
       );
 
       // Keep localStorage in sync — AuthGate's restoreUser() reads straight
@@ -744,12 +598,6 @@ export const updateUserProfile = createAsyncThunk(
 
       return response.data;
     } catch (error: any) {
-      console.log(
-        "========== UPDATE USER PROFILE API ERROR =========="
-      );
-
-      console.log(error);
-
       const errorMessage =
         error?.response?.data?.message ||
         error?.message ||
@@ -818,27 +666,7 @@ export const googleLogin = createAsyncThunk(
     thunkAPI
   ) => {
     try {
-      console.log(
-        "========== GOOGLE LOGIN API REQUEST =========="
-      );
-
-      console.log(
-        "POST /auth/google-login"
-      );
-
-      console.log(
-        JSON.stringify(data, null, 2)
-      );
-
       const response = await api.post("/auth/google", data);
-
-      console.log(
-        "========== GOOGLE LOGIN API SUCCESS =========="
-      );
-
-      console.log(
-        JSON.stringify(response.data, null, 2)
-      );
 
       // Defensively reset any QB session data left over from a previous
       // user on this browser before this session saves its own tokens or
@@ -876,12 +704,6 @@ export const googleLogin = createAsyncThunk(
 
       return response.data;
     } catch (error: any) {
-      console.log(
-        "========== GOOGLE LOGIN API ERROR =========="
-      );
-
-      console.log(error);
-
       const errorMessage =
         error?.response?.data?.message ||
         error?.response?.data?.error ||
@@ -910,25 +732,9 @@ export const appleLogin = createAsyncThunk(
     thunkAPI
   ) => {
     try {
-      console.log(
-        "========== APPLE LOGIN API REQUEST =========="
-      );
-
-      console.log(
-        JSON.stringify(data, null, 2)
-      );
-
       const response = await api.post(
         "/auth/apple",
         data
-      );
-
-      console.log(
-        "========== APPLE LOGIN API SUCCESS =========="
-      );
-
-      console.log(
-        JSON.stringify(response.data, null, 2)
       );
 
       // Defensively reset any QB session data left over from a previous
@@ -958,12 +764,6 @@ export const appleLogin = createAsyncThunk(
 
       return response.data;
     } catch (error: any) {
-      console.log(
-        "========== APPLE LOGIN API ERROR =========="
-      );
-
-      console.log(error);
-
       const errorMessage =
         error?.response?.data?.message ||
         error?.response?.data?.error ||
@@ -999,27 +799,7 @@ export const microsoftLogin = createAsyncThunk(
     thunkAPI
   ) => {
     try {
-      console.log(
-        "========== MICROSOFT LOGIN API REQUEST =========="
-      );
-
-      console.log(
-        "POST /auth/microsoft"
-      );
-
-      console.log(
-        JSON.stringify(data, null, 2)
-      );
-
       const response = await api.post("/auth/microsoft", data);
-
-      console.log(
-        "========== MICROSOFT LOGIN API SUCCESS =========="
-      );
-
-      console.log(
-        JSON.stringify(response.data, null, 2)
-      );
 
       // Defensively reset any QB session data left over from a previous
       // user on this browser before this session saves its own tokens or
@@ -1049,12 +829,6 @@ export const microsoftLogin = createAsyncThunk(
 
       return response.data;
     } catch (error: any) {
-      console.log(
-        "========== MICROSOFT LOGIN API ERROR =========="
-      );
-
-      console.log(error);
-
       const errorMessage =
         error?.response?.data?.message ||
         error?.response?.data?.error ||

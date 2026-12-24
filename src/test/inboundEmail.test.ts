@@ -37,6 +37,7 @@ import {
   type AuthorizationInput,
 } from "../lib/inboundEmail/authorization";
 import {
+  ALLOWED_MIME_TYPES,
   checkEnvelopeLimits,
   detectForbiddenFormat,
   detectMimeType,
@@ -523,6 +524,21 @@ describe("validateAttachment", () => {
     assert.equal(r.ok, false);
     if (!r.ok) assert.equal(r.code, "unsupported_file_type");
   });
+
+  it("refuses TIFF and GIF, which the invoice API can't take (L-21)", () => {
+    const tiff = Buffer.concat([Buffer.from([0x49, 0x49, 0x2a, 0x00]), Buffer.alloc(40)]);
+    const gif = Buffer.concat([Buffer.from("GIF89a"), Buffer.alloc(40)]);
+    for (const [bytes, mime, name] of [[tiff, "image/tiff", "scan.tif"], [gif, "image/gif", "scan.gif"]] as const) {
+      const r = validateAttachment(attachment({ reportedMimeType: mime, filename: name }), bytes);
+      assert.equal(r.ok, false, mime);
+      if (!r.ok) { assert.equal(r.code, "unsupported_file_type"); assert.equal(r.detail, mime); }
+    }
+  });
+
+  it("the allow-list is exactly the API's", () => {
+    // Scantrix_API/src/middlewares/invoice.upload.middleware.js ALLOWED_TYPES
+    assert.deepEqual([...ALLOWED_MIME_TYPES].sort(), ["application/pdf", "image/heic", "image/heif", "image/jpeg", "image/png", "image/webp"]);
+  });
 });
 
 describe("envelope limits and candidate selection", () => {
@@ -979,14 +995,10 @@ describe("custom forwarding usernames", () => {
     );
   });
 
-  it("prefers a clean company slug, with the suffix only as a fallback", () => {
-    const plain = mintAliasForCompany("Acme Corp", { plain: true });
-    assert.equal(plain.localPart, "acme-corp");
-    const suffixed = mintAliasForCompany("Acme Corp");
-    assert.match(suffixed.localPart, /^acme-corp-[a-z0-9]{6}$/);
-    // Both must resolve, since both get issued as real addresses.
-    assert.notEqual(resolveAliasHash(plain.localPart), null);
-    assert.notEqual(resolveAliasHash(suffixed.localPart), null);
+  it("always mints the company slug with a random suffix (L-31)", () => {
+    const minted = mintAliasForCompany("Acme Corp");
+    assert.match(minted.localPart, /^acme-corp-[a-z0-9]{6}$/);
+    assert.notEqual(resolveAliasHash(minted.localPart), null);
   });
 });
 

@@ -100,7 +100,7 @@ const parseAmount = (text: string): number | null => {
 };
 
 // What changed in the draft, as the PATCH body.
-const patchOf = (p: PrepaymentDto, d: Draft): PrepaymentPatch => {
+export const patchOf = (p: PrepaymentDto, d: Draft): PrepaymentPatch => {
   const patch: PrepaymentPatch = {};
   if (d.startDate !== p.startDate) patch.startDate = d.startDate;
   // An asset's end date follows from its useful life (the API refuses one).
@@ -120,7 +120,11 @@ const patchOf = (p: PrepaymentDto, d: Draft): PrepaymentPatch => {
   if (layoutChange(patch)) return patch;
   const amounts = Object.entries(d.amounts)
     .map(([seq, text]) => ({ seq: Number(seq), amount: parseAmount(text) }))
-    .filter((a): a is { seq: number; amount: number } => a.amount != null && cents(a.amount) !== cents(p.entries.find((e) => e.seq === a.seq)?.amount ?? NaN));
+    // Releases that need retyping are sent even when equal to what's shown: the shown value is the old one.
+    .filter(
+      (a): a is { seq: number; amount: number } =>
+        a.amount != null && (p.releasesNeedReview || cents(a.amount) !== cents(p.entries.find((e) => e.seq === a.seq)?.amount ?? NaN))
+    );
   if (amounts.length > 0) patch.amounts = amounts;
   return patch;
 };
@@ -591,6 +595,11 @@ export function PrepaymentScheduleModal({ prepayment: initial, canPost, onClose,
             )}
           </div>
           {editable && !layoutDirty && <p className="text-caption text-content-secondary">Change any release — only that entry changes; the balances after it follow.</p>}
+          {editable && p.releasesNeedReview && (
+            <p className={ERROR_NOTE_CLASS}>
+              The months of this schedule changed since these releases were typed. Type each release again for its new month (or use Reset to calculated), then save before publishing.
+            </p>
+          )}
           {editable && badAmount && <p className={ERROR_NOTE_CLASS}>A release must be a number of 0 or more, with up to 2 decimals — fix the highlighted entry.</p>}
           {editable && !balanced && (
             <p className={ERROR_NOTE_CLASS}>

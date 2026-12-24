@@ -21,7 +21,7 @@ export interface BankAccountDto {
   currency: string | null;
   currentBalance: number | null;
   lastSyncedAt: string | null;
-  status: "connected" | "needs_relogin" | "syncing";
+  status: "connected" | "needs_relogin" | "syncing" | "error";
   statusDetail: string | null;
   mappedGlAccountId?: string;
   mappedGlAccountName?: string;
@@ -376,7 +376,7 @@ export const postBankTransactions = createAsyncThunk<{ results: PostResultDto[] 
       for (let i = 0; i < ids.length; i += 100) {
         const body = await bankFetch<{ results: PostResultDto[] }>(getState(), "/api/bank-transactions/post", { method: "POST", body: JSON.stringify({ ids: ids.slice(i, i + 100) }) });
         results.push(...body.results);
-        if (body.results.some((r) => r.code && ["reconnect", "scope", "permission", "not_configured"].includes(r.code))) break;
+        if (body.results.some((r) => r.code && ["reconnect", "scope", "permission", "subscription", "not_configured"].includes(r.code))) break;
       }
       return { results };
     } catch (e) {

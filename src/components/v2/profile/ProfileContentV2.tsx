@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FileText,
   Gem,
+  KeyRound,
   Link2,
   LogOut,
   Mail,
@@ -23,6 +24,7 @@ import { useLogout } from "@/store/useLogout";
 import { Avatar, PageHeader } from "@/components/v2/ui";
 import { EditProfileDialogV2 } from "./EditProfileDialogV2";
 import { DeleteAccountDialogV2 } from "./DeleteAccountDialogV2";
+import { SetPasswordDialogV2 } from "./SetPasswordDialogV2";
 import { PreferencesDialogV2 } from "@/components/v2/preferences/PreferencesDialogV2";
 
 // Ported from Scantrix_v2 src/screens/profile/ProfileOptionsScreen.tsx (and
@@ -90,6 +92,7 @@ export function ProfileContentV2() {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [setPasswordOpen, setSetPasswordOpen] = useState(false);
   const connections = useAppSelector((state) => state.quickBooks.connections);
   const subscription = useAppSelector((state) => state.subscription.subscription);
   // Your own plan: for an owner (disconnected companies count — the plan is
@@ -160,6 +163,15 @@ export function ProfileContentV2() {
           iconClassName="bg-surface-alt"
           label="Preferences"
         />
+        {/* `=== false`: an older stored user without the field shows nothing. */}
+        {apiUser?.hasPassword === false && (
+          <SettingsRow
+            onClick={() => setSetPasswordOpen(true)}
+            icon={<KeyRound size={18} strokeWidth={2} className="text-accent" />}
+            iconClassName="bg-accent-bg"
+            label="Set a password"
+          />
+        )}
         {showSubscription && (
           <SettingsRow
             href="/subscription"
@@ -229,6 +241,7 @@ export function ProfileContentV2() {
       {editProfileOpen && <EditProfileDialogV2 open onClose={() => setEditProfileOpen(false)} />}
       {preferencesOpen && <PreferencesDialogV2 open onClose={() => setPreferencesOpen(false)} />}
       {deleteAccountOpen && <DeleteAccountDialogV2 onClose={() => setDeleteAccountOpen(false)} />}
+      {setPasswordOpen && <SetPasswordDialogV2 onClose={() => setSetPasswordOpen(false)} />}
     </div>
   );
 }
