@@ -141,7 +141,7 @@ export const getInvoices = createAsyncThunk(
     try {
       console.log("========== GET ALL INVOICES ==========");
 
-      const firstResponse = await api.get("/invoices?page=1&limit=100", config);
+      const firstResponse = await retryOn429(() => api.get("/invoices?page=1&limit=100", config));
       const firstData = firstResponse.data?.data;
       const totalPages = firstData?.pagination?.totalPages || 1;
       const allInvoices: InvoiceRecord[] = [...(firstData?.invoices || [])];

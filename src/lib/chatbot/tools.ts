@@ -16,7 +16,7 @@ import axios from "axios";
 import type { ExtractedData, InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import type { GLAccount, TaxCode, Vendor } from "@/store/quickBooks/quickBooksSlice";
 import { getInvoiceStatus, getInvoiceTitle } from "@/lib/invoiceDisplay";
-import { fetchRemainingPages } from "@/lib/fetchAllPages";
+import { fetchRemainingPages, retryOn429 } from "@/lib/fetchAllPages";
 import { ConsumedOperations, mintConsentTicket, verifyConsentTicket } from "./consent";
 import { authorizeBank } from "@/lib/bankFeeds/door";
 import { pendingForChat } from "@/lib/dashboard/pending";
@@ -223,10 +223,7 @@ async function fetchAllInvoices(
 
   // The backend filters on `postedStatus` and ignores `status`.
   const baseParams = { limit: PAGE_LIMIT, ...(status ? { postedStatus: status } : {}) };
-  const first = await savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, {
-    page: 1,
-    ...baseParams,
-  });
+  const first = await retryOn429(() => savetrixGet<InvoicesResponse>("/invoices", accessToken, qbConnectionId, { page: 1, ...baseParams }));
   const totalPages = first.data?.data?.pagination?.totalPages || 1;
   let invoices = first.data?.data?.invoices || [];
 

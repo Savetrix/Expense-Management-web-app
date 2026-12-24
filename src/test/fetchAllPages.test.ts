@@ -39,16 +39,17 @@ const pageBody = (page: number) => ({
 const pageOf = (url: string) => Number(/page=(\d+)/.exec(url)?.[1]);
 
 // api.get stub: 10 pages, one row each, 5 ms per page; counts requests in flight.
-function stubApi(failPage3Once: boolean) {
-  const stats = { inFlight: 0, maxInFlight: 0, page3Failed: false };
+// `failPageOnce`: that page answers 429 the first time.
+function stubApi(failPageOnce?: number) {
+  const stats = { inFlight: 0, maxInFlight: 0, pageFailed: false };
   api.get = (async (url: string) => {
     stats.inFlight++;
     stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight);
     try {
       await new Promise((r) => setTimeout(r, 5));
       const page = pageOf(url);
-      if (failPage3Once && page === 3 && !stats.page3Failed) {
-        stats.page3Failed = true;
+      if (page === failPageOnce && !stats.pageFailed) {
+        stats.pageFailed = true;
         throw tooMany();
       }
       return pageBody(page);
@@ -63,7 +64,7 @@ const makeStore = () => configureStore({ reducer: { invoice: invoiceReducer } })
 
 describe("getInvoices fetches pages a few at a time", () => {
   it("never has more than 4 page requests in flight and stores all 10 invoices", async () => {
-    const stats = stubApi(false);
+    const stats = stubApi();
     const store = makeStore();
     const action = await store.dispatch(getInvoices());
     assert.equal(action.type, getInvoices.fulfilled.type);
@@ -72,30 +73,41 @@ describe("getInvoices fetches pages a few at a time", () => {
   });
 
   it("waits out a 429 on one page and still loads every invoice", async () => {
-    const stats = stubApi(true);
+    const stats = stubApi(3);
     const store = makeStore();
     const action = await store.dispatch(getInvoices());
     assert.equal(action.type, getInvoices.fulfilled.type);
-    assert.ok(stats.page3Failed);
+    assert.ok(stats.pageFailed);
+    assert.equal(store.getState().invoice.invoices.length, 10);
+  });
+
+  it("waits out a 429 on page 1 and still loads every invoice", async () => {
+    const stats = stubApi(1);
+    const store = makeStore();
+    const action = await store.dispatch(getInvoices());
+    assert.equal(action.type, getInvoices.fulfilled.type);
+    assert.ok(stats.pageFailed);
     assert.equal(store.getState().invoice.invoices.length, 10);
   });
 });
 
 describe("chat listInvoices survives a 429", () => {
-  it("retries the page that got 429 and counts all 10 invoices", async () => {
-    let page3Failed = false;
-    axios.get = (async (_path: string, config?: { params?: { page?: number } }) => {
-      const page = config?.params?.page ?? 1;
-      if (page === 3 && !page3Failed) {
-        page3Failed = true;
-        throw tooMany();
-      }
-      return pageBody(page);
-    }) as typeof axios.get;
-    const result = await listInvoices("t", "qb", {});
-    assert.ok(page3Failed);
-    assert.equal(result.totalMatched, 10);
-  });
+  for (const failPage of [3, 1]) {
+    it(`retries page ${failPage} after a 429 and counts all 10 invoices`, async () => {
+      let failed = false;
+      axios.get = (async (_path: string, config?: { params?: { page?: number } }) => {
+        const page = config?.params?.page ?? 1;
+        if (page === failPage && !failed) {
+          failed = true;
+          throw tooMany();
+        }
+        return pageBody(page);
+      }) as typeof axios.get;
+      const result = await listInvoices("t", "qb", {});
+      assert.ok(failed);
+      assert.equal(result.totalMatched, 10);
+    });
+  }
 
   it("does not retry other errors: a 500 rejects after one call for that page", async () => {
     const calls: number[] = [];

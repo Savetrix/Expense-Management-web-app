@@ -1,4 +1,4 @@
-// Pages 2..N a few at a time, waiting out a 429: the API allows 20 requests
+// Pages 2..N a few at a time, waiting out a 429 (page 1 uses retryOn429 too): the API allows 20 requests
 // per 5 s per IP, and one 429 used to fail the whole list (M-34).
 import axios from "axios";
 
