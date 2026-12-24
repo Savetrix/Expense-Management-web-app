@@ -92,9 +92,12 @@ export function DashboardHome() {
             <AttentionList state={state} onRetry={reload} />
           </section>
 
-          <div className="order-last lg:order-none">
-            <RecentChats onOpened={backToChat} />
-          </div>
+          {/* Contributors have no chat (M-35), so no saved chats either. */}
+          {role !== "contributor" && (
+            <div className="order-last lg:order-none">
+              <RecentChats onOpened={backToChat} />
+            </div>
+          )}
         </div>
 
         <aside aria-label="At a glance" className="flex min-w-0 flex-col gap-[var(--space-md)]">
