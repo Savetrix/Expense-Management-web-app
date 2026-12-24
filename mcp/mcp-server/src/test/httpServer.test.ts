@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createApp } from "../servers/httpServer.js";
+import type { AddressInfo } from "node:net";
+import { createApp, runHttp } from "../servers/httpServer.js";
 import type { Config } from "../config.js";
 
 const makeConfig = (overrides: Partial<Config> = {}): Config => ({
@@ -98,6 +99,48 @@ test("POST /mcp rejects a request without the API key when configured", async ()
       body: JSON.stringify(initializePayload),
     });
     assert.equal(okRes.status, 200);
+  } finally {
+    await close();
+  }
+});
+
+test("runHttp without an API key listens on 127.0.0.1 only", async () => {
+  const server = await runHttp(makeConfig({ port: 0 }));
+  try {
+    assert.equal((server.address() as AddressInfo).address, "127.0.0.1");
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("runHttp with an API key listens on every interface", async () => {
+  const server = await runHttp(makeConfig({ port: 0, mcpApiKey: "k" }));
+  try {
+    assert.ok(["::", "0.0.0.0"].includes((server.address() as AddressInfo).address));
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("POST /mcp rejects a key of a different length and accepts the right one", async () => {
+  const { baseUrl, close } = await startServer(makeConfig({ mcpApiKey: "secret-key" }));
+  const post = (key: string) =>
+    fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify(initializePayload),
+    });
+  try {
+    const bad = await post("x");
+    assert.equal(bad.status, 401);
+    await bad.body?.cancel();
+    const ok = await post("secret-key");
+    assert.equal(ok.status, 200);
+    await ok.json();
   } finally {
     await close();
   }
