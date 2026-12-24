@@ -695,7 +695,8 @@ export function TeamMembersContentV2() {
                         >
                           {meta.label}
                         </span>
-                        {pending && canInvite && (
+                        {/* Same who-can rule as removing: only the owner resends an admin's invite (the API refuses others). */}
+                        {pending && canRemoveRole(member.role) && (
                           <button
                             type="button"
                             onClick={() => handleResendInvite(member)}
