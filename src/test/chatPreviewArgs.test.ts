@@ -27,6 +27,7 @@ describe("the preview says what a post and an update really do", () => {
     __resetBankDoorForTests();
     writes.length = 0;
     axios.get = (async (url: string) => {
+      if (url.endsWith("/invoices/i2")) return { data: { data: { invoice: { _id: "i2", postedStatus: "auto", quickbooks: { billId: "3386" }, extractedData: { vendorName: "Acme Ltd", totalAmount: 100, currency: "USD" } } } } };
       if (url.endsWith("/invoices/i1")) return { data: { data: { invoice: { _id: "i1", postedStatus: "pending", extractedData: { vendorName: "Acme Ltd", totalAmount: 100, currency: "USD" } } } } };
       throw new Error(`unexpected GET ${url}`);
     }) as typeof axios.get;
@@ -76,6 +77,30 @@ describe("the preview says what a post and an update really do", () => {
     assert.equal(pendingTickets.length, 1);
     assert.equal(pendingPreviews.length, 1);
     assert.match(pendingPreviews[0], /^Reject the invoice from Acme Ltd/);
+    assert.deepEqual(writes, []);
+  });
+
+  it("(e) an update to a posted invoice says its bill changes too, never 'isn't posted yet' (M-33)", async () => {
+    const posted = { ...lookups, invoice: async () => ({ vendor: "Acme Ltd", totalAmount: 100, currency: "USD", posted: true }) };
+    const text = await describeChange("update_invoice", { invoiceId: "i2", extractedData: { totalAmount: 120 } }, "t", "qb", posted);
+    assert.match(text, /already posted, so its bill in the accounting software changes too/);
+    assert.doesNotMatch(text, /isn't posted yet/);
+  });
+
+  it("(f) an update to a pending invoice keeps the old text", async () => {
+    const text = await describeChange("update_invoice", { invoiceId: "i1", extractedData: { totalAmount: 120 } }, "t", "qb", lookups);
+    assert.equal(text, "Change the invoice from Acme Ltd (100.00 USD): total amount: 120. It isn't posted yet.");
+  });
+
+  it("(g) the chat and MCP preview read the posted state from the invoice itself", async () => {
+    for (const [id, channel] of [["i2", undefined], ["i2", "mcp"], ["i1", "mcp"]] as const) {
+      const pendingPreviews: string[] = [];
+      const result = (await callTool("update_invoice", { invoiceId: id, extractedData: { totalAmount: 120 } }, "t", "qb", { requestId: "r1", pendingTickets: [], pendingPreviews, pendingCalls: [], channel })) as { preview?: string };
+      if (id === "i2") {
+        assert.match(result.preview ?? "", /already posted, so its bill in the accounting software changes too/);
+        assert.doesNotMatch(result.preview ?? "", /isn't posted yet/);
+      } else assert.match(result.preview ?? "", /It isn't posted yet\.$/);
+    }
     assert.deepEqual(writes, []);
   });
 

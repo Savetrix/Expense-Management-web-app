@@ -1156,7 +1156,7 @@ function previewLookups(accessToken: string, qbConnectionId: string): PreviewLoo
   return {
     invoice: async (id) => {
       const detail = await getInvoiceDetail(accessToken, qbConnectionId, { invoiceId: id });
-      return "error" in detail ? null : { vendor: detail.vendor, invoiceNumber: detail.invoiceNumber, totalAmount: detail.totalAmount, currency: detail.currency };
+      return "error" in detail ? null : { vendor: detail.vendor, invoiceNumber: detail.invoiceNumber, totalAmount: detail.totalAmount, currency: detail.currency, posted: detail.status === "auto" || detail.status === "manual" };
     },
     vendorName: async (id) => {
       const [active, inactive] = await Promise.all(["active", "inactive"].map((status) => savetrixGet<{ data?: { vendors?: Vendor[] } }>("/quickbooks/vendors", accessToken, qbConnectionId, status === "inactive" ? { status } : undefined).then((r) => r.data?.data?.vendors ?? []).catch(() => [] as Vendor[])));

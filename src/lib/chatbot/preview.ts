@@ -15,7 +15,7 @@ import { listPrepayments, listReimbursementsToApprove } from "./workTools";
 
 /** Lookups that live in tools.ts (backend calls), passed in to keep the imports one way. */
 export interface PreviewLookups {
-  invoice(id: string): Promise<{ vendor?: string; invoiceNumber?: string; totalAmount?: number; amount?: number; currency?: string } | null>;
+  invoice(id: string): Promise<{ vendor?: string; invoiceNumber?: string; totalAmount?: number; amount?: number; currency?: string; posted?: boolean } | null>;
   vendorName(id: string): Promise<string | null>;
   taxName(id: string): Promise<string | null>;
   glName(id: string): Promise<string | null>;
@@ -147,7 +147,9 @@ async function describeNow(name: string, args: Record<string, unknown>, accessTo
           const vendor = await quiet(lookups.vendorName(str(args.vendorId) ?? ""));
           return `Post ${which} to ${provider} as a bill from ${vendor ? `the vendor "${vendor}"` : `a vendor ScanTrix couldn't find in ${provider}`}${shown.length ? `, with these changes: ${shown.join(", ")}` : ""}.`;
         }
-        return `Change ${which}: ${shown.length ? shown.join(", ") : "the details given"}. It isn't posted yet.`;
+        // A posted invoice's edit rewrites its bill in the accounting software (API "Edit posted invoice" branch).
+        const after = inv?.posted ? ` It is already posted, so its bill in ${provider} changes too.` : inv ? " It isn't posted yet." : "";
+        return `Change ${which}: ${shown.length ? shown.join(", ") : "the details given"}.${after}`;
       }
       case "create_vendor": {
         const coding = await codingText(args, new Map(), new Map(), lookups);
