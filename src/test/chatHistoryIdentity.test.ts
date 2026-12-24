@@ -183,4 +183,19 @@ describe("resolveChatUser", () => {
 
     assert.equal(calls.length, 1);
   });
+  it("a 400 from /users/me turns the probe off", async () => {
+    // ScanTrix routes GET /users/me to /users/:id and answers 400.
+    const calls = stubUpstream({
+      "/users/me": { status: 400 },
+      "/qb-connections": { status: 200, body: { success: true, data: [] } },
+    });
+
+    await resolveChatUser(jwtWith({ sub: "user-a" }));
+    await resolveChatUser(jwtWith({ sub: "user-b" }));
+
+    assert.deepEqual(
+      calls.map((call) => call.path),
+      ["/users/me", "/qb-connections", "/qb-connections"],
+    );
+  });
 });

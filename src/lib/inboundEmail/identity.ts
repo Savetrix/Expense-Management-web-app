@@ -133,8 +133,8 @@ async function callUpstream(path: string, accessToken: string): Promise<Response
 /**
  * `/users/me` is the ideal answer: it vouches for the token AND names the user
  * with their email in one call. It is not in this repo's ported client, so we
- * cannot assume it exists — module-scoped so one 404/405 stops us paying for the
- * probe on this instance.
+ * cannot assume it exists — module-scoped so one 400/404/405 stops us paying for
+ * the probe on this instance (ScanTrix answers 400: `/me` hits its `/:id` route).
  */
 let profileEndpointUsable = true;
 
@@ -200,7 +200,7 @@ async function resolveUncached(accessToken: string): Promise<InboundIdentity> {
         const parsed = readIdAndEmail(await response.json().catch(() => null));
         reportedUserId = parsed.userId;
         reportedEmail = parsed.email;
-      } else if (response.status === 404 || response.status === 405) {
+      } else if (response.status === 400 || response.status === 404 || response.status === 405) {
         profileEndpointUsable = false;
       }
     }
