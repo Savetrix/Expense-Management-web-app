@@ -7,11 +7,8 @@
 // Uses the official `openai` Node SDK, which needs the Node runtime (not
 // Edge) — see architecture doc §4.6.
 export const runtime = "nodejs";
-// Vercel plan's exact function-duration ceiling wasn't confirmed against the
-// dashboard (see architecture doc §4.6 — "confirm rather than assume").
-// 60s comfortably covers a multi-tool-call turn on today's usage; revisit if
-// tool calls start timing out in production.
-export const maxDuration = 60;
+// A post to QuickBooks may take 90 s on its own (as /api/agent/tools).
+export const maxDuration = 300;
 
 import { makeChatAuditor } from "@/lib/chatbot/audit";
 import OpenAI from "openai";

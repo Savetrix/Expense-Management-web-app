@@ -136,10 +136,10 @@ function savetrixPost<T>(path: string, body: unknown, accessToken: string, qbCon
   });
 }
 
-function savetrixPatch<T>(path: string, body: unknown, accessToken: string, qbConnectionId: string) {
+function savetrixPatch<T>(path: string, body: unknown, accessToken: string, qbConnectionId: string, timeout = 30000) {
   return axios.patch<T>(path, body, {
     baseURL: BASE_URL,
-    timeout: 30000,
+    timeout,
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "X-QB-Id": qbConnectionId,
@@ -618,6 +618,7 @@ export async function postInvoiceToQuickBooks(
       { vendorId: args.vendorId, postedStatus: "manual", extractedData: args.extractedData },
       accessToken,
       qbConnectionId,
+      90_000, // 90 s, as the review page: a bill with a large attachment can outlast 30 s.
     );
     const invoice = unwrapWriteResult(res.data, ["invoice"]);
     return isInvoiceRecord(invoice) ? toInvoiceDetailChatContext(invoice) : { success: true };
