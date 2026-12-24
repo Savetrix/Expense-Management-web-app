@@ -165,7 +165,9 @@ export class SavetrixClient {
         this.activeQbId = chosen._id;
         return this.activeQbId;
       }
-    } catch {
+    } catch (error) {
+      // An expired session must say "sign in again", not go out without a company and read as "connect QuickBooks".
+      if (error instanceof Error && error.message === SESSION_EXPIRED) throw error;
       // no connection yet — QB-scoped calls will fail with a clear backend error
     } finally {
       this.resolvingQb = false;
