@@ -68,7 +68,9 @@ export function InvoiceMatchPicker({ txn, invoices, closed, customers, bankCurre
       <ul className="max-h-60 overflow-y-auto rounded-md border border-border">
         {list.length === 0 && (
           <li className="p-[var(--space-sm)] text-body-sm text-content-secondary">
-            {customerId && !search.trim()
+            {!invoices.some((c) => c.kind === "invoice")
+              ? `No open customer invoices came from ${providerName}. If the company needs reconnecting, reconnect it, then try again.`
+              : customerId && !search.trim()
               ? `No open invoices for this customer. Create the invoice in ${providerName} first, then match it here.`
               : search.trim()
                 ? "No invoices match."
@@ -104,15 +106,15 @@ export function InvoiceMatchPicker({ txn, invoices, closed, customers, bankCurre
         })}
       </ul>
       <dl className="grid grid-cols-3 gap-[var(--space-sm)] rounded-md border border-border bg-surface-alt p-[var(--space-sm)] text-body-sm">
-        <div>
+        <div className="min-w-0 break-words">
           <dt className="text-caption text-content-secondary">Bank amount</dt>
           <dd className="font-semibold tabular-nums text-content-primary">{withCurrency(check.bank, bankCurrency)}</dd>
         </div>
-        <div>
+        <div className="min-w-0 break-words">
           <dt className="text-caption text-content-secondary">Selected</dt>
           <dd className="font-semibold tabular-nums text-content-primary">{withCurrency(check.selected, bankCurrency)}</dd>
         </div>
-        <div>
+        <div className="min-w-0 break-words">
           <dt className="text-caption text-content-secondary">Difference</dt>
           <dd className={`font-semibold tabular-nums ${check.difference === 0 ? "text-status-success-text" : "text-content-primary"}`}>{withCurrency(check.difference, bankCurrency)}</dd>
         </div>
