@@ -193,6 +193,8 @@ interface InvoiceState {
   // the list" redirects key off this rather than the shared `error`, which
   // any other invoice thunk (e.g. a failed getInvoices) can leave set.
   invoiceDetailsErrorFor: string | null;
+  /** HTTP status of that failure (404 = really gone), or null. */
+  invoiceDetailsErrorStatus: number | null;
   invoiceData: any;
   invoiceDetails: InvoiceRecord | null;
   invoices: InvoiceRecord[];
@@ -225,6 +227,7 @@ const initialState: InvoiceState = {
   lastFetchedAt: null,
   invoiceDetailsFetchId: null,
   invoiceDetailsErrorFor: null,
+  invoiceDetailsErrorStatus: null,
   invoiceData: null,
   invoiceDetails: null,
   invoices: [],
@@ -300,6 +303,7 @@ const invoiceSlice = createSlice({
       state.error = null;
       state.invoiceDetailsFetchId = action.meta.arg;
       state.invoiceDetailsErrorFor = null;
+      state.invoiceDetailsErrorStatus = null;
     });
 
     builder.addCase(getInvoiceDetails.fulfilled, (state, action) => {
@@ -316,6 +320,7 @@ const invoiceSlice = createSlice({
       state.loading = false;
       state.invoiceDetailsFetchId = null;
       state.invoiceDetailsErrorFor = action.meta?.arg ?? null;
+      state.invoiceDetailsErrorStatus = action.meta?.status ?? null;
       state.error = action.payload;
     });
 

@@ -217,6 +217,9 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
   const theme = TYPE_CLASSES[type];
   const accessToken = useAppSelector((state) => state.auth.user?.data?.accessToken);
   const realmId = useAppSelector((state) => state.quickBooks.realmId);
+  // A cold deep link renders before AppShell picks the company; fetching then
+  // sends no X-QB-Id and the API answers 400 (O5).
+  const qbConnectionId = useAppSelector((state) => state.quickBooks.qbConnectionId);
   const glAccounts = useAppSelector((state) => state.quickBooks.accounts);
   const taxCodes = useAppSelector((state) => state.quickBooks.taxCodes);
   const taxCodesLoading = useAppSelector((state) => state.quickBooks.taxCodesLoading);
@@ -307,9 +310,9 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
   };
 
   useEffect(() => {
-    dispatch(getInvoiceDetails(invoiceId));
+    if (qbConnectionId) dispatch(getInvoiceDetails(invoiceId));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [invoiceId]);
+  }, [invoiceId, qbConnectionId]);
 
   // Only needed to label the GL account, so skip it when this company's
   // accounts are already in the store instead of refetching on every open.
@@ -323,9 +326,9 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
 
   // Tax code names for the rows' Tax column — same guard as InvoiceReviewContentV2.
   useEffect(() => {
-    if (accessToken && taxCodes.length === 0 && !taxCodesLoading) dispatch(fetchQuickBooksTaxCodes({ accessToken }));
+    if (accessToken && qbConnectionId && taxCodes.length === 0 && !taxCodesLoading) dispatch(fetchQuickBooksTaxCodes({ accessToken }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessToken]);
+  }, [accessToken, qbConnectionId]);
 
   // Deleted/missing invoice (e.g. a stale link after deletion) — bounce back
   // to the list instead of leaving the user stuck on an infinite spinner.
@@ -333,12 +336,15 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
   // a stale error from another invoice thunk would otherwise bounce a valid
   // invoice back to the list before its own fetch even ran.
   const detailsFailed = useAppSelector((state) => state.invoice.invoiceDetailsErrorFor === invoiceId);
+  // Only a real 404 means gone; a 429 (already retried once) or other error
+  // shows "Try again" below instead of throwing the user off the page (O2).
+  const notFound = useAppSelector((state) => detailsFailed && state.invoice.invoiceDetailsErrorStatus === 404);
   useEffect(() => {
-    if (!detailsFailed || invoiceObject) return;
+    if (!notFound || invoiceObject) return;
     showToast(typeof fetchError === "string" ? fetchError : "This invoice could not be found.", "error");
     router.replace("/invoices");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fetchError is only the toast text
-  }, [detailsFailed, invoiceObject, router]);
+  }, [notFound, invoiceObject, router]);
 
   const rawData = invoiceObject?.extractedData;
   const statusHistory = invoiceObject?.statusHistory ?? [];
@@ -465,7 +471,20 @@ export function InvoiceDetailContentV2({ invoiceId }: { invoiceId: string }) {
   if (!invoiceObject) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
-        <Spinner size="md" />
+        {detailsFailed && !notFound ? (
+          <p className="text-body-sm text-content-secondary">
+            {typeof fetchError === "string" ? fetchError : "This invoice couldn't be loaded."}{" "}
+            <button type="button" onClick={() => dispatch(getInvoiceDetails(invoiceId))} className="font-bold text-accent hover:underline">
+              Try again
+            </button>{" "}
+            or{" "}
+            <Link href="/invoices" className="font-bold text-accent hover:underline">
+              go back to invoices
+            </Link>
+          </p>
+        ) : (
+          <Spinner size="md" />
+        )}
       </div>
     );
   }

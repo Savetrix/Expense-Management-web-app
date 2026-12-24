@@ -2,7 +2,7 @@ import { createAsyncThunk } from "@reduxjs/toolkit";
 
 import api from "../../lib/api";
 import { getQbConnectionId } from "../../lib/qbConnection";
-import { fetchRemainingPages } from "../../lib/fetchAllPages";
+import { fetchRemainingPages, retryOn429 } from "../../lib/fetchAllPages";
 import { RootState } from "..";
 import type { InvoiceRecord } from "./invoiceSlice";
 import { PROVIDERS, providerIdOf } from "../../lib/accountingProvider";
@@ -82,14 +82,17 @@ export const scanInvoice = createAsyncThunk(
 // GET INVOICE DETAILS
 // ======================================
 
-export const getInvoiceDetails = createAsyncThunk(
+// rejectedMeta.status lets the detail page bounce to the list only on a real 404.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const getInvoiceDetails = createAsyncThunk<any, string, { rejectedMeta: { status?: number } }>(
   "invoice/getInvoiceDetails",
 
   async (invoiceId: string, thunkAPI) => {
     try {
       console.log("========== GET INVOICE DETAILS ==========");
 
-      const response = await api.get(`/invoices/${invoiceId}`);
+      // One page load sends ~10 requests against the 20 req / 5 s limiter (O2).
+      const response = await retryOn429(() => api.get(`/invoices/${invoiceId}`), 1);
 
       console.log("========== GET DETAILS SUCCESS ==========");
 
@@ -99,7 +102,7 @@ export const getInvoiceDetails = createAsyncThunk(
       return withScheduleSummary(payload?.data) ?? payload?.data ?? payload;
     } catch (error: any) {
       console.log("========== GET DETAILS ERROR ==========");
-      return thunkAPI.rejectWithValue(getErrorMessage(error));
+      return thunkAPI.rejectWithValue(getErrorMessage(error), { status: error?.response?.status });
     }
   },
   {
