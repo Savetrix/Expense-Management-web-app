@@ -253,7 +253,7 @@ export function RegisterFormV2() {
                     disabled={loading}
                     onChange={(e) => handleChange("phone", e.target.value)}
                     onBlur={() => handleBlur("phone")}
-                    className={`h-[50px] flex-1 rounded-md border bg-surface px-[var(--space-md)] text-body text-content-primary placeholder:text-content-secondary focus:outline-none focus:ring-2 focus:ring-accent/40 ${
+                    className={`h-[50px] min-w-0 flex-1 rounded-md border bg-surface px-[var(--space-md)] text-body text-content-primary placeholder:text-content-secondary focus:outline-none focus:ring-2 focus:ring-accent/40 ${
                       touched.phone && errors.phone ? "border-status-danger-border" : "border-border"
                     }`}
                   />
