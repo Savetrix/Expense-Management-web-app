@@ -103,3 +103,18 @@ describe("InvoiceDetailContentV2", () => {
     assert.match(src, /detailsFailed && !notFound \?[\s\S]{0,400}Try again/);
   });
 });
+
+describe("InvoiceReviewContentV2", () => {
+  const src = readFileSync(join(process.cwd(), "src/components/v2/invoices/InvoiceReviewContentV2.tsx"), "utf8");
+
+  it("fetches nothing until the company is set, and again when it changes", () => {
+    assert.match(src, /if \(!qbConnectionId\) return;\s+dispatch\(getInvoiceDetails\(invoiceId\)\);[\s\S]{0,900}\}, \[invoiceId, qbConnectionId\]\);/);
+    assert.match(src, /if \(!accessToken \|\| !qbConnectionId\) return;[\s\S]{0,1200}\}, \[accessToken, qbConnectionId\]\);/);
+    assert.match(src, /useFixedAssetTags\(!isClaimReceipt && !!qbConnectionId\)/);
+  });
+
+  it("goes back to the list only on a 404", () => {
+    assert.match(src, /if \(!notFound \|\| invoiceObject\) return;[\s\S]{0,200}router\.replace\("\/invoices"\);/);
+    assert.match(src, /detailsFailed && !notFound \?[\s\S]{0,400}Try again/);
+  });
+});
