@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { useState } from "react";
 
 import { Spinner } from "@/components/ui/Spinner";
+import { isInvoiceFileUrl } from "@/lib/invoiceFileUrl";
 
 // Ported directly from Scantrix_v2's own
 // src/screens/invoice/InvoicePreviewScreen.web.tsx — the mobile source
@@ -16,7 +17,9 @@ export function InvoicePreviewContent() {
   const searchParams = useSearchParams();
   const [loading, setLoading] = useState(true);
 
-  const url = searchParams.get("url") ?? "";
+  const rawUrl = searchParams.get("url") ?? "";
+  // Only our own bucket: a crafted link must not frame someone else's page (L-35).
+  const url = isInvoiceFileUrl(rawUrl) ? rawUrl : "";
   const mimeType = searchParams.get("mimeType") ?? "";
   const isPdf = mimeType.includes("pdf") || url.toLowerCase().includes(".pdf");
 
