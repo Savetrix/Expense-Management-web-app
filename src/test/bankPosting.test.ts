@@ -213,6 +213,97 @@ describe("sending bank lines to the accounting software", { skip: URL ? false : 
     assert.equal(calls.length, 1, "sending the other side does not make a second transfer");
   });
 
+  /** Both sides decided as transfers, the money-in side claimed by "another tab" at `startedAt`. */
+  async function transferWithOtherSideClaimed(startedAt: Date) {
+    const [out] = await seed([{ date: "2026-10-12", description: "TRANSFER TO SAVINGS", amount: -1500 }]);
+    await seed([{ date: "2026-10-13", description: "TRANSFER FROM CHEQUING", amount: 1500 }], "Savings ••9001");
+    const inLine = (await listTransactions(db, QB)).find((t) => t.accountName === "Savings ••9001")!;
+    await mapChequing();
+    await setNamedMapping(db, { qbConnectionId: QB, accountLabel: "Savings ••9001", ledger: { id: "36", name: "Savings" }, userId: "u1" });
+    assert.ok((await decide(db, { qbConnectionId: QB, id: out.id, userId: "u1", patch: { status: "transfer", transferLabel: "Savings ••9001" } })).ok);
+    assert.ok((await decide(db, { qbConnectionId: QB, id: inLine.id, userId: "u1", patch: { status: "transfer", transferLabel: "Chequing ••4421" } })).ok);
+    await db.txns.updateOne(
+      { _id: inLine.id },
+      {
+        $set: {
+          postingStatus: "processing",
+          posting: { provider: "quickbooks", kind: "transfer", idempotencyKey: `sx-${inLine.id}-1`, attempt: 1, externalId: null, url: null, viaTransactionId: null, error: null, uncertain: false, startedAt, postedAt: null, postedBy: "u2" },
+        },
+      },
+    );
+    return out;
+  }
+
+  it("a transfer whose other side is being sent from another tab is given back, not sent", async () => {
+    const out = await transferWithOtherSideClaimed(new Date());
+    const { adapter, calls } = fakeAdapter();
+    const [r] = await postLines(db, services(adapter), { qbConnectionId: QB, ids: [out.id], userId: "u1" });
+    assert.equal(r.ok, false);
+    assert.match(r.error ?? "", /other side of this transfer/);
+    assert.equal(calls.length, 0);
+    const line = await db.txns.findOne({ _id: out.id });
+    assert.equal(line?.postingStatus, null);
+    assert.equal(line?.posting, null);
+  });
+
+  it("a stale claim on the other side of a transfer doesn't block", async () => {
+    const out = await transferWithOtherSideClaimed(new Date(Date.now() - 11 * 60_000));
+    const { adapter, calls } = fakeAdapter();
+    const [r] = await postLines(db, services(adapter), { qbConnectionId: QB, ids: [out.id], userId: "u1" });
+    assert.ok(r.ok);
+    assert.equal(calls.length, 1);
+  });
+
+  /**
+   * Money-out line C (10-14) decided as a transfer. On the savings side, Q (10-15, closest) is already
+   * covered by another line's entry, and P (10-12) posted its own transfer at `pPostedAt`.
+   */
+  async function transferWithSelfPostedOtherSide(pPostedAt: Date) {
+    const [c] = await seed([{ date: "2026-10-14", description: "TRANSFER TO SAVINGS", amount: -500 }]);
+    await seed(
+      [
+        { date: "2026-10-12", description: "TRANSFER FROM CHEQUING P", amount: 500 },
+        { date: "2026-10-15", description: "TRANSFER FROM CHEQUING Q", amount: 500 },
+      ],
+      "Savings ••9001",
+    );
+    const all = await listTransactions(db, QB);
+    const p = all.find((t) => t.description.endsWith(" P"))!;
+    const q = all.find((t) => t.description.endsWith(" Q"))!;
+    await mapChequing();
+    await setNamedMapping(db, { qbConnectionId: QB, accountLabel: "Savings ••9001", ledger: { id: "36", name: "Savings" }, userId: "u1" });
+    assert.ok((await decide(db, { qbConnectionId: QB, id: c.id, userId: "u1", patch: { status: "transfer", transferLabel: "Savings ••9001" } })).ok);
+    const base = { provider: "quickbooks" as const, kind: "transfer" as const, attempt: 1, url: null, error: null, uncertain: false, startedAt: pPostedAt, postedBy: "u2" };
+    for (const [line, via, ext] of [[p, null, "ext-p"], [q, "some-other-line", "ext-x"]] as const) {
+      await db.txns.updateOne(
+        { _id: line.id },
+        { $set: { status: "transfer", postingStatus: "posted", posting: { ...base, idempotencyKey: `sx-${line.id}-1`, externalId: ext, viaTransactionId: via, postedAt: pPostedAt } } },
+      );
+    }
+    return c;
+  }
+
+  it("a transfer whose other side just posted on its own is given back, not sent", async () => {
+    const c = await transferWithSelfPostedOtherSide(new Date());
+    const { adapter, calls } = fakeAdapter();
+    const [r] = await postLines(db, services(adapter), { qbConnectionId: QB, ids: [c.id], userId: "u1" });
+    assert.equal(r.ok, false);
+    assert.match(r.error ?? "", /another tab/);
+    assert.equal(calls.length, 0);
+    const line = await db.txns.findOne({ _id: c.id });
+    assert.equal(line?.postingStatus, null);
+    assert.equal(line?.posting, null);
+  });
+
+  it("an old self-posted line on the other side doesn't block a transfer for good", async () => {
+    const c = await transferWithSelfPostedOtherSide(new Date(Date.now() - 11 * 60_000));
+    const { adapter, calls } = fakeAdapter();
+    const [r] = await postLines(db, services(adapter), { qbConnectionId: QB, ids: [c.id], userId: "u1" });
+    assert.ok(r.ok, r.error);
+    assert.equal(calls.length, 1, "C makes its own transfer");
+    assert.equal((await db.txns.findOne({ _id: c.id }))?.posting?.viaTransactionId, null);
+  });
+
   it("renews the token once when the provider refuses it, keeping the key", async () => {
     const [uber] = await seed([{ date: "2026-10-02", description: "UBER *TRIP", amount: -112 }]);
     await mapChequing();
