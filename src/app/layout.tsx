@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist } from "next/font/google";
 import Script from "next/script";
 import "./globals.css";
+import Tracking from "@/components/Tracking";
 import { SITE_NAME, SITE_URL } from "@/lib/seo";
 
 const geistSans = Geist({
@@ -106,6 +107,7 @@ export default function RootLayout({
             so the marketing route at "/" renders to real HTML on the server
             instead of an empty shell. */}
         {children}
+        <Tracking />
       </body>
     </html>
   );
