@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useState, type FocusEvent, type KeyboardEvent } from "react";
 
 import { CapturePreview, ClaudePreview, EmailPreview, MobilePreview } from "./HeaderPreviews";
-import { APP_STORE_URL } from "./links";
+import { APP_STORE_URL, CALENDLY_URL } from "./links";
 import { trackSignupClick } from "./pixel";
 
 // The site header: Product and Resources dropdowns, the mobile sheet and the
@@ -438,6 +438,13 @@ export function HeaderMenus({ links }: { links: HeaderLinks }) {
               Log in
             </Link>
             {" "}
+            {CALENDLY_URL && (
+              <Link className="pbtn pbtn-sm hdr-demo" href="/demo">
+                <span>Book a demo</span>
+                <PbtnArrows size={15} />
+              </Link>
+            )}
+            {" "}
             <Link className="pbtn pbtn-sm" href="/register" onClick={trackSignupClick}>
               <span>Start free</span>
               <PbtnArrows size={15} />
@@ -520,6 +527,13 @@ export function HeaderMenus({ links }: { links: HeaderLinks }) {
                 <span>Start free trial</span>
                 <PbtnArrows size={16} />
               </Link>
+              {" "}
+              {CALENDLY_URL && (
+                <Link className="pbtn" href="/demo" onClick={closeMobile}>
+                  <span>Book a demo</span>
+                  <PbtnArrows size={16} />
+                </Link>
+              )}
               {" "}
               <Link className="gbtn" href="/login" onClick={closeMobile}>
                 Log in
