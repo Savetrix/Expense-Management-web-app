@@ -4,16 +4,16 @@ import type { ReactNode } from "react";
 import type { Rich } from "@/content/compare";
 
 // Renders the small markup used in src/content/compare.ts: **bold**, *italic*
-// and [link text](address). Addresses starting with http are other companies'
-// pages: they open in a new tab with rel="noopener nofollow". Everything else is
-// a ScanTrix page and gets a normal link.
+// [link text](address) for ScanTrix pages, and [^key], a footnote number that
+// jumps to the page's "Sources" list. Other companies' pages are linked only from
+// that list. `sources` holds the page's source keys in footnote order.
 
-const TOKEN = /\*\*(.+?)\*\*|\*(.+?)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+const TOKEN = /\*\*(.+?)\*\*|\*(.+?)\*|\[\^([^\]]+)\]|\[([^\]]+)\]\(([^)\s]+)\)/g;
 
 export const LINK_CLASS =
   "text-[color:var(--lp-teal-700)] underline decoration-[color:var(--lp-teal)]/50 underline-offset-2 transition-colors hover:text-trust-navy hover:decoration-trust-navy";
 
-export function RichText({ text }: { text: Rich }) {
+export function RichText({ text, sources = [] }: { text: Rich; sources?: readonly string[] }) {
   const out: ReactNode[] = [];
   let last = 0;
   for (const m of text.matchAll(TOKEN)) {
@@ -28,19 +28,20 @@ export function RichText({ text }: { text: Rich }) {
       );
     } else if (m[2] !== undefined) {
       out.push(<em key={key}>{m[2]}</em>);
-    } else {
-      const [label, href] = [m[3], m[4]];
+    } else if (m[3] !== undefined) {
+      const n = sources.indexOf(m[3]) + 1;
       out.push(
-        /^https?:\/\//.test(href) ? (
-          <a key={key} href={href} target="_blank" rel="noopener nofollow" className={LINK_CLASS}>
-            {label}
-            <span className="sr-only"> (opens in a new tab)</span>
+        <sup key={key} className="lp-cite">
+          <a href={`#source-${n}`} aria-label={`Source ${n}`}>
+            [{n}]
           </a>
-        ) : (
-          <Link key={key} href={href} className={LINK_CLASS}>
-            {label}
-          </Link>
-        ),
+        </sup>,
+      );
+    } else {
+      out.push(
+        <Link key={key} href={m[5]} className={LINK_CLASS}>
+          {m[4]}
+        </Link>,
       );
     }
     last = at + m[0].length;

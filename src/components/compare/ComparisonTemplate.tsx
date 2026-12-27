@@ -4,7 +4,7 @@ import { ChevronRight, List } from "lucide-react";
 import { CategoryChip } from "@/components/blog/PostCard";
 import { SignupLink } from "@/components/blog/SignupLink";
 import { LP2_FONTS } from "@/components/landing/fonts";
-import type { Block, Comparison, CompareTable, Section } from "@/content/compare";
+import { sourcesOf, type Block, type Comparison, type CompareTable, type Section } from "@/content/compare";
 
 import { RichText } from "./RichText";
 
@@ -42,7 +42,7 @@ function TrialButton() {
 // a card: the row's label on top, then each answer under its column name (from
 // data-label), so the page never scrolls sideways. The explicit roles keep
 // the table's meaning that `display: block` removes in some browsers.
-function Table({ table }: { table: CompareTable }) {
+function Table({ table, cited }: { table: CompareTable; cited: readonly string[] }) {
   // Prices and counts: on a phone, each value sits beside its label.
   const short = table.rows.every((row) => row.slice(1).every((value) => value.length <= 12));
   return (
@@ -64,11 +64,11 @@ function Table({ table }: { table: CompareTable }) {
               {row.map((value, i) =>
                 i === 0 ? (
                   <th role="rowheader" key={i} scope="row">
-                    <RichText text={value} />
+                    <RichText text={value} sources={cited} />
                   </th>
                 ) : (
                   <td role="cell" key={i} data-label={table.head[i]}>
-                    <RichText text={value} />
+                    <RichText text={value} sources={cited} />
                   </td>
                 ),
               )}
@@ -80,18 +80,18 @@ function Table({ table }: { table: CompareTable }) {
   );
 }
 
-function BlockView({ block }: { block: Block }) {
+function BlockView({ block, cited }: { block: Block; cited: readonly string[] }) {
   if ("p" in block) {
     return (
       <p>
-        <RichText text={block.p} />
+        <RichText text={block.p} sources={cited} />
       </p>
     );
   }
   if ("note" in block) {
     return (
       <p className="text-[14px] leading-relaxed">
-        <RichText text={block.note} />
+        <RichText text={block.note} sources={cited} />
       </p>
     );
   }
@@ -100,13 +100,13 @@ function BlockView({ block }: { block: Block }) {
       <ul>
         {block.list.map((item, i) => (
           <li key={i}>
-            <RichText text={item} />
+            <RichText text={item} sources={cited} />
           </li>
         ))}
       </ul>
     );
   }
-  return <Table table={block.table} />;
+  return <Table table={block.table} cited={cited} />;
 }
 
 function TableOfContents({ headings, idPrefix }: { headings: { id: string; text: string }[]; idPrefix: string }) {
@@ -127,6 +127,8 @@ function TableOfContents({ headings, idPrefix }: { headings: { id: string; text:
 }
 
 export function ComparisonTemplate({ c }: { c: Comparison }) {
+  const sources = sourcesOf(c);
+  const cited = sources.map((source) => source.key);
   const slots: [string, Section | undefined][] = [
     ["what", c.definitions],
     ["side-by-side", c.sideBySide],
@@ -140,6 +142,7 @@ export function ComparisonTemplate({ c }: { c: Comparison }) {
   const headings = [
     ...sections.map(([id, section]) => ({ id, text: section.heading })),
     { id: "questions", text: c.faqs.heading },
+    ...(sources.length > 0 ? [{ id: "sources", text: "Sources" }] : []),
   ];
 
   return (
@@ -176,7 +179,7 @@ export function ComparisonTemplate({ c }: { c: Comparison }) {
               {c.h1}
             </h1>
             <p className="mt-5 text-[18px] leading-relaxed text-[color:var(--lp-ink-2)]">
-              <RichText text={c.shortAnswer} />
+              <RichText text={c.shortAnswer} sources={cited} />
             </p>
             <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-3">
               <TrialButton />
@@ -205,7 +208,7 @@ export function ComparisonTemplate({ c }: { c: Comparison }) {
               <section key={id} aria-labelledby={id}>
                 <h2 id={id}>{section.heading}</h2>
                 {section.blocks.map((block, i) => (
-                  <BlockView key={i} block={block} />
+                  <BlockView key={i} block={block} cited={cited} />
                 ))}
               </section>
             ))}
@@ -216,7 +219,7 @@ export function ComparisonTemplate({ c }: { c: Comparison }) {
                 <div key={i}>
                   <h3>{f.question}</h3>
                   <p>
-                    <RichText text={f.answer} />
+                    <RichText text={f.answer} sources={cited} />
                   </p>
                 </div>
               ))}
@@ -235,7 +238,7 @@ export function ComparisonTemplate({ c }: { c: Comparison }) {
             </h2>
             {c.closing.text && (
               <p className="mx-auto mt-3 max-w-lg text-[17px] leading-relaxed text-[color:var(--lp-ink-2)]">
-                <RichText text={c.closing.text} />
+                <RichText text={c.closing.text} sources={cited} />
               </p>
             )}
             <div className="mt-7 flex justify-center">
@@ -243,20 +246,34 @@ export function ComparisonTemplate({ c }: { c: Comparison }) {
             </div>
           </section>
 
-          {(c.closing.readNext || c.closing.disclaimer) && (
-            <div className="lp-prose mt-8">
-              {c.closing.readNext && (
-                <p>
-                  <RichText text={c.closing.readNext} />
-                </p>
-              )}
-              {c.closing.disclaimer && (
-                <p className="text-[14px] leading-relaxed">
-                  <RichText text={c.closing.disclaimer} />
-                </p>
-              )}
-            </div>
-          )}
+          <div className="lp-prose mt-8">
+            {c.closing.readNext && (
+              <p>
+                <RichText text={c.closing.readNext} sources={cited} />
+              </p>
+            )}
+            {sources.length > 0 && (
+              <section aria-labelledby="sources">
+                <h2 id="sources">Sources</h2>
+                <p className="text-[14px] leading-relaxed">Checked on {c.sourcesChecked}.</p>
+                <ol className="lp-sources">
+                  {sources.map((source, i) => (
+                    <li key={source.key} id={`source-${i + 1}`}>
+                      {source.publisher}:{" "}
+                      <a href={source.url} rel="nofollow">
+                        {source.title}
+                      </a>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            )}
+            {c.closing.disclaimer && (
+              <p className="text-[14px] leading-relaxed">
+                <RichText text={c.closing.disclaimer} sources={cited} />
+              </p>
+            )}
+          </div>
         </div>
 
         <aside className="hidden lg:block" aria-label="On this page">
