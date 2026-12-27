@@ -12,15 +12,11 @@
 import { normalizeEmailAddress, parseEmailAddress } from "../inboundEmail/address";
 
 /**
- * Where enquiries go when CUSTOM_PLAN_ENQUIRY_TO_EMAIL is unset.
- *
- * This is the support address the app already publishes in the profile screen
- * (src/components/profile/ProfileContent.tsx) — a real, verified ScanTrix
- * mailbox rather than a guess, which is why it is safe as a fallback. Point the
- * env var at a dedicated sales inbox when one exists; until then enquiries land
- * somewhere a human actually reads.
+ * Where new leads go when CUSTOM_PLAN_ENQUIRY_TO_EMAIL is unset: Custom Plan
+ * enquiries and e-book sign-ups (src/app/api/ebooks/lead/route.ts) alike. The
+ * env var wins when set. Visitors are still shown the support address.
  */
-export const DEFAULT_ENQUIRY_RECIPIENT = "support@scantrix.ai";
+export const DEFAULT_ENQUIRY_RECIPIENT = "saurabh@scantrix.ai";
 
 export interface EnquiryConfig {
   /** Canonicalized recipient address. */

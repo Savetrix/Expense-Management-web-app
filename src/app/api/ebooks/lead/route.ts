@@ -10,7 +10,7 @@
 //   4. Shape validation    - the same rules the form shows (lib/ebookLeads/fields.ts)
 //   5. Duplicate window    - a double click is one lead, not two emails
 //
-// On success it emails the support inbox (Reply-To is the visitor) and sets the
+// On success it emails the new-leads inbox (Reply-To is the visitor) and sets the
 // access cookie that unlocks the PDFs and the web text. It reuses the Custom
 // Plan enquiry's email settings, so it needs no new environment variables.
 //
