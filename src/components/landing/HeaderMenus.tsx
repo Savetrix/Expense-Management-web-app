@@ -210,6 +210,7 @@ export function HeaderMenus({ links }: { links: HeaderLinks }) {
                     <Link
                       className={`pp-item st st3 ${on("claude")}`}
                       href="/register"
+                      data-not-trial
                       onMouseEnter={preview("claude")}
                       onFocus={preview("claude")}
                       onClick={closeAll}
@@ -469,7 +470,7 @@ export function HeaderMenus({ links }: { links: HeaderLinks }) {
               <Link href="/#email" onClick={closeMobile}>
                 Email forwarding
               </Link>
-              <Link href="/register" onClick={closeMobile}>
+              <Link href="/register" data-not-trial onClick={closeMobile}>
                 Claude connector
               </Link>
               <a href={APP_STORE_URL} target="_blank" rel="noopener noreferrer" onClick={closeMobile}>
