@@ -30,7 +30,9 @@ export default function DemoPage() {
               </h1>
               <p className="lede">See how ScanTrix handles your bills, bank lines and receipts at month end.</p>
             </div>
-            <DemoBooking />
+            <div className="demo-cal">
+              <DemoBooking />
+            </div>
           </div>
         </section>
       </main>

@@ -1091,6 +1091,13 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+
+/* /demo: on a phone the calendar has no space of its own above it. */
+@media (max-width: 767px) {
+  .lp2 .demo-cal {
+    padding-top: 32px;
+  }
+}
 @media (max-width: 1060px) {
   .lp2 .faq-item {
     scroll-margin-top: 64px;
