@@ -3,7 +3,7 @@
 import Script from "next/script";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { GA_ID, isMarketingPage, setTrackingForPath, track } from "../lib/tracking";
+import { GA_ID, isMarketingPage, setTrackingForPath, track, trackMeta } from "../lib/tracking";
 
 export default function Tracking() {
   const path = usePathname() ?? "/";
@@ -18,6 +18,7 @@ export default function Tracking() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoad(true);
     track("page_view");
+    trackMeta("PageView");
   }, [path]);
 
   useEffect(() => {
