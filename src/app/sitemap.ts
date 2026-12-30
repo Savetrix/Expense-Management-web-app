@@ -73,6 +73,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: "yearly" as const,
       priority: 0.3,
     },
+    {
+      url: absoluteUrl("/delete-account"),
+      lastModified: new Date("2026-12-30T00:00:00Z"),
+      changeFrequency: "yearly" as const,
+      priority: 0.3,
+    },
     ...posts.map((post) => ({
       url: absoluteUrl(post.href),
       lastModified: new Date(`${changed(post)}T00:00:00Z`),

@@ -7,9 +7,20 @@
 //          Stripe plan, closes every company the user owns (members lose
 //          access) and removes the user from other teams.
 
+import { SUPPORT_EMAIL } from "./legal";
+
 // Must match the backend's DELETION_CONFIRM_TEXT. The preview also returns it
 // (preview.confirmText), which the dialog prefers so the two can't drift.
 export const DELETION_CONFIRM_TEXT = "delete my account";
+
+// How long a deleted account's data is kept so its owner can come back; after
+// that it is deleted. Said in the dialog, on the login page and on
+// /delete-account. The backend doesn't erase anything itself, so support does
+// it by hand after this; coming back is a support restore (Scantrix_API scripts/account_deletion.js), because
+// signing up again starts an empty account.
+export const DELETION_GRACE_DAYS = 30;
+
+export const DELETION_GRACE_NOTE = `We keep your data for ${DELETION_GRACE_DAYS} days in case you want to come back. To get it back, email ${SUPPORT_EMAIL} before then. After ${DELETION_GRACE_DAYS} days it is deleted.`;
 
 export interface DeletionPreviewConnection {
   _id: string;

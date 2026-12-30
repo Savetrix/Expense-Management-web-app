@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { TextInput } from "@/components/v2/ui/TextInput";
 import { PasswordInput } from "@/components/v2/ui/PasswordInput";
+import { DELETION_GRACE_NOTE } from "@/lib/accountDeletion";
 import { loginUser } from "@/store/auth/authApi";
 import { useAcceptInviteAfterSignIn } from "@/store/quickBooks/useAcceptInviteAfterSignIn";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
@@ -122,6 +123,7 @@ export function LoginFormV2() {
           {accountDeleted && (
             <div className="mb-[var(--space-md)] rounded-md border border-status-success-border bg-status-success-bg p-[var(--space-sm)] text-center text-body-sm font-semibold text-status-success-text">
               Your account has been deleted.
+              <span className="mt-[var(--space-xs)] block font-normal text-content-primary">{DELETION_GRACE_NOTE}</span>
             </div>
           )}
 

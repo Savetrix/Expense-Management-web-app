@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 
 import {
   DELETION_CONFIRM_TEXT,
+  DELETION_GRACE_NOTE,
   DeletionPreview,
   describeDeletionImpact,
   isDeletionConfirmTextValid,
@@ -49,6 +50,14 @@ describe("isDeletionConfirmTextValid", () => {
   it("checks against the phrase the server sent when given one", () => {
     assert.equal(isDeletionConfirmTextValid("remove me", "remove me"), true);
     assert.equal(isDeletionConfirmTextValid("delete my account", "remove me"), false);
+  });
+});
+
+describe("DELETION_GRACE_NOTE", () => {
+  it("says how long the data is kept, how to get it back, and that it is deleted after", () => {
+    assert.match(DELETION_GRACE_NOTE, /keep your data for 30 days/);
+    assert.match(DELETION_GRACE_NOTE, /email support@scantrix\.ai/);
+    assert.match(DELETION_GRACE_NOTE, /After 30 days it is deleted/);
   });
 });
 

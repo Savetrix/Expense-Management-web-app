@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { Modal, TextInput } from "@/components/v2/ui";
 import {
   DELETION_CONFIRM_TEXT,
+  DELETION_GRACE_NOTE,
   DeletionPreview,
   describeDeletionImpact,
   isDeletionConfirmTextValid,
@@ -111,6 +112,11 @@ export function DeleteAccountDialogV2({ onClose }: { onClose: () => void }) {
                   <li key={line}>{line}</li>
                 ))}
               </ul>
+            </div>
+
+            <div>
+              <p className="mb-[var(--space-xs)] text-body-sm font-semibold text-content-primary">If you change your mind</p>
+              <p className="text-body-sm text-content-primary/70">{DELETION_GRACE_NOTE}</p>
             </div>
 
             {storeWarning && (
