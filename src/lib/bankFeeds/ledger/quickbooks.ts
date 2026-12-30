@@ -53,8 +53,12 @@ export function taxDetail(gross: number, net: number, components: readonly TaxCo
   return { TotalTax: totalTax, TaxLine: lines };
 }
 
-/** The entry's currency (types.ts PostingBase.currency), when known. */
-const currencyRef = (posting: Posting) => (posting.currency ? { CurrencyRef: { value: posting.currency.toUpperCase() } } : {});
+/**
+ * The entry's currency (types.ts PostingBase.currency), when known, with its
+ * rate when it is foreign: QuickBooks refuses a foreign entry without one
+ * (30 Dec). A Transfer takes neither field; QuickBooks uses its own rate there.
+ */
+const currencyRef = (posting: Posting) => (posting.currency ? { CurrencyRef: { value: posting.currency.toUpperCase() }, ...(posting.exchangeRate ? { ExchangeRate: posting.exchangeRate } : {}) } : {});
 
 /** Pure: the HTTP request for one posting. `taxRates`: the rates inside the line's tax code, when known (taxDetail). */
 export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRates?: readonly TaxComponent[] | null): { entity: string; request: LedgerRequest } {
@@ -591,6 +595,13 @@ export const quickbooks: LedgerAdapter = {
     const prefs = await call(ctx, { method: "GET", path: "/query", query: { query: "select * from Preferences" } }).catch(() => null);
     const currency = ((prefs?.QueryResponse as { Preferences?: { CurrencyPrefs?: { HomeCurrency?: { value?: string } } }[] } | undefined)?.Preferences ?? [])[0]?.CurrencyPrefs?.HomeCurrency?.value ?? null;
     return { country: info?.Country ?? info?.CompanyAddr?.Country ?? null, homeCurrency: currency };
+  },
+
+  async exchangeRate(ctx, currency, date) {
+    // An empty answer means neither the company's own list nor QuickBooks' has a rate for that day.
+    const data = await call(ctx, { method: "GET", path: "/exchangerate", query: { sourcecurrencycode: currency, asofdate: date } });
+    const rate = Number((data?.ExchangeRate as { Rate?: number | string } | undefined)?.Rate);
+    return Number.isFinite(rate) && rate > 0 ? rate : null;
   },
 
   async paidBills(ctx, billIds) {

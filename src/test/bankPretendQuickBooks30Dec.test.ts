@@ -273,4 +273,92 @@ describe("30 Dec, against a pretend QuickBooks", { skip: URL ? false : "BANK_TES
       assert.equal((qb.tables.BillPayment?.length ?? 0) + (qb.tables.Purchase?.length ?? 0), 2, "one entry for each of the two lines");
     });
   });
+
+  const last = () => qb.writes[qb.writes.length - 1];
+
+  describe("item 1: an entry in a foreign currency carries its exchange rate", () => {
+    it("a USD bill is paid from the USD account, on its date's rate, once", async () => {
+      const id = await line("Wise USD", -10.59, "2026-12-04", "MAKE.COM");
+      await set(id, { status: "matched", matchedInvoiceId: USD_BILL });
+      const answers = await Promise.all([send(id), send(id)]); // a double click
+      assert.equal(answers.flat().filter((r) => r.ok).length, 1);
+      assert.equal(qb.writes.length, 1);
+      assert.deepEqual(last().body.CurrencyRef, { value: "USD" });
+      assert.equal(last().body.ExchangeRate, 1.421282);
+      assert.equal(qb.tables.Bill[0].Balance, 0, "the bill is fully paid");
+      assert.equal(qb.tables.BillPayment[0].HomeTotalAmt, 15.05, "10.59 USD is 15.05 CAD, not 7.45 and not 10.59");
+      assert.equal(qb.credit, 0);
+    });
+
+    it("every kind of entry that names a currency carries the rate; a transfer can't", async () => {
+      await setNamedMapping(db, { qbConnectionId: QB, accountLabel: "USD Visa", ledger: { id: "41", name: "USD Visa" }, userId: "u1" });
+      await setNamedMapping(db, { qbConnectionId: QB, accountLabel: "USD Savings", ledger: { id: "42", name: "USD Savings" }, userId: "u1" });
+      qb.add("Customer", { Id: "61", DisplayName: "US Client", CurrencyRef: { value: "USD" }, Active: true });
+      qb.add("Invoice", { Id: "702", DocNumber: "US-1", CustomerRef: { value: "61", name: "US Client" }, TxnDate: "2026-12-01", CurrencyRef: { value: "USD" }, TotalAmt: 50, Balance: 50 });
+      const cases: [string, number, Parameters<typeof decide>[1]["patch"], string][] = [
+        ["Wise USD", -32.77, { status: "ready", glAccountId: "7" }, "Purchase"],
+        ["Wise USD", 20, { status: "ready", glAccountId: "8" }, "Deposit"],
+        ["USD Visa", 5, { status: "ready", glAccountId: "7" }, "Purchase"],
+        ["Wise USD", 50, { status: "matched", matchedInvoiceId: "ledgerinv:702:61" }, "Payment"],
+        ["Wise USD", -10.59, { status: "matched", matchedInvoiceId: USD_BILL }, "BillPayment"],
+        ["Wise USD", -7, { status: "transfer", transferLabel: "USD Savings" }, "Transfer"],
+      ];
+      for (const [label, amount, patch, entity] of cases) {
+        const id = await line(label, amount, "2026-12-04", `${entity} ${amount}`);
+        await set(id, patch);
+        const [r] = await send(id);
+        assert.equal(r.error, undefined, entity);
+        assert.equal(last().entity, entity);
+        assert.equal(last().body.ExchangeRate, entity === "Transfer" ? undefined : 1.421282, entity);
+      }
+    });
+
+    it("no rate for that day: nothing is sent, and the line says so in plain words", async () => {
+      qb.rates.clear();
+      const id = await line("Wise USD", -10.59, "2026-12-04");
+      await set(id, { status: "matched", matchedInvoiceId: USD_BILL });
+      const [r] = await send(id);
+      assert.equal(r.ok, false);
+      assert.match(r.error ?? "", /QuickBooks has no exchange rate from USD to CAD for 2026-12-04, so nothing was sent/);
+      assert.equal(qb.writes.length, 0);
+      // The rate is added in QuickBooks, then Retry.
+      qb.rates.set("USD:2026-12-04", 1.42);
+      const [again] = await send(id);
+      assert.ok(again.ok, again.error);
+      assert.equal(qb.writes.length, 1);
+      assert.equal(last().body.ExchangeRate, 1.42);
+    });
+
+    it("a home-currency entry goes out exactly as before, and no rate is asked for", async () => {
+      const id = await line("Wise CAD", -12.5, "2026-12-04", "COFFEE");
+      await set(id, { status: "ready", glAccountId: "7" });
+      const [r] = await send(id);
+      assert.ok(r.ok, r.error);
+      assert.deepEqual(last().body, {
+        PaymentType: "Cash",
+        AccountRef: { value: "35" },
+        CurrencyRef: { value: "CAD" },
+        TxnDate: "2026-12-04",
+        PrivateNote: "COFFEE",
+        Line: [{ DetailType: "AccountBasedExpenseLineDetail", Amount: 12.5, Description: "COFFEE", AccountBasedExpenseLineDetail: { AccountRef: { value: "7" } } }],
+      });
+      assert.deepEqual(qb.rateReads, []);
+    });
+
+    it("Retry after a refusal pays with a new key; Retry after a lost answer uses the same key and pays once", async () => {
+      const id = await line("Wise USD", -10.59, "2026-12-04");
+      await set(id, { status: "matched", matchedInvoiceId: USD_BILL });
+      qb.refuseWith = "Something is wrong.";
+      assert.equal((await send(id))[0].ok, false);
+      qb.refuseWith = null;
+      qb.loseNextAnswer = true;
+      assert.equal((await send(id))[0].ok, false, "the payment was made, but the answer was lost");
+      const [r] = await send(id);
+      assert.ok(r.ok, r.error);
+      assert.deepEqual(qb.writes.map((w) => [w.requestId?.slice(-2), w.replayed]), [["-1", false], ["-2", false], ["-2", true]]);
+      assert.equal(qb.tables.BillPayment.length, 1);
+      assert.equal(qb.tables.Bill.length, 1, "Retry never posts the bill again");
+      assert.equal(qb.credit, 0);
+    });
+  });
 });
