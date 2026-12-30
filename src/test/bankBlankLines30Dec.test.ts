@@ -21,14 +21,15 @@ describe("the note under an empty GL box", () => {
     ({ id: "t", date: "2026-11-10", description: "HEYGEN", amount: -32.77, status: "review", suggestion: suggestion ? { kind: null, reason: "x", confidence: "low", ...suggestion } : undefined, ...over }) as unknown as BankTransaction;
 
   it("says which of the causes it is", () => {
-    assert.equal(lineNote(line({}), { ...base, aiPicksOn: false }), "Nothing like it posted yet. AI picks are off.");
-    assert.match(lineNote(line({ ai: "none" }), base)!, /AI found no account that fits/);
+    assert.equal(lineNote(line({}), { ...base, aiPicksOn: false }), "New payee. AI picks are off.");
+    assert.match(lineNote(line({ ai: "none" }), base)!, /AI found no fitting account/);
     assert.match(lineNote(line({ ai: "failed" }), base)!, /AI didn't answer/);
-    assert.match(lineNote(line({}), base)!, /AI hasn't looked at it yet/);
-    assert.match(lineNote(line({ kind: "bill" }), { ...base, aiPicksOn: false })!, /paid a bill: check Match\. AI picks are off/);
-    assert.match(lineNote(line({ kind: "transfer" }), base)!, /transfer between your accounts/);
+    assert.match(lineNote(line({}), base)!, /New payee\. AI not asked yet/);
+    assert.match(lineNote(line({ kind: "bill" }), { ...base, aiPicksOn: false })!, /paid a bill\. AI picks are off/);
+    assert.match(lineNote(line({ kind: "transfer" }), base)!, /Looks like a transfer/);
     assert.match(lineNote(line({ kind: "exclude" }), base)!, /excluded/);
     assert.match(lineNote(line(undefined), { ...base, mode: "off" })!, /switched off/);
+    assert.equal(lineNote(line(undefined), base), "Not checked yet.");
     assert.match(lineNote(line({}), { ...base, paired: true })!, /Suggested transfers/);
     assert.equal(lineNote(line({ kind: "expense", glAccountId: "ads" }), base), "Suggested: Digital Marketing.", "an answer that isn't in the box is named, not hidden");
   });
@@ -37,7 +38,7 @@ describe("the note under an empty GL box", () => {
     const filled = { ...base, shownGl: "ads", prefilled: true };
     assert.match(lineNote(line({ kind: "expense", glAccountId: "ads" }), filled)!, /guess: low confidence/);
     assert.equal(lineNote(line({ kind: "expense", glAccountId: "ads", confidence: "medium" }), filled), null);
-    assert.match(lineNote(line({ kind: "expense", glAccountId: "ads", confidence: "medium", paidBills: true }), filled)!, /check Match first/);
+    assert.match(lineNote(line({ kind: "expense", glAccountId: "ads", confidence: "medium", paidBills: true }), filled)!, /check Match/);
     assert.equal(lineNote(line({ kind: "expense", glAccountId: "ads" }), { ...filled, prefilled: false }), null, "a person's own choice");
     assert.equal(lineNote(line({}, { status: "excluded" }), base), null);
   });
@@ -98,6 +99,18 @@ describe("why lines stayed blank", { skip: URL ? false : "BANK_TEST_MONGODB_URI 
     assert.match(s.reason, /check Match first/);
     assert.equal(isSureLine(await read(t.id)), false, "never in the group that posts together");
     assert.equal((await read(t.id)).categoryId, undefined, "nothing is saved on the line");
+  });
+
+  it("money from a customer whose earlier payments were matched stays with Match: no account is guessed", async () => {
+    const old = await line("KAYANA CANADA INC", 2520, "CAD");
+    await decideAndPost(db, { qbConnectionId: QB, id: old.id, userId: "u1", patch: { status: "matched", matchedInvoiceId: "inv-9" } });
+    const t = await line("KAYANA CANADA INC", 1000, "CAD");
+    const asked = ai(() => ["ads"]);
+    await run(asked.picker);
+    assert.equal(asked.calls(), 0);
+    const s = await suggestion(t.id);
+    assert.deepEqual([s.kind, s.glAccountId ?? null], ["bill", null]);
+    assert.match(lineNote(await read(t.id), { mode: "fill", aiPicksOn: true, shownGl: undefined, prefilled: false, paired: false, accountName: () => undefined })!, /paid an invoice: use Match/);
   });
 
   it("the AI is asked about it too, instead of being skipped", async () => {

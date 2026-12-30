@@ -21,7 +21,7 @@ export function AccountCards({ cards, value, onChange }: { cards: AccountCard[];
   ];
   return (
     // Wide enough for one and a half cards on a phone, so it is clear the row scrolls sideways.
-    <div role="group" aria-label="Bank account" className="flex snap-x gap-[var(--space-sm)] overflow-x-auto border-b border-border bg-page p-[var(--space-md)]">
+    <div role="group" aria-label="Bank account" className="flex snap-x scroll-px-[var(--space-md)] gap-[var(--space-sm)] overflow-x-auto border-b border-border bg-page p-[var(--space-md)]">
       {items.map((c) => {
         const on = c.key === value;
         return (
@@ -37,11 +37,11 @@ export function AccountCards({ cards, value, onChange }: { cards: AccountCard[];
           >
             <span className="block w-full">
               <span className="block truncate text-body-sm font-semibold text-content-primary">{c.name}</span>
-              <span className="block truncate text-caption text-content-secondary">{c.detail}</span>
+              <span className="block truncate text-caption text-content-primary">{c.detail}</span>
             </span>
-            <span className="flex w-full items-baseline justify-between gap-[var(--space-sm)] text-caption text-content-secondary">
+            <span className="flex w-full items-baseline justify-between gap-[var(--space-sm)] text-caption text-content-primary">
               <span className="whitespace-nowrap">
-                <span className="font-semibold text-content-primary">{c.toReview}</span> to review
+                <span className="font-semibold">{c.toReview}</span> to review
               </span>
               {c.balance !== null && (
                 <span className="truncate" title="Balance at the bank">

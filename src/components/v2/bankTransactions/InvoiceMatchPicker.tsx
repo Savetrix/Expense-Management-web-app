@@ -59,7 +59,7 @@ export function InvoiceMatchPicker({ txn, invoices, closed, customers, bankCurre
     <div className="flex flex-col gap-[var(--space-sm)]">
       {customerId ? (
         <p className="text-body-sm text-content-secondary">
-          Open invoices from <span className="font-semibold text-content-primary">{customerName ?? "this customer"}</span>. Tick the ones this payment is for.
+          Open invoices from <span className="font-semibold text-content-primary">{(customerName ?? "this customer").replace(/\.$/, "")}</span>. Tick the ones this payment is for.
         </p>
       ) : (
         <p className="text-body-sm text-content-secondary">Pick the customer in Vendor / Customer, or tick an invoice below.</p>

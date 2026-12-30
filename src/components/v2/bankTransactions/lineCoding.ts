@@ -161,18 +161,22 @@ export function lineNote(
   const s = suggestionOf(txn);
   if (ctx.shownGl) {
     if (!ctx.prefilled || s?.kind !== "expense") return null;
-    if (s.paidBills) return "A guess. Earlier ones paid a bill: check Match first.";
-    return s.confidence === "low" ? "A guess: low confidence. Please check." : null;
+    if (s.paidBills) return "A guess. Earlier ones paid a bill: check Match.";
+    return s.confidence === "low" ? "A guess: low confidence." : null;
   }
   if (ctx.paired) return "In Suggested transfers above.";
   if (ctx.mode === "off") return "Suggestions are switched off.";
   // An answer that isn't in the box (pre-filling is off, or a person cleared it) is still named.
   const offered = codingFor(txn).offered?.glAccountId;
   if (offered) return `Suggested: ${ctx.accountName(offered) ?? "see the list"}.`;
-  if (s?.kind === "transfer") return s.transferLabel ? `Usually a transfer to ${s.transferLabel}.` : "Looks like a transfer between your accounts.";
+  if (s?.kind === "transfer") return s.transferLabel ? `Usually a transfer to ${s.transferLabel}.` : "Looks like a transfer.";
   if (s?.kind === "exclude") return "Earlier ones were excluded.";
-  const ai = !ctx.aiPicksOn ? "AI picks are off." : s?.ai === "none" ? "AI found no account that fits." : s?.ai === "failed" ? "AI didn't answer. It will be asked again." : "AI hasn't looked at it yet.";
-  return `${s?.kind === "bill" ? "Earlier ones paid a bill: check Match." : "Nothing like it posted yet."} ${ai}`;
+  if (!s) return "Not checked yet.";
+  if (s.kind === "bill" && txn.amount > 0) return "Earlier ones paid an invoice: use Match.";
+  if (ctx.aiPicksOn && s.ai === "failed") return "AI didn't answer. Will retry.";
+  if (ctx.aiPicksOn && s.ai === "none") return "AI found no fitting account.";
+  const why = s.kind === "bill" ? "Earlier ones paid a bill." : txn.amount > 0 ? "New payer." : "New payee.";
+  return `${why} ${ctx.aiPicksOn ? "AI not asked yet." : "AI picks are off."}`;
 }
 
 /** What ScanTrix fills into an untouched line's boxes, or null. */

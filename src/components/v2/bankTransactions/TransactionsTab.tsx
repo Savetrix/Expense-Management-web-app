@@ -607,7 +607,7 @@ export function TransactionsTab({
             ) : (
               glBox
             )}
-            {note && <span className="mt-[var(--space-xs)] block whitespace-normal text-caption text-content-secondary">{note}</span>}
+            {note && <span className="mt-[var(--space-xs)] block whitespace-normal text-caption text-content-primary">{note}</span>}
           </>
         );
       },

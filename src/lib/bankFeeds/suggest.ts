@@ -299,7 +299,7 @@ export function score(line: LineFacts, votes: Vote[], now = Date.now(), link?: P
   const tax = vendorId ? (opts.vendorTax?.get(vendorId) ?? null) : null;
   const completeness: CheckResult =
     v.kind !== "expense"
-      ? { ok: true, detail: v.kind === "transfer" ? "A transfer between your own accounts." : v.kind === "exclude" ? "Earlier lines like this were excluded." : "Earlier lines like this paid a bill." }
+      ? { ok: true, detail: v.kind === "transfer" ? "A transfer between your own accounts." : v.kind === "exclude" ? "Earlier lines like this were excluded." : line.amountCents > 0 ? "Earlier money from this payer paid an invoice: use Match." : "Earlier lines like this paid a bill." }
       : !v.glAccountId
         ? { ok: false, detail: "No GL account to suggest." }
         : !vendorId
@@ -680,14 +680,15 @@ export async function refreshSuggestions(
     // Bills paid earlier say who the payee is, not the account: a payee known
     // only from bills used to get nothing at all (30 Dec, HeyGen). Now the
     // other steps still look for the account, as a guess.
-    const paidBills = fromHistory.kind === "bill";
+    // Money in stays with Match: a customer pays an invoice, never an account.
+    const paidBills = fromHistory.kind === "bill" && out;
     const coded = paidBills ? score({ ...facts, currency: c.currency ?? null }, pastVotes.filter((v) => v.kind === "expense"), now, link, { vendorTax, accountNames: names, vendorCurrency }) : null;
     const base = speaking && !paidBills
       ? fromHistory
       : coded?.kind === "expense"
         ? coded
         : (vendorDefault(c, facts, lineKey, link) ?? (await similarFor(c, facts, link)) ?? fromHistory);
-    let found = !speaking && looksLikeTransfer(c.description) ? transferFromBank(fromHistory, `The bank text "${c.description.trim()}" reads like a transfer between your own accounts.`) : withAi(c, link, base);
+    let found = !speaking && looksLikeTransfer(c.description) ? transferFromBank(fromHistory, `The bank text "${c.description.trim()}" reads like a transfer between your own accounts.`) : fromHistory.kind === "bill" && !out ? fromHistory : withAi(c, link, base);
     if (!found.kind && ownAccountTransfer(c.categoryDetailed)) found = transferFromBank(fromHistory, "The bank marks this line as a transfer between your own accounts.");
     if (paidBills && found.kind === "expense") found = guessAfterBills(found, fromHistory);
     // Still empty although the AI was asked: say which it was.

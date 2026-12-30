@@ -316,7 +316,7 @@ export async function runAiPicks(
     await db.txns
       .find({ qbConnectionId, removedAt: null, status: "review", decidedBy: { $in: [null, "autopilot"] }, postingStatus: null, ...(opts.lineIds ? { _id: { $in: opts.lineIds } } : {}) })
       .toArray()
-  ).filter((c) => needsAi(c.suggestion) && !ownAccountTransfer(c.categoryDetailed));
+  ).filter((c) => needsAi(c.suggestion) && !ownAccountTransfer(c.categoryDetailed) && !((c.suggestion as { kind?: string } | null)?.kind === "bill" && c.amountCents > 0));
   outcome.lines = candidates.length;
   if (candidates.length === 0) return outcome;
 
