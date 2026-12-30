@@ -3,7 +3,7 @@
 import Script from "next/script";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { GA_ID, isPublicPage, setTrackingForPath, track } from "../lib/tracking";
+import { GA_ID, isMarketingPage, setTrackingForPath, track, trackMeta } from "../lib/tracking";
 
 export default function Tracking() {
   const path = usePathname() ?? "/";
@@ -18,12 +18,14 @@ export default function Tracking() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoad(true);
     track("page_view");
+    trackMeta("PageView");
   }, [path]);
 
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
       const link = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!link || !isPublicPage(location.pathname) || location.pathname.startsWith("/register")) return;
+      // data-not-trial marks links that go to /register but aren't trial buttons ("Claude connector").
+      if (!link || !isMarketingPage(location.pathname) || link.hasAttribute("data-not-trial")) return;
       const url = new URL(link.href, location.href);
       if (url.origin === location.origin && url.pathname === "/register") track("trial_started", { from_page: location.pathname });
     };

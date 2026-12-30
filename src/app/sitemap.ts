@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 
+import { CALENDLY_URL } from "@/components/landing/links";
 import { COMPARE_PUBLISHED, COMPARISONS } from "@/content/compare";
 import { EBOOKS } from "@/content/ebooks";
 import { getAllPosts } from "@/lib/blog";
@@ -53,6 +54,10 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: "monthly" as const,
       priority: 0.6,
     })),
+    // The demo page exists only once its booking calendar is set.
+    ...(CALENDLY_URL
+      ? [{ url: absoluteUrl("/demo"), changeFrequency: "yearly" as const, priority: 0.6 }]
+      : []),
     // The comparison pages, only once COMPARE_PUBLISHED is on (src/content/compare.ts).
     ...(COMPARE_PUBLISHED
       ? ["/compare", ...COMPARISONS.map((c) => `/compare/${c.slug}`)].map((path) => ({

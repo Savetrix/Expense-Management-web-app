@@ -1,13 +1,15 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 
 import DemoBooking from "@/components/DemoBooking";
 import "@/components/landing/lp2.css";
 import { LP2_FONTS } from "@/components/landing/fonts";
+import { CALENDLY_URL } from "@/components/landing/links";
 import { SiteFooter } from "@/components/landing/SiteFooter";
 import { SiteHeader } from "@/components/landing/SiteHeader";
 
-// The booking calendar shows once NEXT_PUBLIC_CALENDLY_URL is set. When it is,
-// also add /demo to src/app/sitemap.ts and a "Book a demo" link to SiteFooter.
+// Setting NEXT_PUBLIC_CALENDLY_URL switches on this page, its footer link and its
+// sitemap entry together. While it is empty, the page is "not found".
 export const metadata: Metadata = {
   title: "Book a demo · ScanTrix",
   description: "Book a short call to see how ScanTrix handles bills, bank lines and receipts at month end.",
@@ -15,6 +17,7 @@ export const metadata: Metadata = {
 };
 
 export default function DemoPage() {
+  if (!CALENDLY_URL) notFound();
   return (
     <div className={`lp2 lp2-page ${LP2_FONTS}`}>
       <SiteHeader />
@@ -27,7 +30,9 @@ export default function DemoPage() {
               </h1>
               <p className="lede">See how ScanTrix handles your bills, bank lines and receipts at month end.</p>
             </div>
-            <DemoBooking />
+            <div className="demo-cal">
+              <DemoBooking />
+            </div>
           </div>
         </section>
       </main>

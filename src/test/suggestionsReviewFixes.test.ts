@@ -157,7 +157,8 @@ describe("21 Nov review fixes", { skip: URL ? false : "BANK_TEST_MONGODB_URI not
       assert.ok(row?.aiPick?.retryAfter, "and it waits");
       assert.equal((row?.suggestion as Suggestion).glAccountId, "office", "still shown");
       await run(down.picker);
-      assert.equal(down.calls.length, 1, "not asked again within the hour");
+      // Two calls: a failed one is tried once more at once (30 Dec).
+      assert.equal(down.calls.length, 2, "not asked again within the hour");
     });
   });
 });

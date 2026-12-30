@@ -32,7 +32,7 @@ const MODES: { value: AutoClassification; label: string; detail: string }[] = [
 const FEATURES: { key: FeatureKey; label: string; detail: string }[] = [
   { key: "aiPrefill", label: "Fill suggestions into the boxes", detail: "Show the best suggestion in the vendor, GL and tax boxes with an AI sign." },
   { key: "receiptWarning", label: "Warn when no receipt is attached", detail: "Ask \"Post it anyway?\" before posting a line with nothing attached." },
-  { key: "autoMatch", label: "Find bills to match", detail: "Read open bills from your accounting software and offer Post bill & pay." },
+  { key: "autoMatch", label: "Find bills to match", detail: "Read open bills from your accounting software and offer Post bill & match." },
   { key: "transferSuggestions", label: "Suggest transfers", detail: "Pair money that left one of your accounts and arrived in another." },
 ];
 

@@ -16,7 +16,7 @@ import { tidyBankText } from "@/lib/bankText";
 import type { Db } from "./db";
 import { readLists } from "./companyLists";
 import { ledgerAccountFor } from "./ledgerMappings";
-import { LedgerError, parseLedgerInvoiceRef, type LedgerAccount, type LedgerAdapter, type LedgerContext, type OpenInvoice, type Posting } from "./ledger/types";
+import { invoiceClaims, LedgerError, parseLedgerInvoiceRef, type LedgerAccount, type LedgerAdapter, type LedgerContext, type OpenInvoice, type PostedEntry, type Posting } from "./ledger/types";
 import type { PostingRecord, TxnDoc } from "./schema";
 import { logEvent } from "./store";
 import { toView, type BankTransactionView } from "./transactions";
@@ -30,7 +30,7 @@ export interface PostingServices {
   taxRates(): Promise<Map<string, number>>;
   /** The matched bill as it is in QuickBooks/Xero, or null when it isn't posted there yet. */
   bill(invoiceId: string): Promise<{ billId: string; vendorId: string } | null>;
-  /** The customer invoices still open in QuickBooks/Xero, read once per batch: a payment is checked against them before it is sent. */
+  /** The customer invoices open in QuickBooks/Xero right now: read again for every payment, just before it is sent. */
   openInvoices?(): Promise<OpenInvoice[]>;
   /** A fresh access token after QuickBooks/Xero refused the current one. */
   renewLedger?(): Promise<LedgerContext>;
@@ -64,25 +64,38 @@ const days = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - D
 class LineRefused extends Error {}
 
 const money = (cents: number) => (cents / 100).toFixed(2);
+const nameOf = (svc: PostingServices) => (svc.ledger.provider === "xero" ? "Xero" : "QuickBooks");
 
 /**
  * What one customer payment pays, checked against the invoices open now (23 Dec):
  *   every invoice is still open, from the one customer, in the bank account's currency;
- *   several invoices: the bank amount pays them in full, to the cent;
+ *   several invoices: the bank amount pays what is left of them, to the cent;
  *   one invoice: a part payment (the person confirmed it on screen), never more than is owed.
+ * One invoice can be paid by several lines (30 Dec). The caller has already
+ * claimed its line, and the other lines are read BEFORE the balances: a payment
+ * going out at the same moment is counted there, a finished one in the balance.
  */
 async function invoicesToPay(
+  db: Db,
   svc: PostingServices,
-  name: string,
-  ref: { invoiceIds: string[]; customerId: string },
-  amountCents: number,
+  txn: TxnDoc,
   currency: string | null,
   bankName: string,
 ): Promise<{ invoiceId: string; amount: number }[]> {
+  const name = nameOf(svc);
+  const amountCents = Math.abs(txn.amountCents);
+  const ref = parseLedgerInvoiceRef(txn.matchedInvoiceId) as NonNullable<ReturnType<typeof parseLedgerInvoiceRef>>;
   if (!svc.openInvoices) {
     if (ref.invoiceIds.length > 1) throw new LineRefused(`The invoices couldn't be checked in ${name}. Try again in a few minutes.`);
     return [{ invoiceId: ref.invoiceIds[0], amount: amountCents / 100 }];
   }
+  const others = await db.txns
+    .find({ qbConnectionId: txn.qbConnectionId, _id: { $ne: txn._id }, status: "matched", matchedInvoiceId: { $regex: "^ledgerinv:" }, postingStatus: { $ne: "posted" }, removedAt: null })
+    .toArray();
+  const claims = (rows: TxnDoc[]) => invoiceClaims(rows.map((o) => ({ ref: o.matchedInvoiceId, cents: o.amountCents })));
+  // Being sent now, or sent with no clear answer: this money may already be on its way.
+  const onItsWay = claims(others.filter((o) => o.postingStatus === "processing" || o.posting?.uncertain));
+  const planned = claims(others);
   const open = new Map((await svc.openInvoices()).map((i) => [i.invoiceId, i]));
   const picked = ref.invoiceIds.map((id) => open.get(id));
   if (picked.some((i) => !i)) throw new LineRefused(`An invoice on this match is paid already, or isn't open in ${name} any more. Undo the match and pick again.`);
@@ -94,20 +107,41 @@ async function invoicesToPay(
       `Invoice ${other.number ? `#${other.number} ` : ""}is in ${other.currency?.toUpperCase()}, but "${bankName}" is in ${currency}. A payment into this account is in ${currency}, so it can't pay that invoice. Record it in ${name}.`,
     );
   }
-  const owed = invoices.map((i) => Math.round(i.balance * 100));
-  const total = owed.reduce((a, b) => a + b, 0);
+  const left = (taken: Map<string, number>) => invoices.map((i) => Math.max(0, Math.round(i.balance * 100) - (taken.get(i.invoiceId) ?? 0)));
+  const sum = (amounts: number[]) => amounts.reduce((a, b) => a + b, 0);
+  const owed = left(onItsWay);
+  const total = sum(owed);
   if (invoices.length > 1) {
+    // The screen offers what is left after the other matched lines, sent or not.
+    const offered = left(planned);
+    if (sum(offered) === amountCents && offered.every((c) => c > 0)) return invoices.map((i, n) => ({ invoiceId: i.invoiceId, amount: offered[n] / 100 }));
     if (total !== amountCents) throw new LineRefused(`The ${invoices.length} invoices add up to ${money(total)}, but this line is ${money(amountCents)}. Pick invoices that add up to the bank amount.`);
     return invoices.map((i, n) => ({ invoiceId: i.invoiceId, amount: owed[n] / 100 }));
   }
   if (amountCents > total) {
+    if (total < Math.round(invoices[0].balance * 100)) {
+      throw new LineRefused(`Another payment on invoice${invoices[0].number ? ` #${invoices[0].number}` : ""} is still being sent, or had no clear answer from ${name}. Finish that one first, then send this line again.`);
+    }
     throw new LineRefused(`This line is ${money(amountCents)}, more than the ${money(total)} still owed on invoice${invoices[0].number ? ` #${invoices[0].number}` : ""}. Record it in ${name}, or pick more invoices from this customer.`);
   }
   return [{ invoiceId: invoices[0].invoiceId, amount: amountCents / 100 }];
 }
 
+/**
+ * The customer payment an earlier send of this line made, when that send got no
+ * clear answer: the same amount into the same account on the same day, and no
+ * other line's entry. It explains why the invoice has nothing left to pay.
+ */
+async function earlierPayment(db: Db, svc: PostingServices, txn: TxnDoc, bankAccountId: string): Promise<PostedEntry | null> {
+  const made = (await svc.adapter.entriesBetween(svc.ledger, txn.date, txn.date)).filter((e) => e.entity === "Payment" && e.accountId === bankAccountId && e.amountCents === txn.amountCents);
+  for (const e of made) {
+    if (!(await db.txns.findOne({ qbConnectionId: txn.qbConnectionId, "posting.externalId": e.id }, { projection: { _id: 1 } }))) return { externalId: e.id, url: e.url };
+  }
+  return null;
+}
+
 async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, LedgerAccount>, txn: TxnDoc): Promise<Posting> {
-  const name = svc.ledger.provider === "xero" ? "Xero" : "QuickBooks";
+  const name = nameOf(svc);
   const amount = Math.abs(txn.amountCents) / 100;
   if (amount === 0) throw new LineRefused("A line of 0.00 can't be sent.");
   const memo = tidyBankText(txn.description || txn.merchantName) || "Bank line";
@@ -144,8 +178,8 @@ async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, Led
     const invoice = parseLedgerInvoiceRef(txn.matchedInvoiceId);
     if (!invoice) throw new LineRefused("Money coming in pays a customer invoice, not a bill. Undo the match and pick the invoice.");
     if (bankAccount.isCard) throw new LineRefused(`A customer payment can't go into a card account in ${name}. Map "${txn.accountLabel}" to a bank account.`);
-    const invoices = await invoicesToPay(svc, name, invoice, Math.abs(txn.amountCents), currency, bankAcct.name);
-    return { kind: "customerPayment", date: txn.date, amount, memo, currency, bankAccount, customerId: invoice.customerId, invoices };
+    // `invoices` is filled in by postLines once the line is claimed (invoicesToPay).
+    return { kind: "customerPayment", date: txn.date, amount, memo, currency, bankAccount, customerId: invoice.customerId, invoices: [] };
   }
 
   if (txn.status === "matched") {
@@ -176,6 +210,26 @@ async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, Led
   const base = { date: txn.date, amount, memo, currency, bankAccount, vendorId, glAccountId: txn.glAccountId, taxCodeId: txn.taxCodeId, taxRate };
   // A customer can be the payee either way (Vendor / Customer, 23 Dec), as in QuickBooks.
   return txn.amountCents < 0 ? { kind: "expense", ...base, customerId: txn.customerId ?? null } : { kind: "deposit", ...base, customerId: txn.customerId ?? null };
+}
+
+/**
+ * The exchange rate an entry in a foreign currency needs (30 Dec: a USD bill
+ * payment was refused without one), read from QuickBooks for the entry's date.
+ * An entry in the home currency is left exactly as it is. No rate = not sent:
+ * a guessed one would put the wrong amount in the books.
+ */
+async function withExchangeRate(db: Db, svc: PostingServices, qbConnectionId: string, posting: Posting): Promise<Posting> {
+  const currency = posting.currency?.toUpperCase();
+  if (!currency || posting.kind === "transfer" || !svc.adapter.exchangeRate) return posting;
+  const home = ((await readLists(db, qbConnectionId))?.homeCurrency ?? (await svc.adapter.companyInfo?.(svc.ledger))?.homeCurrency)?.toUpperCase();
+  // Home currency unknown: sent as before, and QuickBooks itself refuses it if it is foreign.
+  if (!home || home === currency) return posting;
+  const rate = await svc.adapter.exchangeRate(svc.ledger, currency, posting.date).catch((error) => {
+    if (error instanceof LedgerError && error.code === "validation") return null;
+    throw error;
+  });
+  if (!rate) throw new LineRefused(`QuickBooks has no exchange rate from ${currency} to ${home} for ${posting.date}, so nothing was sent. Add the rate in QuickBooks (Currencies), then try again.`);
+  return { ...posting, exchangeRate: rate };
 }
 
 /** The other side of a transfer: same amount the other way, a few days apart, pointing back at this account. */
@@ -259,6 +313,9 @@ export async function postLines(db: Db, svc: PostingServices, args: { qbConnecti
       continue;
     }
 
+    // An earlier send with no clear answer: its entry may exist, so its key is kept.
+    const unclear = txn.postingStatus === "processing" || Boolean(txn.posting?.uncertain);
+    let asked = false;
     try {
       chart ??= new Map((await svc.adapter.listAccounts(svc.ledger)).map((a) => [a.id, a]));
 
@@ -281,7 +338,7 @@ export async function postLines(db: Db, svc: PostingServices, args: { qbConnecti
         }
       }
 
-      const posting = await buildPosting(db, svc, chart, txn);
+      const posting = await withExchangeRate(db, svc, args.qbConnectionId, await buildPosting(db, svc, chart, txn));
       const claimed = await claim(db, txn, args.userId, svc.ledger.provider, posting.kind);
       if (!claimed) {
         out.push({ id, ok: false, error: "This line changed or is being sent from another tab. Refresh and try again." });
@@ -289,9 +346,18 @@ export async function postLines(db: Db, svc: PostingServices, args: { qbConnecti
       }
       const key = (claimed.posting as PostingRecord).idempotencyKey;
 
-      let entry;
+      let entry: PostedEntry | null = null;
+      if (posting.kind === "customerPayment") {
+        try {
+          posting.invoices = await invoicesToPay(db, svc, txn, posting.currency ?? null, chart.get(posting.bankAccount.id)?.name ?? txn.accountLabel);
+        } catch (error) {
+          entry = error instanceof LineRefused && unclear ? await earlierPayment(db, svc, txn, posting.bankAccount.id) : null;
+          if (!entry) throw error;
+        }
+      }
+      asked = true;
       try {
-        entry = await svc.adapter.post(svc.ledger, posting, key);
+        entry ??= await svc.adapter.post(svc.ledger, posting, key);
       } catch (error) {
         // QuickBooks/Xero refused the token itself (nothing was created): renew once, same key.
         if (error instanceof LedgerError && error.code === "reconnect" && svc.renewLedger) {
@@ -338,7 +404,8 @@ export async function postLines(db: Db, svc: PostingServices, args: { qbConnecti
       if (current?.postingStatus === "processing") {
         await finish(db, id, {
           postingStatus: "failed",
-          posting: { ...(current.posting as PostingRecord), error: message, uncertain: !ledger || ledger.outcome === "unknown" },
+          // Stopped before the provider was asked: only an earlier send can still be unclear.
+          posting: { ...(current.posting as PostingRecord), error: message, uncertain: asked ? !ledger || ledger.outcome === "unknown" : unclear },
         });
         await logEvent(db, { qbConnectionId: args.qbConnectionId, actor: args.userId, action: "bank.post_failed", transactionId: id, detail: { error: message, code: ledger?.code ?? null } });
       } else if (refused && current && current.postingStatus !== "posted") {

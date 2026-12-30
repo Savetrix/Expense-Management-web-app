@@ -9,6 +9,7 @@ import { bankContext, errorResponse, json } from "@/lib/bankFeeds/http";
 import { openAiEmbedder } from "@/lib/bankFeeds/embeddings";
 import { scantrixInvoices } from "@/lib/bankFeeds/ledger/backend";
 import { chartFor, readLists, vendorsFor } from "@/lib/bankFeeds/companyLists";
+import { clearMappingErrors } from "@/lib/bankFeeds/ledgerMappings";
 import { syncChanged, syncVectors } from "@/lib/bankFeeds/similarSync";
 import { openAiLabeller } from "@/lib/bankFeeds/shopKind";
 import { refreshSuggestions, scoredUnderOldRules } from "@/lib/bankFeeds/suggest";
@@ -60,14 +61,16 @@ async function sync(ctx: Exclude<Awaited<ReturnType<typeof bankContext>>, Respon
     const outcome = await syncVectors(ctx.db, company, openAiEmbedder(), { invoices, labeller: openAiLabeller() });
     // Also when lines were scored under older rules (a release since): they are corrected on the next page open.
     const oldRules = await scoredUnderOldRules(ctx.db, company);
-    if (syncChanged(outcome) || listsChanged || oldRules) await refreshSuggestions(ctx.db, company);
+    // An account mapped before 30 Dec left its old error on the lines.
+    const cleared = await clearMappingErrors(ctx.db, { qbConnectionId: company, userId: ctx.caller.userId });
+    if (syncChanged(outcome) || listsChanged || oldRules || cleared > 0) await refreshSuggestions(ctx.db, company);
     // Step 4 for what is still empty (or weak) after steps 2 and 3.
     const ai = await runAiPicks(ctx.db, company, openAiPicker(), { refresh: (keys) => refreshSuggestions(ctx.db, company, keys) }).catch((e) => {
       console.error("[bank] step 4", e?.message);
       return null;
     });
     // New lists and new AI picks change suggestions too: counted as a change, so the page reloads its lines.
-    return json({ ...outcome, recoded: outcome.recoded + (listsChanged || oldRules ? 1 : 0) + (ai?.keys.length ?? 0), ai });
+    return json({ ...outcome, recoded: outcome.recoded + (listsChanged || oldRules || cleared > 0 ? 1 : 0) + (ai?.keys.length ?? 0), ai });
   } catch (error) {
     lastRun.delete(company);
     return errorResponse("similar sync", error);

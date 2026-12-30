@@ -20,7 +20,7 @@ import { taxCodeId, taxCodeLabel } from "@/lib/quickbooks/taxCode";
 import { ConfidenceLabel } from "@/components/v2/suggestions/ConfidenceLabel";
 
 import { codingFor, isSuggestedField, isSureLine, picksFor, surePatch, type Lookups } from "./coding";
-import { aiFillReport, ownerPrefill, prefillFor, shareholderAccountIn, shownCoding, vendorNameKey, type Prefill } from "./lineCoding";
+import { aiFillReport, lineNote, ownerPrefill, prefillFor, shareholderAccountIn, shownCoding, vendorNameKey, type Prefill } from "./lineCoding";
 import type { TransferPair } from "./transferPairs";
 import type { AutoClassification } from "@/lib/suggestions/match";
 import type { FeaturesDto } from "@/store/bankFeeds/bankFeedsApi";
@@ -46,6 +46,7 @@ import type { BankAccount, BankTransaction, BankTxnStatus, CustomersStatus, Invo
 // line. The detail dialog (click the description) holds everything else.
 
 interface TransactionsTabProps {
+  /** The lines of the account picked on the cards above (accountFilter.ts), or every line. */
   txns: BankTransaction[];
   providerName: string;
   onImportFile: () => void;
@@ -60,8 +61,11 @@ interface TransactionsTabProps {
   onBulkUpdate: (ids: string[], patch: Partial<BankTransaction>) => void;
   /** Posts lines: saves each as ready and sends it to QuickBooks/Xero when it can. */
   onPost: (items: { txn: BankTransaction; patch: Partial<BankTransaction> }[]) => void;
-  /** Accepts suggested matches; the parent also sends them when it can. */
+  /** Matches suggested lines (after its question); the parent posts a bill first when needed and sends the payments when it can. */
   onAcceptMatches: (picked: StrongSuggestion[]) => void;
+  /** Lines being matched now, and why the last try failed, by line id. */
+  matchingIds?: ReadonlySet<string>;
+  matchErrors?: ReadonlyMap<string, string>;
   /** "Not this" on a line ScanTrix found already entered in QuickBooks/Xero. */
   onUnlinkFound?: (id: string) => void;
   lookups: Lookups;
@@ -88,8 +92,6 @@ interface TransactionsTabProps {
   pairs: TransferPair[];
   onPostPair: (pair: TransferPair) => void;
   onRefusePair: (pair: TransferPair) => void;
-  /** "Bill not in QuickBooks yet": post the ScanTrix bill, then pay it with this line. */
-  onPostBillAndPay?: (s: StrongSuggestion) => void;
   /** Why a ScanTrix bill can't be posted yet ("Bill waiting in ScanTrix"), or null when it can. */
   billWaiting?: (invoiceId: string) => string | null;
   /** Money in: the Payee box lists customers (#56, 21 Dec). */
@@ -154,7 +156,8 @@ export function TransactionsTab({
   pairs,
   onPostPair,
   onRefusePair,
-  onPostBillAndPay,
+  matchingIds = new Set(),
+  matchErrors = new Map(),
   billWaiting,
   customers = [],
   customersStatus = { state: "ready" },
@@ -166,14 +169,12 @@ export function TransactionsTab({
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [view, setView] = useState<ListTab>("review");
   const [search, setSearch] = useState("");
-  const [account, setAccount] = useState("");
   // QuickBooks-style periods, or Custom from–to dates; applies to every tab.
   const [period, setPeriod] = useState<DatePeriod>("all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const lastClicked = useRef<string | null>(null);
-  // An invoice picked in the GL account / Match box, until Record payment (not saved: shortcut, lost on reload; save it on the line if people ask).
   const [adding, setAdding] = useState<{ txnId: string; kind: "vendor" | "gl"; name: string } | null>(null);
   const [requesting, setRequesting] = useState<BankTransaction[] | null>(null);
   const [emailing, setEmailing] = useState(false);
@@ -218,46 +219,45 @@ export function TransactionsTab({
   const invoiceById = useMemo(() => new Map(invoices.map((i) => [i.id, i])), [invoices]);
 
   const bounds = dateBounds(period, { from, to }, localToday());
-  // Every count and suggestion on the page follows the account and date filters (#2, #34, 21 Dec):
+  // Every count and suggestion on the page follows the account cards and the date filter (#2, #34, 21 Dec):
   // with Wise CAD picked, the tabs, suggested matches, transfers and the "sure" group show Wise CAD only.
   const filtered = useMemo(
-    () => txns.filter((t) => (!account || t.accountName === account) && inDates(t.date, bounds)),
+    () => txns.filter((t) => inDates(t.date, bounds)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [txns, account, bounds?.from, bounds?.to],
+    [txns, bounds?.from, bounds?.to],
   );
   const counts = useMemo(() => {
     const by = (tab: ListTab) => filtered.filter((t) => tabOf(t) === tab).length;
     return { all: filtered.length, review: by("review"), posted: by("posted"), matched: by("matched"), transfers: by("transfers") };
   }, [filtered]);
+  const searched = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q ? filtered.filter((t) => `${t.description} ${t.accountName} ${t.payee ?? ""} ${t.merchantName ?? ""}`.toLowerCase().includes(q)) : filtered;
+  }, [filtered, search]);
   const suggestions = useMemo(
-    () => findStrongSuggestions(filtered, invoices, closedBills).filter((s) => !dismissed.has(s.txn.id)),
-    [filtered, invoices, closedBills, dismissed],
+    () => findStrongSuggestions(searched, invoices, closedBills).filter((s) => !dismissed.has(s.txn.id)),
+    [searched, invoices, closedBills, dismissed],
   );
   const shownPairs = useMemo(() => {
     const ids = new Set(filtered.map((t) => t.id));
     return pairs.filter((p) => ids.has(p.out.id) || ids.has(p.in.id));
   }, [pairs, filtered]);
-  const accountNames = useMemo(() => Array.from(new Set(txns.map((t) => t.accountName).filter(Boolean))).sort(), [txns]);
 
   const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return filtered
-      .filter((t) => inTab(t, view))
-      .filter((t) => !q || `${t.description} ${t.accountName} ${t.payee ?? ""} ${t.merchantName ?? ""}`.toLowerCase().includes(q))
-      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-  }, [filtered, view, search]);
+    // A line in Suggested matches is offered there only, never for Post below as well (Saurabh, 28 Dec). "Not this" brings it back.
+    const matching = new Set(view === "review" ? suggestions.map((s) => s.txn.id) : []);
+    return searched.filter((t) => inTab(t, view) && !matching.has(t.id)).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  }, [searched, view, suggestions]);
   // "ScanTrix is sure": lines to review it filled in, or would ("Suggest only"),
-  // shown in their own section on top and not again below. A line in the
-  // suggested bill matches stays there instead.
+  // shown in their own section on top and not again below.
   const sureLines = useMemo(() => {
     if (view !== "review") return [];
-    const matching = new Set(suggestions.map((s) => s.txn.id));
-    return rows.filter((t) => isSureLine(t, mode) && !matching.has(t.id));
-  }, [rows, view, suggestions, mode]);
+    return rows.filter((t) => isSureLine(t, mode));
+  }, [rows, view, mode]);
   // The best suggestion shown in the boxes of untouched lines, with an AI sign (24 Nov). A line in a suggested transfer isn't filled.
   const vendorIdByName = useMemo(() => new Map(lookups.vendors.map((v) => [vendorNameKey(v.displayName), v._id])), [lookups.vendors]);
+  const paired = useMemo(() => new Set(pairs.flatMap((p) => [p.out.id, p.in.id])), [pairs]);
   const prefills = useMemo(() => {
-    const paired = new Set(pairs.flatMap((p) => [p.out.id, p.in.id]));
     const ctx = {
       mode,
       enabled: features.aiPrefill,
@@ -271,11 +271,13 @@ export function TransactionsTab({
         .filter((t) => !paired.has(t.id))
         .map((t) => [t.id, prefillFor(t, ctx) ?? (features.aiPrefill ? ownerPrefill(t, { ownerName, shareholderAccount, touched: !!(t.categoryId || t.customerId || t.vendorId) }) : null)]),
     );
-  }, [rows, pairs, mode, features.aiPrefill, lookups, vendorIdByName, ledgerNameById, ledger.accounts, ownerName]);
+  }, [rows, paired, mode, features.aiPrefill, lookups, vendorIdByName, ledgerNameById, ledger.accounts, ownerName]);
   const prefillOf = (t: BankTransaction) => prefills.get(t.id) ?? null;
   const sureIds = useMemo(() => new Set(sureLines.map((t) => t.id)), [sureLines]);
   // One list: the lines ScanTrix picked first, lightly highlighted, then the rest (Saurabh, 13 Nov).
   const listRows = useMemo(() => (sureIds.size === 0 ? rows : [...sureLines, ...rows.filter((t) => !sureIds.has(t.id))]), [rows, sureIds, sureLines]);
+  // Exports and the email hold every line on screen, the ones in Suggested matches included.
+  const exportRows = useMemo(() => (view === "review" ? [...suggestions.map((s) => s.txn), ...listRows] : listRows), [view, suggestions, listRows]);
 
   if (txns.length === 0 && loading) {
     return (
@@ -311,19 +313,24 @@ export function TransactionsTab({
   // Post and Accept also send to QuickBooks/Xero (Saurabh, 11 Nov: "nothing in
   // between"), when sending works now; a match also needs its bill there.
   const sendsNow = Boolean(onSend) && !blocked;
-  const acceptAll = async () => {
-    // "Pay all" pays only what it can: a bill not in QuickBooks/Xero yet keeps its own "Post bill & pay" (23 Dec).
-    const list = sendsNow ? suggestions.filter((s) => s.invoice.billId) : suggestions;
+  // One line already in the books goes straight through; several, or a bill to post first, are asked about once.
+  const matchPicked = async (list: StrongSuggestion[]) => {
     const n = list.length;
-    if (n === 0) return;
-    const ok = await confirmDialog({
-      title: sendsNow ? `Pay ${n} bill${n === 1 ? "" : "s"} in ${providerName}?` : `Match ${n} line${n === 1 ? "" : "s"} to their bills?`,
-      message: sendsNow
-        ? `Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days, and the payment is sent to ${providerName} on that bill. A sent line can only be changed in ${providerName}.`
-        : "Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days. You can still change a match afterwards.",
-      confirmLabel: sendsNow ? `Pay all ${n} bill${n === 1 ? "" : "s"}` : `Match all ${n}`,
-    });
-    if (!ok) return;
+    const bills = sendsNow && features.autoMatch ? list.filter((s) => !s.invoice.billId) : [];
+    if (n > 1 || bills.length > 0) {
+      const one = n === 1 ? list[0].invoice : null;
+      const ok = await confirmDialog({
+        title: one ? "Post the bill and match it?" : `Match ${n} lines?`,
+        message: one
+          ? `ScanTrix posts ${one.vendor}${one.number ? ` #${one.number}` : ""} to ${providerName} as a bill, then matches this bank line to it as its payment: one bill and one payment.`
+          : sendsNow
+            ? `Each line is matched to the bill or invoice shown on its row, and the payment is recorded on it in ${providerName}.${bills.length > 0 ? ` ${bills.length} of the bills ${bills.length === 1 ? "is" : "are"} posted to ${providerName} first.` : ""} A sent line can only be changed in ${providerName}.`
+            : "Each line is matched to the bill or invoice shown on its row. You can still change a match afterwards.",
+        confirmLabel: one ? "Post bill & match" : `Match ${n}`,
+        cancelLabel: "Go back",
+      });
+      if (!ok) return;
+    }
     onAcceptMatches(list);
   };
 
@@ -575,7 +582,6 @@ export function TransactionsTab({
             ariaLabel={`GL account or match for ${t.description}`}
             value={shown.glAccountId ?? ""}
             tone={glAi ? "suggested" : fieldTone(t)}
-            // Why a box is empty (#54): an unexplained blank looked like a fault.
             title={
               shown.glAccountId
                   ? (c.reason ?? undefined)
@@ -589,13 +595,20 @@ export function TransactionsTab({
             footerAction={refreshAction}
           />
         );
-        return glAi && pre ? (
-          <div className="relative">
-            {glBox}
-            <AiSign reason={pre.reason} />
-          </div>
-        ) : (
-          glBox
+        // Why a box is empty, or that it holds a guess, on the line itself (30 Dec; on hover only, nobody saw it).
+        const note = lineNote(t, { mode, aiPicksOn, shownGl: shown.glAccountId, prefilled: glAi, paired: paired.has(t.id), accountName: glName });
+        return (
+          <>
+            {glAi && pre ? (
+              <div className="relative">
+                {glBox}
+                <AiSign reason={pre.reason} />
+              </div>
+            ) : (
+              glBox
+            )}
+            {note && <span className="mt-[var(--space-xs)] block whitespace-normal text-caption text-content-primary">{note}</span>}
+          </>
         );
       },
     },
@@ -828,7 +841,7 @@ export function TransactionsTab({
 
   // Export what's on screen: this tab, with its filters and search (#4, 21 Dec).
   const download = (kind: "csv" | "xlsx") => {
-    const lines = listRows.map((t) => {
+    const lines = exportRows.map((t) => {
       const c = codingFor(t);
       const tax = c.taxCodeId ? lookups.taxById.get(c.taxCodeId) : undefined;
       return {
@@ -874,14 +887,6 @@ export function TransactionsTab({
             onChange={(v) => setView(v as ListTab)}
           />
           <SearchInput value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search transactions…" widthClassName="w-full lg:w-72" />
-          <SelectDropdown uiSize="sm" aria-label="Account" value={account} onChange={(e) => setAccount(e.target.value)}>
-            <option value="">All accounts</option>
-            {accountNames.map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </SelectDropdown>
           <SelectDropdown uiSize="sm" aria-label="Dates" value={period} onChange={(e) => setPeriod(e.target.value as DatePeriod)}>
             {(Object.keys(PERIOD_LABEL) as DatePeriod[]).map((p) => (
               <option key={p} value={p}>
@@ -897,7 +902,7 @@ export function TransactionsTab({
             </div>
           )}
           {bounds && period !== "custom" && <span className="text-caption text-content-secondary">{bounds.from} to {bounds.to}</span>}
-          {listRows.length > 0 && (
+          {exportRows.length > 0 && (
             <div className="flex items-center gap-[var(--space-xs)] lg:ml-auto">
               <Button size="sm" variant="outline" onClick={() => download("csv")} title="Download the lines on screen as a CSV file">
                 <Download size={13} strokeWidth={2.25} />
@@ -1018,11 +1023,13 @@ export function TransactionsTab({
           lookups={lookups}
           providerName={providerName}
           sends={sendsNow}
-          onAccept={(s) => onAcceptMatches([s])}
+          onMatch={(picked) => void matchPicked(picked)}
           onDismiss={(id) => setDismissed((prev) => new Set(prev).add(id))}
-          onAcceptAll={acceptAll}
-          onPostBillAndPay={features.autoMatch ? onPostBillAndPay : undefined}
+          onOpen={(id) => onOpen(id)}
+          postsBills={features.autoMatch}
           billWaiting={billWaiting}
+          busyIds={matchingIds}
+          errors={matchErrors}
         />
       )}
 
@@ -1070,7 +1077,7 @@ export function TransactionsTab({
       )}
 
       {rows.length === 0 ? (
-        <div className="p-[var(--space-lg)] text-center text-body-sm text-content-secondary">No transactions match these filters.</div>
+        <div className="p-[var(--space-lg)] text-center text-body-sm text-content-secondary">{view === "review" && suggestions.length > 0 ? "No other lines to review: the rest are in Suggested matches above." : "No transactions match these filters."}</div>
       ) : (
         <DataTable
           columns={columns}
@@ -1086,7 +1093,7 @@ export function TransactionsTab({
         />
       )}
 
-      {emailing && <EmailInvoiceListModal invoiceIds={listRows.map((t) => t.id)} endpoint="/api/bank-transactions/email-list" idsField="ids" noun="bank line" onClose={() => setEmailing(false)} />}
+      {emailing && <EmailInvoiceListModal invoiceIds={exportRows.map((t) => t.id)} endpoint="/api/bank-transactions/email-list" idsField="ids" noun="bank line" onClose={() => setEmailing(false)} />}
 
       {requesting && (
         <RequestPaperworkModal

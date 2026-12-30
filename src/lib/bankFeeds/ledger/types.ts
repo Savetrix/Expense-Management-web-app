@@ -56,6 +56,8 @@ interface PostingBase {
    * can use one foreign currency per transaction" (Saurabh, 21 Dec).
    */
   currency?: string | null;
+  /** Home currency units for one unit of `currency`, on the entry's date. Only on an entry in a foreign currency (30 Dec). */
+  exchangeRate?: number;
 }
 
 /**
@@ -160,6 +162,12 @@ export interface HistoryLine {
 export interface LedgerAdapter {
   listAccounts(ctx: LedgerContext): Promise<LedgerAccount[]>;
   companyInfo?(ctx: LedgerContext): Promise<LedgerCompanyInfo>;
+  /**
+   * The company's own rate for a foreign currency on a day (home units for one
+   * unit), or null when it has none. Absent where the provider fills it in
+   * itself: Xero uses its day rate when none is sent.
+   */
+  exchangeRate?(ctx: LedgerContext, currency: string, date: string): Promise<number | null>;
   /** Entries dated from..to ("YYYY-MM-DD", inclusive) that moved money in a bank or card account. */
   entriesBetween(ctx: LedgerContext, from: string, to: string): Promise<LedgerEntry[]>;
   /** The coded lines of bills, expenses, deposits and bill payments dated from..to. Absent where the provider's terms don't allow it. */
@@ -192,6 +200,8 @@ export interface OpenInvoice {
   date: string;
   /** What is left to pay. */
   balance: number;
+  /** The whole invoice, to show "2,000.00 left of 4,520.00" once part of it is paid. */
+  total?: number | null;
   currency: string | null;
 }
 
@@ -213,6 +223,21 @@ export function parseLedgerInvoiceRef(ref: string | null | undefined): { invoice
 export function matchParts(ref: string): string[] {
   const inv = parseLedgerInvoiceRef(ref);
   return inv ? inv.invoiceIds.map((invoiceId) => ledgerInvoiceRef({ invoiceId, customerId: inv.customerId })) : [ref];
+}
+
+/**
+ * What other bank lines will take from each customer invoice once they are sent
+ * (cents per invoice id): a line on one invoice takes its own amount, a line on
+ * several pays each of them in full. One invoice can have several payments (30 Dec).
+ */
+export function invoiceClaims(lines: readonly { ref: string | null | undefined; cents: number }[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const l of lines) {
+    const inv = parseLedgerInvoiceRef(l.ref);
+    if (!inv) continue;
+    for (const id of inv.invoiceIds) out.set(id, (out.get(id) ?? 0) + (inv.invoiceIds.length > 1 ? Number.POSITIVE_INFINITY : Math.abs(l.cents)));
+  }
+  return out;
 }
 
 /** A bill in QuickBooks/Xero with money still owed on it (a match candidate). */

@@ -16,7 +16,7 @@ import { linkFoundEntry } from "@/lib/bankFeeds/foundInLedger";
 import { bankContext } from "@/lib/bankFeeds/http";
 import { adapterFor, postingServices } from "@/lib/bankFeeds/ledger";
 import { getLedgerContext } from "@/lib/bankFeeds/ledger/backend";
-import { LedgerError, ledgerInvoicesRef, matchParts, parseLedgerBillRef, parseLedgerInvoiceRef } from "@/lib/bankFeeds/ledger/types";
+import { LedgerError, ledgerInvoicesRef, parseLedgerBillRef, parseLedgerInvoiceRef } from "@/lib/bankFeeds/ledger/types";
 import { listNamedAccounts } from "@/lib/bankFeeds/ledgerMappings";
 import { createRequest, hasPaperwork, paperworkEmail, paperworkEmailConfig, teamMembers } from "@/lib/bankFeeds/paperwork";
 import { plaidGateway } from "@/lib/bankFeeds/plaid";
@@ -28,7 +28,7 @@ import { payeeKeyOf, refreshSuggestions } from "@/lib/bankFeeds/suggest";
 import { syncItem } from "@/lib/bankFeeds/sync";
 import { decide, importCsv, readPatch, refuseTransferPair, toView, type CsvRowIn, type DecisionPatch } from "@/lib/bankFeeds/transactions";
 import { sendEmail } from "@/lib/email/send";
-import { billsFor, closedBills, customerInvoicesFor, dialogCandidates, isExactAmount, isStrongMatch, rankInvoices, toCandidates, withLedgerBills, withLedgerInvoices } from "@/components/v2/bankTransactions/matching";
+import { billsFor, closedBills, customerInvoicesFor, dialogCandidates, invoicesLeft, isExactAmount, isStrongMatch, rankInvoices, toCandidates, withLedgerBills, withLedgerInvoices } from "@/components/v2/bankTransactions/matching";
 import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
 import { listTaxCodes } from "./tools";
 
@@ -174,13 +174,14 @@ export async function getBankLine(accessToken: string, qbConnectionId: string, a
         const ledger = await getLedgerContext(accessToken, qbConnectionId);
         const open = await (adapterFor(ledger.provider).openInvoices?.(ledger) ?? Promise.resolve([]));
         const matched = await ctx.db.txns.find({ qbConnectionId, removedAt: null, status: "matched", matchedInvoiceId: { $ne: null } }).toArray();
-        const taken = new Set(matched.filter((m) => m._id !== line._id).flatMap((m) => matchParts(m.matchedInvoiceId as string)));
-        const all = withLedgerInvoices([], open);
+        // What is left of each invoice, as the screen counts it: one invoice can have several payments (30 Dec).
+        const all = invoicesLeft(withLedgerInvoices([], open), matched.map(toView) as unknown as Parameters<typeof invoicesLeft>[1], line._id);
+        const closed = closedBills([], all, new Set());
         // A line with a customer: every open invoice of that customer, as the screen lists them (23 Dec); else the near ones.
         const list = line.customerId
-          ? customerInvoicesFor({ ...(view as unknown as Parameters<typeof customerInvoicesFor>[0]), customerId: line.customerId }, all, taken, []).slice(0, 25)
-          : dialogCandidates(view as unknown as Parameters<typeof dialogCandidates>[0], all, taken, "").slice(0, 5);
-        customerInvoices = list.map((c) => ({ invoiceId: c.id, customer: c.vendor, number: c.number || null, date: c.date, openBalance: c.total, currency: c.currency ?? null, sameAmount: isExactAmount(view, c), strongMatch: isStrongMatch(view, c) }));
+          ? customerInvoicesFor({ ...(view as unknown as Parameters<typeof customerInvoicesFor>[0]), customerId: line.customerId }, all, closed).slice(0, 25)
+          : dialogCandidates(view as unknown as Parameters<typeof dialogCandidates>[0], all, closed, "").slice(0, 5);
+        customerInvoices = list.map((c) => ({ invoiceId: c.id, customer: c.vendor, number: c.number || null, date: c.date, openBalance: c.total, invoiceTotal: c.fullTotal ?? null, currency: c.currency ?? null, sameAmount: isExactAmount(view, c), strongMatch: isStrongMatch(view, c) }));
       } catch {
         invoicesNote = `The customer invoices couldn't be read from ${ctx.connection.providerName}. Try again in a few minutes.`;
       }

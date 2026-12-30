@@ -10,8 +10,9 @@
 // answer for a day. Never on every page load. With Auto-classification Off
 // nothing is sent.
 //
-// A timeout (8 s) or an error shows nothing and blocks nothing: the line is
-// coded and posted by hand as always, and it is asked again an hour later.
+// A timeout (8 s) or an error is tried once more at once. If that fails too, it
+// blocks nothing: the line says the AI didn't answer, is coded and posted by
+// hand as always, and is asked again an hour later.
 //
 // The provider sits behind AiPicker so it can change later; the model id is
 // saved on every answer and every suggestion made from it.
@@ -101,10 +102,10 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, new Promise<T>((_, reject) => (timer = setTimeout(() => reject(new Error("step 4 timed out")), ms)))]).finally(() => clearTimeout(timer));
 }
 
-/** Step 4 is for an item steps 2 and 3 have nothing for, or where step 3 is below Medium. */
+/** Step 4 is for an item steps 2 and 3 have no account for (a payee known only from paid bills too), or where step 3 is below Medium. */
 export function needsAi(suggestion: unknown): boolean {
   const s = suggestion as { kind?: string | null; step?: string; confidence?: string } | null | undefined;
-  if (!s || !s.kind) return true;
+  if (!s || !s.kind || s.kind === "bill") return true;
   if (s.step === "ai") return true;
   return s.step === "similar" && s.confidence === "low";
 }
@@ -163,7 +164,9 @@ export async function askAi(picker: AiPicker, rawInput: AiInput, args: { hash: s
     past: args.basis.map((m) => ({ label: m.label, glAccountId: m.glAccountId as string, date: m.date, source: m.source })),
   };
   try {
-    const answer = await withTimeout(picker.pick(input), args.timeoutMs ?? AI_TIMEOUT_MS);
+    const ask = () => withTimeout(picker.pick(input), args.timeoutMs ?? AI_TIMEOUT_MS);
+    // One slow or failed call left a line empty for an hour: a second try first.
+    const answer = await ask().catch(ask);
     const picks = validPicks(answer.raw, new Set(input.accounts.map((a) => a.id)));
     return { ...base, status: picks.length ? "ok" : "none", picks: picks.map((p) => ({ glAccountId: p.accountId, reason: p.reason })), retryAfter: null, usage: answer.usage ?? null };
   } catch (error) {
@@ -263,6 +266,9 @@ export interface AiRunOutcome {
 }
 
 const CONCURRENCY = 4;
+/** One run: enough for a first import, and stopped well inside the route's 300 s. What is left is asked on the next page open. */
+const MAX_CALLS = 200;
+const BUDGET_MS = 150_000;
 
 /** The server-wide switch for real companies (a kill switch: unset = no real company sends data to OpenAI). */
 export const aiServerAllowsReal = () => process.env.SUGGESTIONS_AI_REAL_COMPANIES?.trim() === "true";
@@ -310,7 +316,7 @@ export async function runAiPicks(
     await db.txns
       .find({ qbConnectionId, removedAt: null, status: "review", decidedBy: { $in: [null, "autopilot"] }, postingStatus: null, ...(opts.lineIds ? { _id: { $in: opts.lineIds } } : {}) })
       .toArray()
-  ).filter((c) => needsAi(c.suggestion) && !ownAccountTransfer(c.categoryDetailed));
+  ).filter((c) => needsAi(c.suggestion) && !ownAccountTransfer(c.categoryDetailed) && !((c.suggestion as { kind?: string } | null)?.kind === "bill" && c.amountCents > 0));
   outcome.lines = candidates.length;
   if (candidates.length === 0) return outcome;
 
@@ -339,7 +345,8 @@ export async function runAiPicks(
     await db.txns.updateOne({ _id: t._id, qbConnectionId, status: "review", postingStatus: null }, { $set: { aiPick: rec } });
   };
   const queue = [...groups.values()];
-  const maxCalls = opts.maxCalls ?? 40;
+  const maxCalls = opts.maxCalls ?? MAX_CALLS;
+  const started = Date.now();
   const touched = new Set<string>();
   const work = async () => {
     for (let g = queue.shift(); g; g = queue.shift()) {
@@ -356,7 +363,7 @@ export async function runAiPicks(
         rec = { ...recent.aiPick, sharedFrom: recent._id };
         outcome.reused += g.lines.length;
       } else {
-        if (outcome.asked >= maxCalls) continue;
+        if (outcome.asked >= maxCalls || Date.now() - started > BUDGET_MS) continue;
         // Switched Off while this ran: nothing more goes to the AI.
         if (await isOff(db, qbConnectionId)) continue;
         outcome.asked += 1;
@@ -373,13 +380,14 @@ export async function runAiPicks(
         }
         await save(t, { ...rec, basis: basis.map((m) => m._id), ...(t === first.t ? {} : { sharedFrom: rec.sharedFrom ?? first.t._id }) });
       }
-      if (rec.status !== "failed") touched.add(g.key);
-      if (rec.status !== "failed" && !g.key) noKey = true;
+      // A failed answer too: the line then says why it is empty.
+      if (g.key) touched.add(g.key);
+      else noKey = true;
     }
   };
   let noKey = false;
   await Promise.all(Array.from({ length: CONCURRENCY }, work));
-  outcome.keys = [...touched].filter(Boolean);
+  outcome.keys = [...touched];
   // Lines with no payee key can't be scored by key: score everything once instead.
   if (opts.refresh && (outcome.keys.length > 0 || noKey)) await opts.refresh(noKey ? undefined : outcome.keys);
   if (noKey) outcome.keys.push("");

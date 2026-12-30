@@ -53,8 +53,12 @@ export function taxDetail(gross: number, net: number, components: readonly TaxCo
   return { TotalTax: totalTax, TaxLine: lines };
 }
 
-/** The entry's currency (types.ts PostingBase.currency), when known. */
-const currencyRef = (posting: Posting) => (posting.currency ? { CurrencyRef: { value: posting.currency.toUpperCase() } } : {});
+/**
+ * The entry's currency (types.ts PostingBase.currency), when known, with its
+ * rate when it is foreign: QuickBooks refuses a foreign entry without one
+ * (30 Dec). A Transfer takes neither field; QuickBooks uses its own rate there.
+ */
+const currencyRef = (posting: Posting) => (posting.currency ? { CurrencyRef: { value: posting.currency.toUpperCase() }, ...(posting.exchangeRate ? { ExchangeRate: posting.exchangeRate } : {}) } : {});
 
 /** Pure: the HTTP request for one posting. `taxRates`: the rates inside the line's tax code, when known (taxDetail). */
 export function buildQbRequest(posting: Posting, idempotencyKey: string, taxRates?: readonly TaxComponent[] | null): { entity: string; request: LedgerRequest } {
@@ -300,7 +304,7 @@ export function buildQbOpenInvoicesQuery(since: string | null, start = 1): Ledge
 
 /** Pure: the customer invoices in a query answer with something left to pay. */
 export function openInvoicesFromQbAnswer(data: Record<string, unknown>): OpenInvoice[] {
-  return (rowsOf(data, "Invoice") as { Id?: string | number; CustomerRef?: { value?: string | number; name?: string }; DocNumber?: string; TxnDate?: string; Balance?: number; CurrencyRef?: { value?: string } }[])
+  return (rowsOf(data, "Invoice") as { Id?: string | number; CustomerRef?: { value?: string | number; name?: string }; DocNumber?: string; TxnDate?: string; Balance?: number; TotalAmt?: number; CurrencyRef?: { value?: string } }[])
     .filter((i) => i.Id != null && i.CustomerRef?.value != null && typeof i.Balance === "number" && i.Balance > 0)
     .map((i) => ({
       invoiceId: String(i.Id),
@@ -309,6 +313,7 @@ export function openInvoicesFromQbAnswer(data: Record<string, unknown>): OpenInv
       number: i.DocNumber ?? "",
       date: i.TxnDate ?? "",
       balance: i.Balance as number,
+      total: i.TotalAmt ?? null,
       currency: i.CurrencyRef?.value ?? null,
     }));
 }
@@ -590,6 +595,13 @@ export const quickbooks: LedgerAdapter = {
     const prefs = await call(ctx, { method: "GET", path: "/query", query: { query: "select * from Preferences" } }).catch(() => null);
     const currency = ((prefs?.QueryResponse as { Preferences?: { CurrencyPrefs?: { HomeCurrency?: { value?: string } } }[] } | undefined)?.Preferences ?? [])[0]?.CurrencyPrefs?.HomeCurrency?.value ?? null;
     return { country: info?.Country ?? info?.CompanyAddr?.Country ?? null, homeCurrency: currency };
+  },
+
+  async exchangeRate(ctx, currency, date) {
+    // An empty answer means neither the company's own list nor QuickBooks' has a rate for that day.
+    const data = await call(ctx, { method: "GET", path: "/exchangerate", query: { sourcecurrencycode: currency, asofdate: date } });
+    const rate = Number((data?.ExchangeRate as { Rate?: number | string } | undefined)?.Rate);
+    return Number.isFinite(rate) && rate > 0 ? rate : null;
   },
 
   async paidBills(ctx, billIds) {
