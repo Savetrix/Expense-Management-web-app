@@ -374,13 +374,14 @@ describe("23 Dec: Vendor / Customer and GL account / Match (Saurabh's own words)
   ];
 
   it("a customer picked on money in offers only that customer's open invoices, closest first, none matched elsewhere", async () => {
-    const { customerInvoicesFor, withLedgerInvoices } = await import("../components/v2/bankTransactions/matching");
+    const { closedBills, customerInvoicesFor, invoicesLeft, withLedgerInvoices } = await import("../components/v2/bankTransactions/matching");
     const all = withLedgerInvoices([], open);
-    assert.deepEqual(customerInvoicesFor(line, all, new Set(), []).map((c) => c.number), ["1042", "0007"]);
-    const other = { id: "t2", status: "matched", matchedInvoiceId: all[0].id } as BankTransaction;
-    assert.deepEqual(customerInvoicesFor(line, all, new Set(), [other]).map((c) => c.number), ["0007"], "an invoice another line paid is not offered");
-    assert.deepEqual(customerInvoicesFor({ ...line, customerId: undefined } as BankTransaction, all, new Set(), []), [], "no customer: GL accounts only");
-    assert.deepEqual(customerInvoicesFor({ ...line, amount: -2520 } as BankTransaction, all, new Set(), []), [], "money out: no customer invoices");
+    assert.deepEqual(customerInvoicesFor(line, all, new Set()).map((c) => c.number), ["1042", "0007"]);
+    const other = { id: "t2", status: "matched", matchedInvoiceId: all[0].id, amount: 2520 } as BankTransaction;
+    const left = invoicesLeft(all, [other]);
+    assert.deepEqual(customerInvoicesFor(line, left, closedBills([], left, new Set())).map((c) => c.number), ["0007"], "an invoice another line pays in full is not offered");
+    assert.deepEqual(customerInvoicesFor({ ...line, customerId: undefined } as BankTransaction, all, new Set()), [], "no customer: GL accounts only");
+    assert.deepEqual(customerInvoicesFor({ ...line, amount: -2520 } as BankTransaction, all, new Set()), [], "money out: no customer invoices");
   });
 
   it("money out with a customer as payee: QuickBooks gets the customer; with neither, no payee is sent", () => {

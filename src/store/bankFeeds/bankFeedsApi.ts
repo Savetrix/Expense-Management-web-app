@@ -486,6 +486,7 @@ export interface OpenInvoiceDto {
   number: string;
   date: string;
   balance: number;
+  total?: number | null;
   currency: string | null;
 }
 

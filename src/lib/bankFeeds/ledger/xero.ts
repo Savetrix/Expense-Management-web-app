@@ -185,7 +185,7 @@ export function buildXeroOpenInvoicesRequest(page = 1): LedgerRequest {
 
 /** Pure: the sales invoices in an answer with something left to pay. */
 export function openInvoicesFromXeroAnswer(data: Record<string, unknown>): OpenInvoice[] {
-  return ((data.Invoices ?? []) as { InvoiceID?: string; Type?: string; Status?: string; InvoiceNumber?: string; DateString?: string; AmountDue?: number; CurrencyCode?: string; Contact?: { ContactID?: string; Name?: string } }[])
+  return ((data.Invoices ?? []) as { InvoiceID?: string; Type?: string; Status?: string; InvoiceNumber?: string; DateString?: string; AmountDue?: number; Total?: number; CurrencyCode?: string; Contact?: { ContactID?: string; Name?: string } }[])
     .filter((i) => i.InvoiceID && i.Contact?.ContactID && i.Type === "ACCREC" && i.Status === "AUTHORISED" && typeof i.AmountDue === "number" && i.AmountDue > 0)
     .map((i) => ({
       invoiceId: i.InvoiceID as string,
@@ -194,6 +194,7 @@ export function openInvoicesFromXeroAnswer(data: Record<string, unknown>): OpenI
       number: i.InvoiceNumber ?? "",
       date: (i.DateString ?? "").slice(0, 10),
       balance: i.AmountDue as number,
+      total: i.Total ?? null,
       currency: i.CurrencyCode ?? null,
     }));
 }

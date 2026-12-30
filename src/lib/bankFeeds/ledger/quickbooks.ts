@@ -300,7 +300,7 @@ export function buildQbOpenInvoicesQuery(since: string | null, start = 1): Ledge
 
 /** Pure: the customer invoices in a query answer with something left to pay. */
 export function openInvoicesFromQbAnswer(data: Record<string, unknown>): OpenInvoice[] {
-  return (rowsOf(data, "Invoice") as { Id?: string | number; CustomerRef?: { value?: string | number; name?: string }; DocNumber?: string; TxnDate?: string; Balance?: number; CurrencyRef?: { value?: string } }[])
+  return (rowsOf(data, "Invoice") as { Id?: string | number; CustomerRef?: { value?: string | number; name?: string }; DocNumber?: string; TxnDate?: string; Balance?: number; TotalAmt?: number; CurrencyRef?: { value?: string } }[])
     .filter((i) => i.Id != null && i.CustomerRef?.value != null && typeof i.Balance === "number" && i.Balance > 0)
     .map((i) => ({
       invoiceId: String(i.Id),
@@ -309,6 +309,7 @@ export function openInvoicesFromQbAnswer(data: Record<string, unknown>): OpenInv
       number: i.DocNumber ?? "",
       date: i.TxnDate ?? "",
       balance: i.Balance as number,
+      total: i.TotalAmt ?? null,
       currency: i.CurrencyRef?.value ?? null,
     }));
 }

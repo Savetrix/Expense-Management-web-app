@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { Filter } from "mongodb";
 
 import type { Db } from "./db";
-import { matchParts, parseLedgerInvoiceRef } from "./ledger/types";
+import { parseLedgerInvoiceRef } from "./ledger/types";
 import type { FoundEntry, TxnDoc, TxnStatus } from "./schema";
 import { logEvent } from "./store";
 import { linkPayeeToVendor, payeeKey } from "./suggest";
@@ -287,18 +287,12 @@ export async function decide(
     if (exists === 0) return { ok: false, status: 400, error: "Unknown account." };
   }
   if (next.status === "matched" && next.matchedInvoiceId) {
-    // One bank line per bill or invoice: one already matched to another line is not offered twice.
-    const invoiceMatch = next.matchedInvoiceId.startsWith("ledgerinv:");
-    const others = await db.txns
-      .find(
-        { qbConnectionId: args.qbConnectionId, matchedInvoiceId: invoiceMatch ? { $regex: "^ledgerinv:" } : next.matchedInvoiceId, _id: { $ne: args.id }, status: "matched", removedAt: null },
-        { projection: { matchedInvoiceId: 1 } },
-      )
-      .toArray();
-    const mine = new Set(matchParts(next.matchedInvoiceId));
-    if (others.some((o) => matchParts(o.matchedInvoiceId ?? "").some((p) => mine.has(p)))) {
-      return { ok: false, status: 409, error: invoiceMatch ? "That invoice is already matched to another bank line." : "That bill is already matched to another bank line." };
-    }
+    // One bank line per bill. A customer invoice may be paid by several (30 Dec);
+    // posting.ts never lets them pay more than is still owed.
+    const taken = next.matchedInvoiceId.startsWith("ledgerinv:")
+      ? null
+      : await db.txns.findOne({ qbConnectionId: args.qbConnectionId, matchedInvoiceId: next.matchedInvoiceId, _id: { $ne: args.id }, status: "matched", removedAt: null }, { projection: { _id: 1 } });
+    if (taken) return { ok: false, status: 409, error: "That bill is already matched to another bank line." };
   }
 
   const set: Partial<TxnDoc> = {};

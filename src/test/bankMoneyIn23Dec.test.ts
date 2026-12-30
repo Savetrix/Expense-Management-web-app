@@ -5,7 +5,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 
 import { canAddCustomer, customerNotice } from "../components/v2/bankTransactions/customerBox";
 import { bankLineGlChoices, MATCH_OPTION } from "../components/v2/bankTransactions/glList";
-import { closedBills, customerInvoicesFor, invoiceMatchCheck, matchLabel, withLedgerInvoices } from "../components/v2/bankTransactions/matching";
+import { closedBills, customerInvoicesFor, invoiceMatchCheck, invoicesLeft, matchLabel, withLedgerInvoices } from "../components/v2/bankTransactions/matching";
 import type { BankTransaction } from "../components/v2/bankTransactions/types";
 import { tidyBankText } from "../lib/bankText";
 import { __closeBankDbForTests, type Db } from "../lib/bankFeeds/db";
@@ -53,10 +53,10 @@ describe("the customer's open invoices", () => {
   const candidates = withLedgerInvoices([], OPEN);
 
   it("lists every open invoice of the picked customer, old ones too, with their currency", () => {
-    const mine = customerInvoicesFor(deposit({ customerId: "K" }), candidates, new Set(), []);
+    const mine = customerInvoicesFor(deposit({ customerId: "K" }), candidates, new Set());
     assert.deepEqual(mine.map((c) => c.number).sort(), ["INV2026-009", "INV2026-010", "INV2026-011"]);
     assert.equal(mine.find((c) => c.number === "INV2026-011")?.currency, "USD");
-    assert.equal(customerInvoicesFor(deposit({ customerId: "NONE" }), candidates, new Set(), []).length, 0, "a customer with no open invoice");
+    assert.equal(customerInvoicesFor(deposit({ customerId: "NONE" }), candidates, new Set()).length, 0, "a customer with no open invoice");
   });
 
   it("asks QuickBooks for open invoices of any date", () => {
@@ -64,11 +64,11 @@ describe("the customer's open invoices", () => {
     assert.match(String(buildQbOpenInvoicesQuery("2025-12-23").query?.query), /TxnDate >= '2025-12-23'/);
   });
 
-  it("an invoice in another line's match isn't offered again, and the match reads 'INV2026-009 + 1 more'", () => {
+  it("invoices another line pays in full aren't offered again, and the match reads 'INV2026-009 + 1 more'", () => {
     const ref = ledgerInvoicesRef(["301", "302"], "K");
     const other = { id: "t9", status: "matched", matchedInvoiceId: ref } as BankTransaction;
-    const closed = closedBills([other], candidates, new Set());
-    assert.deepEqual(customerInvoicesFor(deposit({ customerId: "K" }), candidates, closed, [other]).map((c) => c.number), ["INV2026-011"]);
+    const left = invoicesLeft(candidates, [other]);
+    assert.deepEqual(customerInvoicesFor(deposit({ customerId: "K" }), left, closedBills([other], left, new Set())).map((c) => c.number), ["INV2026-011"]);
     assert.equal(matchLabel(ref, new Map(candidates.map((c) => [c.id, c]))), "#INV2026-009 + 1 more");
   });
 });
@@ -216,13 +216,18 @@ describe("23 Dec money in, on the database", { skip: URL ? false : "BANK_TEST_MO
     assert.deepEqual(p.invoices, [{ invoiceId: "301", amount: 1500 }, { invoiceId: "302", amount: 1020 }]);
   });
 
-  it("two lines can't take the same invoice", async () => {
+  it("a second line can be matched to an invoice, but nothing goes over what is owed (30 Dec: one invoice, several payments)", async () => {
     const a = await seed("E-TRANSFER KAYANA", 2520);
     const b = await seed("KAYANA AGAIN", 1500);
     assert.ok((await match(a.id, ledgerInvoicesRef(["301", "302"], "K"))).ok);
-    const r = await match(b.id, ledgerInvoiceRef(OPEN[0]));
+    assert.ok((await match(b.id, ledgerInvoiceRef(OPEN[0]))).ok);
+    // The first payment is going out right now.
+    await db.txns.updateOne({ _id: a.id }, { $set: { postingStatus: "processing" } });
+    const { svc, calls } = fake();
+    const [r] = await postLines(db, svc, { qbConnectionId: QB, ids: [b.id], userId: "u1" });
     assert.equal(r.ok, false);
-    assert.match(r.ok ? "" : r.error, /That invoice is already matched to another bank line/);
+    assert.match(r.error ?? "", /Another payment on invoice #INV2026-009 is still being sent/);
+    assert.equal(calls.length, 0);
   });
 
   it("refused before anything is sent: a difference in amount, a difference in currency, two customers, an invoice paid since", async () => {

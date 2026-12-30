@@ -1,4 +1,4 @@
-import { ledgerInvoicesRef, matchParts } from "@/lib/bankFeeds/ledger/types";
+import { invoiceClaims, ledgerInvoicesRef, matchParts } from "@/lib/bankFeeds/ledger/types";
 import type { InvoiceRecord } from "@/store/invoice/invoiceSlice";
 
 import type { BankTransaction, InvoiceCandidate } from "./types";
@@ -17,7 +17,7 @@ export function withLedgerBills(candidates: InvoiceCandidate[], bills: readonly 
 /** Open customer invoices from QuickBooks/Xero as candidates for money coming in (#55, 21 Dec). */
 export function withLedgerInvoices(
   candidates: InvoiceCandidate[],
-  invoices: readonly { invoiceId: string; customerId: string; customerName: string; number: string; date: string; balance: number; currency?: string | null }[],
+  invoices: readonly { invoiceId: string; customerId: string; customerName: string; number: string; date: string; balance: number; total?: number | null; currency?: string | null }[],
 ): InvoiceCandidate[] {
   return [
     ...candidates,
@@ -28,6 +28,7 @@ export function withLedgerInvoices(
       number: i.number,
       date: i.date,
       total: i.balance,
+      fullTotal: i.total ?? i.balance,
       billId: i.invoiceId,
       glAccountId: null,
       taxCodeId: null,
@@ -35,6 +36,18 @@ export function withLedgerInvoices(
       currency: i.currency ?? null,
     })),
   ];
+}
+
+/**
+ * Customer invoices with what is left of them: one invoice can have several
+ * payments (Saurabh, 30 Dec), so the money of lines matched to it but not sent
+ * yet is taken off what QuickBooks/Xero says is owed. `exceptId`: the line
+ * being matched, whose own money isn't counted against it.
+ */
+export function invoicesLeft(candidates: InvoiceCandidate[], lines: readonly Pick<BankTransaction, "id" | "status" | "matchedInvoiceId" | "amount" | "postingStatus">[], exceptId?: string): InvoiceCandidate[] {
+  const claims = invoiceClaims(lines.filter((l) => l.id !== exceptId && l.status === "matched" && l.postingStatus !== "posted").map((l) => ({ ref: l.matchedInvoiceId, cents: cents(l.amount) })));
+  if (claims.size === 0) return candidates;
+  return candidates.map((c) => (c.kind === "invoice" && c.billId && claims.has(c.billId) ? { ...c, total: Math.max(0, cents(c.total) - (claims.get(c.billId) as number)) / 100 } : c));
 }
 
 /** Who owes a customer invoice. */
@@ -53,6 +66,9 @@ export function matchLabel(ref: string | null | undefined, byId: ReadonlyMap<str
 }
 
 const cents = (n: number | null | undefined) => Math.round((n ?? 0) * 100);
+
+/** Part of the invoice is paid already, or matched to another line. */
+export const isPartPaid = (c: Pick<InvoiceCandidate, "total" | "fullTotal">) => c.total !== null && c.fullTotal != null && cents(c.total) < cents(c.fullTotal);
 
 /**
  * The money-in Match box, like QuickBooks (Saurabh, 23 Dec): the ticked invoices against
@@ -160,6 +176,9 @@ export function rankInvoices(txn: MatchableLine, candidates: InvoiceCandidate[])
   );
 }
 
+/** The bills lines are matched to. Customer invoices are left out: several lines can pay one. */
+const matchedBills = (txns: readonly BankTransaction[]) => txns.flatMap((t) => (t.status === "matched" && t.matchedInvoiceId && !t.matchedInvoiceId.startsWith("ledgerinv:") ? [t.matchedInvoiceId] : []));
+
 /** True when the amounts agree to the cent. */
 export function isExactAmount(txn: Pick<BankTransaction, "amount">, c: InvoiceCandidate): boolean {
   return c.total !== null && Math.round(Math.abs(c.total) * 100) === Math.round(Math.abs(txn.amount) * 100);
@@ -173,11 +192,12 @@ export function isStrongMatch(txn: MatchableLine, c: InvoiceCandidate): boolean 
 /**
  * Bills that can't be paid by a bank line any more: matched to a line already
  * (one line per bill, the server refuses a second), or with nothing left to
- * pay in QuickBooks/Xero (`paidBillIds`, the provider's own bill ids).
+ * pay in QuickBooks/Xero (`paidBillIds`, the provider's own bill ids). A
+ * customer invoice closes only when nothing is left of it (30 Dec).
  */
 export function closedBills(txns: BankTransaction[], candidates: InvoiceCandidate[], paidBillIds: ReadonlySet<string>): Set<string> {
-  const out = new Set(txns.filter((t) => t.status === "matched" && t.matchedInvoiceId).flatMap((t) => matchParts(t.matchedInvoiceId as string)));
-  for (const c of candidates) if (c.billId && paidBillIds.has(c.billId)) out.add(c.id);
+  const out = new Set(matchedBills(txns));
+  for (const c of candidates) if (c.kind === "invoice" ? c.total !== null && c.total <= 0 : c.billId && paidBillIds.has(c.billId)) out.add(c.id);
   return out;
 }
 
@@ -190,12 +210,14 @@ export function billsFor(txn: Pick<BankTransaction, "matchedInvoiceId">, candida
 /**
  * Worth showing without a search (#55, 21 Dec: a 2020 bill was offered for a
  * deposit): the same amount within 120 days, or within a quarter of the amount
- * and 90 days. Anything else is found by searching.
+ * and 90 days. A customer invoice paid in part is shown for a further payment
+ * of up to what is left (30 Dec). Anything else is found by searching.
  */
 export function isPlausible(txn: Pick<BankTransaction, "amount" | "date">, c: InvoiceCandidate): boolean {
   const days = daysApart(c.date, txn.date);
   if (isExactAmount(txn, c)) return days <= 120;
   const size = Math.abs(txn.amount);
+  if (c.kind === "invoice" && isPartPaid(c) && cents(c.total) >= cents(size)) return days <= 120;
   return c.total !== null && Math.abs(Math.abs(c.total) - size) <= size * 0.25 && days <= 90;
 }
 
@@ -211,18 +233,16 @@ export function dialogCandidates(txn: MatchableLine & Pick<BankTransaction, "mat
 /**
  * The GL account / Match box (Saurabh, 21 Dec, like QuickBooks' "Category or
  * match"): once a customer is picked on money in, that customer's open
- * invoices, closest first; none already matched to another line.
+ * invoices, closest first; none with nothing left to pay.
  */
 export function customerInvoicesFor(
   txn: MatchableLine & Pick<BankTransaction, "id" | "customerId" | "matchedInvoiceId">,
   candidates: InvoiceCandidate[],
   closed: ReadonlySet<string>,
-  lines: readonly Pick<BankTransaction, "id" | "status" | "matchedInvoiceId">[],
 ): InvoiceCandidate[] {
   if (txn.amount <= 0 || !txn.customerId) return [];
-  const taken = new Set(lines.filter((l) => l.id !== txn.id && l.status === "matched" && l.matchedInvoiceId).flatMap((l) => matchParts(l.matchedInvoiceId as string)));
   // Every open invoice of the customer, whatever its date or amount (23 Dec), closest first.
-  const mine = billsFor(txn, candidates, closed).filter((c) => c.kind === "invoice" && customerOf(c) === txn.customerId && !taken.has(c.id));
+  const mine = billsFor(txn, candidates, closed).filter((c) => c.kind === "invoice" && customerOf(c) === txn.customerId);
   return rankInvoices(txn, mine);
 }
 
@@ -240,7 +260,7 @@ export interface StrongSuggestion {
  */
 export function findStrongSuggestions(txns: BankTransaction[], candidates: InvoiceCandidate[], closed: ReadonlySet<string> = new Set()): StrongSuggestion[] {
   const taken = new Set(closed);
-  for (const t of txns) if (t.status === "matched" && t.matchedInvoiceId) for (const p of matchParts(t.matchedInvoiceId)) taken.add(p);
+  for (const id of matchedBills(txns)) taken.add(id);
   const out: StrongSuggestion[] = [];
   for (const txn of txns) {
     // Money out pays a bill, money in a customer invoice (#55): the same rules either way.

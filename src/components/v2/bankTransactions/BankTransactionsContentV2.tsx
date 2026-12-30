@@ -44,7 +44,7 @@ import { ConnectBankModal } from "./ConnectBankModal";
 import { ConnectedAccountsTab } from "./ConnectedAccountsTab";
 import { tabOf } from "./listView";
 import { ImportFileModal } from "./ImportFileModal";
-import { closedBills, toCandidates, withLedgerBills, withLedgerInvoices, type StrongSuggestion } from "./matching";
+import { closedBills, invoicesLeft, toCandidates, withLedgerBills, withLedgerInvoices, type StrongSuggestion } from "./matching";
 import { fetchPaperwork } from "./paperworkClient";
 import { PaperworkTab } from "./PaperworkTab";
 import { TransactionModal } from "./TransactionModal";
@@ -153,6 +153,8 @@ export function BankTransactionsContentV2() {
     return () => window.clearTimeout(timer);
   }, [dispatch, qbConnectionId, canPost]);
 
+  // Goes up after a payment is sent: the open bills and invoices are read again, so what is left to pay is right (30 Dec).
+  const [paidKey, setPaidKey] = useState(0);
   const sendLines = async (ids: string[]) => {
     const result = await dispatch(postBankTransactions({ ids }));
     if (!postBankTransactions.fulfilled.match(result)) {
@@ -163,6 +165,7 @@ export function BankTransactionsContentV2() {
     const { results } = result.payload;
     const sent = results.filter((r) => r.ok).length;
     const failed = results.filter((r) => !r.ok);
+    if (results.some((r) => r.transaction?.status === "matched")) setPaidKey((n) => n + 1);
     if (failed.length === 0) showToast(sent === 1 ? `Sent to ${provider.name}.` : `${sent} lines sent to ${provider.name}.`, "success");
     else showToast(`${sent > 0 ? `${sent} sent. ` : ""}${failed.length} not sent: ${failed[0].error ?? "try again"}`, sent > 0 ? "warning" : "error");
     if (failed.some((r) => r.code === "scope" || r.code === "reconnect" || r.code === "not_configured")) dispatch(fetchLedgerAccounts());
@@ -212,10 +215,12 @@ export function BankTransactionsContentV2() {
   const [ledgerBills, setLedgerBills] = useState<OpenBillDto[]>([]);
   // Money in is matched to open customer invoices (#55, 21 Dec), read alongside the bills.
   const [ledgerInvoices, setLedgerInvoices] = useState<OpenInvoiceDto[]>([]);
-  const candidates = useMemo(
+  const allCandidates = useMemo(
     () => withLedgerInvoices(withLedgerBills(toCandidates(pendingInvoices, autoPostedInvoices, manualPostedInvoices), ledgerBills), ledgerInvoices),
     [pendingInvoices, autoPostedInvoices, manualPostedInvoices, ledgerBills, ledgerInvoices],
   );
+  // Customer invoices with what is left after the lines already matched to them (30 Dec).
+  const candidates = useMemo(() => invoicesLeft(allCandidates, txns), [allCandidates, txns]);
   // The Payee box on money in lists customers (#56); a new one is added in QuickBooks/Xero.
   const [customers, setCustomers] = useState<CustomerDto[]>([]);
   // Read when the page opens, retried once by itself and then from the box. A failure is
@@ -308,7 +313,7 @@ export function BankTransactionsContentV2() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [dispatch, qbConnectionId, canPost, features.autoMatch]);
+  }, [dispatch, qbConnectionId, canPost, features.autoMatch, paidKey]);
   // Suggested transfers: one clean pair between two mapped accounts (transferPairs.ts).
   const pairs = useMemo(
     () =>
@@ -515,6 +520,8 @@ export function BankTransactionsContentV2() {
   };
   const [openFocus, setOpenFocus] = useState<"match" | "transfer" | "payBill" | undefined>(undefined);
   const openTxn = txns.find((t) => t.id === openId) ?? null;
+  // The open line's own money isn't counted against the invoice it is matched to.
+  const openCandidates = openTxn ? invoicesLeft(allCandidates, txns, openTxn.id) : candidates;
   // Step 4: a line opened with no suggestion at all asks the AI once (the server
   // keeps the answer, so opening it again sends nothing).
   const askedAi = useRef(new Set<string>());
@@ -712,8 +719,8 @@ export function BankTransactionsContentV2() {
         <TransactionModal
           key={`${openTxn.id}-${openFocus ?? "details"}`}
           txn={openTxn}
-          invoices={candidates}
-          closedBills={closed}
+          invoices={openCandidates}
+          closedBills={closedBills(txns, openCandidates, paidBills)}
           lookups={lookups}
           bankAccounts={bankAccounts}
           initialFocus={openFocus}

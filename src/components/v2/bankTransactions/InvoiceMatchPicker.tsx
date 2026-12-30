@@ -11,7 +11,7 @@ import { confirmDialog } from "@/lib/dialogManager";
 import type { CustomerDto } from "@/store/bankFeeds/bankFeedsApi";
 
 import { formatAmount } from "./format";
-import { customerInvoicesFor, customerOf, dialogCandidates, invoiceMatchCheck, isExactAmount } from "./matching";
+import { customerInvoicesFor, customerOf, dialogCandidates, invoiceMatchCheck, isExactAmount, isPartPaid } from "./matching";
 import type { BankTransaction, InvoiceCandidate } from "./types";
 
 interface InvoiceMatchPickerProps {
@@ -36,7 +36,7 @@ export function InvoiceMatchPicker({ txn, invoices, closed, customers, bankCurre
   const customerId = txn.customerId || (tickedRows[0] ? customerOf(tickedRows[0]) : undefined);
   const customerName = customers.find((c) => c.id === customerId)?.name ?? invoices.find((c) => c.kind === "invoice" && customerOf(c) === customerId)?.vendor;
   const q = search.trim().toLowerCase();
-  const mine = customerId ? customerInvoicesFor({ ...txn, customerId }, invoices, closed, []) : [];
+  const mine = customerId ? customerInvoicesFor({ ...txn, customerId }, invoices, closed) : [];
   const list = !customerId ? dialogCandidates(txn, invoices, closed, search) : q ? mine.filter((c) => `${c.vendor} ${c.number}`.toLowerCase().includes(q)) : mine;
   const check = invoiceMatchCheck(txn, tickedRows, bankCurrency);
   const otherCurrency = (c: InvoiceCandidate) => Boolean(bankCurrency && c.currency && c.currency.toUpperCase() !== bankCurrency.toUpperCase());
@@ -96,6 +96,7 @@ export function InvoiceMatchPicker({ txn, invoices, closed, customers, bankCurre
                   </span>
                   <span className="block text-caption text-content-secondary">
                     {c.date || "No date"} · {withCurrency(c.total, c.currency)}
+                    {isPartPaid(c) && ` left of ${formatAmount(c.fullTotal ?? null)}`}
                     {off && ` · can't be paid from a ${bankCurrency} account`}
                   </span>
                 </span>
