@@ -56,6 +56,8 @@ interface PostingBase {
    * can use one foreign currency per transaction" (Saurabh, 21 Dec).
    */
   currency?: string | null;
+  /** Home currency units for one unit of `currency`, on the entry's date. Only on an entry in a foreign currency (30 Dec). */
+  exchangeRate?: number;
 }
 
 /**
@@ -160,6 +162,12 @@ export interface HistoryLine {
 export interface LedgerAdapter {
   listAccounts(ctx: LedgerContext): Promise<LedgerAccount[]>;
   companyInfo?(ctx: LedgerContext): Promise<LedgerCompanyInfo>;
+  /**
+   * The company's own rate for a foreign currency on a day (home units for one
+   * unit), or null when it has none. Absent where the provider fills it in
+   * itself: Xero uses its day rate when none is sent.
+   */
+  exchangeRate?(ctx: LedgerContext, currency: string, date: string): Promise<number | null>;
   /** Entries dated from..to ("YYYY-MM-DD", inclusive) that moved money in a bank or card account. */
   entriesBetween(ctx: LedgerContext, from: string, to: string): Promise<LedgerEntry[]>;
   /** The coded lines of bills, expenses, deposits and bill payments dated from..to. Absent where the provider's terms don't allow it. */

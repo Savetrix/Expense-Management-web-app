@@ -212,6 +212,26 @@ async function buildPosting(db: Db, svc: PostingServices, chart: Map<string, Led
   return txn.amountCents < 0 ? { kind: "expense", ...base, customerId: txn.customerId ?? null } : { kind: "deposit", ...base, customerId: txn.customerId ?? null };
 }
 
+/**
+ * The exchange rate an entry in a foreign currency needs (30 Dec: a USD bill
+ * payment was refused without one), read from QuickBooks for the entry's date.
+ * An entry in the home currency is left exactly as it is. No rate = not sent:
+ * a guessed one would put the wrong amount in the books.
+ */
+async function withExchangeRate(db: Db, svc: PostingServices, qbConnectionId: string, posting: Posting): Promise<Posting> {
+  const currency = posting.currency?.toUpperCase();
+  if (!currency || posting.kind === "transfer" || !svc.adapter.exchangeRate) return posting;
+  const home = ((await readLists(db, qbConnectionId))?.homeCurrency ?? (await svc.adapter.companyInfo?.(svc.ledger))?.homeCurrency)?.toUpperCase();
+  // Home currency unknown: sent as before, and QuickBooks itself refuses it if it is foreign.
+  if (!home || home === currency) return posting;
+  const rate = await svc.adapter.exchangeRate(svc.ledger, currency, posting.date).catch((error) => {
+    if (error instanceof LedgerError && error.code === "validation") return null;
+    throw error;
+  });
+  if (!rate) throw new LineRefused(`QuickBooks has no exchange rate from ${currency} to ${home} for ${posting.date}, so nothing was sent. Add the rate in QuickBooks (Currencies), then try again.`);
+  return { ...posting, exchangeRate: rate };
+}
+
 /** The other side of a transfer: same amount the other way, a few days apart, pointing back at this account. */
 function counterpartFilter(txn: TxnDoc) {
   return {
@@ -318,7 +338,7 @@ export async function postLines(db: Db, svc: PostingServices, args: { qbConnecti
         }
       }
 
-      const posting = await buildPosting(db, svc, chart, txn);
+      const posting = await withExchangeRate(db, svc, args.qbConnectionId, await buildPosting(db, svc, chart, txn));
       const claimed = await claim(db, txn, args.userId, svc.ledger.provider, posting.kind);
       if (!claimed) {
         out.push({ id, ok: false, error: "This line changed or is being sent from another tab. Refresh and try again." });
