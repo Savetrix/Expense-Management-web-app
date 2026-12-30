@@ -14,6 +14,7 @@ import { registerUser } from "@/store/auth/authApi";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { useAcceptInviteAfterSignIn } from "@/store/quickBooks/useAcceptInviteAfterSignIn";
 import { COUNTRY_CODES } from "@/lib/countryCodes";
+import { savePendingSignupEmail } from "@/lib/pendingSignup";
 
 import { GoogleSignInButton } from "../../auth/GoogleSignInButton";
 import { MicrosoftSignInButton } from "../../auth/MicrosoftSignInButton";
@@ -114,9 +115,9 @@ export function RegisterFormV2() {
     values.password.length >= 6;
 
   const goToVerifyOtp = (email: string) => {
-    const params = new URLSearchParams({ email });
-    if (inviteToken) params.set("inviteToken", inviteToken);
-    router.push(`/register/verify-otp?${params.toString()}`);
+    savePendingSignupEmail(email);
+    const query = inviteToken ? `?${new URLSearchParams({ inviteToken })}` : "";
+    router.push(`/register/verify-otp${query}`);
   };
 
   const handleSubmit = async (event: FormEvent) => {

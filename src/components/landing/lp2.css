@@ -240,7 +240,7 @@
 .lp2 .ms-l svg{color:var(--teal-ink)}
 .lp2 .ms-sub{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
 .lp2 .ms-sub a{display:flex;align-items:center;min-height:46px;border-bottom:1px solid var(--line);font-size:15px;color:var(--body)}
-.lp2 .ms-cta{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;margin-top:24px}
+.lp2 .ms-cta{display:grid;grid-auto-flow:column;grid-template-columns:minmax(0,1fr) auto;gap:10px;margin-top:24px}
 .lp2 .ms-cta .pbtn{justify-content:space-between}
 
 /* ===== Hero: the line runs from "in." into the invoice, out of "Auto-posted" and up into "posted." ===== */
@@ -945,7 +945,7 @@
   .lp2 .receipt .rc-x{display:none}
   .lp2 .cta-meta{flex-wrap:wrap}
   .lp2 .ftr-links a{min-height:44px}
-  .lp2 .ms-cta{grid-template-columns:minmax(0,1fr)}
+  .lp2 .ms-cta{grid-auto-flow:row;grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:380px){
   .lp2 .fork-m{zoom:.9}
@@ -1090,6 +1090,36 @@
   color: var(--teal-ink);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+/* The full menu and three buttons only just fit here. */
+@media (min-width: 1061px) and (max-width: 1130px) {
+  .lp2 .hdr-in {
+    gap: 8px;
+  }
+  .lp2 .nav {
+    gap: 0;
+  }
+  .lp2 .acts {
+    gap: 6px;
+  }
+  .lp2 .login {
+    padding: 0 6px;
+  }
+}
+
+/* No room beside "Start free" on a phone; the phone menu has its own link. */
+@media (max-width: 639px) {
+  .lp2 .hdr-demo {
+    display: none;
+  }
+}
+
+/* /demo: on a phone the calendar has no space of its own above it. */
+@media (max-width: 767px) {
+  .lp2 .demo-cal {
+    padding-top: 32px;
+  }
 }
 @media (max-width: 1060px) {
   .lp2 .faq-item {

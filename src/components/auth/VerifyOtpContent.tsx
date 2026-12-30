@@ -8,6 +8,8 @@ import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { resendRegisterOtp, verifyRegisterOtp } from "@/store/auth/authApi";
 import { acceptQBInvite } from "@/store/quickBooks/quickBooksApi";
 import { showToast } from "@/lib/dialogManager";
+import { clearPendingSignupEmail, readPendingSignupEmail } from "@/lib/pendingSignup";
+import { trackTrialCompleted } from "@/lib/tracking";
 
 const OTP_LENGTH = 6;
 const RESEND_COUNTDOWN = 60;
@@ -18,7 +20,8 @@ export function VerifyOtpContent() {
   const searchParams = useSearchParams();
   const loading = useAppSelector((state) => state.auth.loading);
 
-  const email = searchParams.get("email") ?? "";
+  // Saved by the register form; never in the address.
+  const [email] = useState(readPendingSignupEmail);
   const inviteToken = searchParams.get("inviteToken") ?? "";
 
   const [otp, setOtp] = useState<string[]>(Array(OTP_LENGTH).fill(""));
@@ -29,7 +32,8 @@ export function VerifyOtpContent() {
 
   useEffect(() => {
     if (!email) {
-      router.replace("/register");
+      const query = inviteToken ? `?${new URLSearchParams({ inviteToken })}` : "";
+      router.replace(`/register${query}`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -100,6 +104,9 @@ export function VerifyOtpContent() {
     const result = await dispatch(verifyRegisterOtp({ email, otp: code }));
 
     if (verifyRegisterOtp.fulfilled.match(result)) {
+      // An invited teammate joins an existing account, so it isn't a new trial.
+      if (!inviteToken) trackTrialCompleted("email");
+      clearPendingSignupEmail();
       if (inviteToken) {
         const acceptResult = await dispatch(acceptQBInvite({ inviteToken }));
         if (!acceptQBInvite.fulfilled.match(acceptResult)) {
