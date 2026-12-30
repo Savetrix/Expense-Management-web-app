@@ -32,13 +32,14 @@ import type { AnyBulkWriteOperation } from "mongodb";
 
 import { payeeKey, type AutoClassification } from "@/lib/suggestions/match";
 import { similarPicks, suggestedVendorName, type MemoryItem } from "@/lib/suggestions/similar";
+import { ownAccountTransfer } from "@/lib/suggestions/aiPick";
 import { pickReason } from "@/lib/suggestions/picks";
 import { historyPicks, isPrior, MIN_AGREEING_WEIGHT, MIN_AGREEMENT, postsReason, topPicks, voteWeight, type Evidence, type MemoryVote, type SuggestionPick } from "@/lib/suggestions/picks";
 
 import type { Db } from "./db";
 import { aiAccountsFor, aiAllowedFor, aiPicksFrom, needsAi } from "./aiPick";
-import { accountNames, bankSideIds, vendorCurrencies, vendorTaxCodes } from "./companyLists";
-import { historyMatches, loadHistory, readLearnFromHistory } from "./history";
+import { accountNames, bankSideIds, readLists, vendorCurrencies, vendorTaxCodes } from "./companyLists";
+import { historyMatches, loadHistory, nameKey, readLearnFromHistory } from "./history";
 import { loadMemory } from "./similarSync";
 import type { HistoryDoc, PayeeLinkDoc, TxnDoc } from "./schema";
 import { logEvent } from "./store";
@@ -56,7 +57,7 @@ export { MIN_AGREEING_WEIGHT, MIN_AGREEMENT, voteWeight } from "@/lib/suggestion
  * whose suggestion was made under another version (a release corrects itself
  * without waiting for someone to post or import).
  */
-export const SCORING_RULES = 4;
+export const SCORING_RULES = 5;
 
 // 21 Dec: a payee with no history whose bank text says it moved money between
 // the company's own accounts ("TRANSFER TO SAVINGS", "XFER", "FROM CHECKING").
@@ -65,18 +66,36 @@ export const SCORING_RULES = 4;
 const TRANSFER_TEXT = /\b(?:transfer|xfer|trf)\s+(?:to|from)\b|\b(?:to|from)\s+(?:savings|chequing|checking)\b|\binternal\s+transfer\b|\bxfer\b/i;
 export const looksLikeTransfer = (bankText: string): boolean => TRANSFER_TEXT.test(bankText);
 
-/** A transfer read from the bank text: never filled in, the other account still to pick. */
-function transferFromText(base: Suggestion, bankText: string): Suggestion {
+/** A transfer read from the bank text or the bank's own category: never filled in, the other account still to pick. */
+function transferFromBank(base: Suggestion, reason: string): Suggestion {
   return {
     ...base,
     kind: "transfer",
     glAccountId: undefined,
     taxCodeId: undefined,
     confidence: "medium",
-    reason: `The bank text "${bankText.trim()}" reads like a transfer between your own accounts.`,
-    checks: { ...base.checks, history: { ok: false, detail: "From the bank text, not from earlier lines." } },
+    reason,
+    checks: { ...base.checks, history: { ok: false, detail: "From the bank, not from earlier lines." } },
     autoCoded: false,
     picks: [],
+  };
+}
+
+/**
+ * This payee's earlier lines paid bills, so the line may pay one too: the
+ * account found for it is only a guess (never High, never filled in), and the
+ * line says to check Match first.
+ */
+function guessAfterBills(s: Suggestion, history: Suggestion): Suggestion {
+  const guess = suggestOnly(s);
+  return {
+    ...guess,
+    vendorId: guess.vendorId ?? history.vendorId,
+    payee: guess.payee ?? history.payee,
+    confidence: guess.confidence === "high" ? "medium" : guess.confidence,
+    reason: `Earlier lines for this payee paid a bill, so check Match first. ${guess.reason}`,
+    picks: guess.picks?.map((p) => (p.confidence === "high" ? { ...p, confidence: "medium" as const } : p)),
+    paidBills: true,
   };
 }
 
@@ -133,14 +152,18 @@ export interface Suggestion {
   autoCoded: boolean;
   /** Weighted votes behind the suggestion, and how many past lines. */
   basis: { agreeing: number; total: number; lines: number };
-  /** Which step found it: this payee's history (here and in the books), similar past items (step 3), or the AI (step 4, last resort). */
-  step: "history" | "similar" | "ai";
+  /** Which step found it: this payee's history (here and in the books), the vendor's saved account, similar past items (step 3), or the AI (step 4, last resort). */
+  step: "history" | "vendor_default" | "similar" | "ai";
   /** Step 2: up to 3 accounts, best first, each with its reason and the past lines behind it. */
   picks?: SuggestionPick[];
   /** The vendor comes from the payee's link to a vendor, not from history. */
   linkedVendor?: boolean;
   /** Step 4 picks included: the AI model that made them ("openai:gpt-5.4-mini"). */
   model?: string;
+  /** Earlier lines for this payee paid bills: the account is a guess, and a bill may be waiting. */
+  paidBills?: boolean;
+  /** Why step 4 shows nothing on a line it could help: it found no account that fits, or it didn't answer. Absent = not asked. */
+  ai?: "none" | "failed";
   /** SCORING_RULES when it was made. */
   rules?: number;
   scoredAt: string;
@@ -463,6 +486,43 @@ export async function refreshSuggestions(
   ]);
   const vendorByKey = new Map(links.map((l) => [l.payeeKey, l]));
 
+  // The account saved on the vendor in QuickBooks/Xero, for money out to a
+  // payee nothing posted speaks for: the vendor a person linked, or the only
+  // vendor with this name (in the line's currency). Never filled in.
+  const vendorAccounts = ((await readLists(db, qbConnectionId))?.vendors ?? []).flatMap((v) =>
+    v.glAccountId && names.has(v.glAccountId) && !bankSide.has(v.glAccountId) ? [{ id: v.id, name: v.name, glAccountId: v.glAccountId, currency: v.currency, key: nameKey(v.name) }] : [],
+  );
+  const vendorDefault = (c: TxnDoc, facts: LineFacts, lineKey: string, link: PayeeLinkDoc | null): Suggestion | null => {
+    if (c.amountCents >= 0) return null;
+    const fits = link
+      ? vendorAccounts.filter((v) => v.id === link.vendorId)
+      : vendorAccounts.filter((v) => historyMatches(lineKey, v.key) && !currencyClash(v.id, c.currency, vendorCurrency));
+    if (fits.length !== 1) return null;
+    const [v] = fits;
+    const tax = vendorTax.get(v.id);
+    const pick: SuggestionPick = { glAccountId: v.glAccountId, ...(tax ? { taxCodeId: tax } : {}), confidence: "medium", step: "vendor_default", subject: v.name, lines: 0, weight: 0, evidence: [] };
+    return {
+      kind: "expense",
+      glAccountId: v.glAccountId,
+      ...(tax ? { taxCodeId: tax } : {}),
+      vendorId: v.id,
+      payee: link?.payee ?? v.name,
+      ...(link ? { linkedVendor: true } : {}),
+      confidence: "medium",
+      reason: `${pickReason(pick, names.get(v.glAccountId) ?? "this account")}: ${names.get(v.glAccountId)}.`,
+      checks: {
+        legibility: legibility(facts, new Date(now).toISOString().slice(0, 10)),
+        completeness: tax ? { ok: true, detail: "The vendor's saved GL account and tax code." } : { ok: false, detail: "The vendor has no saved tax code: pick the tax code." },
+        history: { ok: false, detail: "Nothing posted for this payee yet; this is the vendor's saved account." },
+      },
+      autoCoded: false,
+      basis: { agreeing: 0, total: 0, lines: 0 },
+      step: "vendor_default",
+      picks: [pick],
+      scoredAt: new Date(now).toISOString(),
+    };
+  };
+
   // History: the company's own coding in QuickBooks/Xero counts like past
   // decisions, matched to a payee by the cleaned-up vendor name or through the
   // vendor a person linked to the payee (history.ts).
@@ -617,9 +677,21 @@ export async function refreshSuggestions(
     // account, only the vendor and its saved tax code.
     // Rows older than a year carry no weight: they don't stop step 3 either.
     const speaking = pastVotes.some((v) => voteWeight(v.decidedAt, now) > 0);
-    const found = !speaking && looksLikeTransfer(c.description)
-      ? transferFromText(fromHistory, c.description)
-      : withAi(c, link, !speaking ? ((await similarFor(c, facts, link)) ?? fromHistory) : fromHistory);
+    // Bills paid earlier say who the payee is, not the account: a payee known
+    // only from bills used to get nothing at all (30 Dec, HeyGen). Now the
+    // other steps still look for the account, as a guess.
+    const paidBills = fromHistory.kind === "bill";
+    const coded = paidBills ? score({ ...facts, currency: c.currency ?? null }, pastVotes.filter((v) => v.kind === "expense"), now, link, { vendorTax, accountNames: names, vendorCurrency }) : null;
+    const base = speaking && !paidBills
+      ? fromHistory
+      : coded?.kind === "expense"
+        ? coded
+        : (vendorDefault(c, facts, lineKey, link) ?? (await similarFor(c, facts, link)) ?? fromHistory);
+    let found = !speaking && looksLikeTransfer(c.description) ? transferFromBank(fromHistory, `The bank text "${c.description.trim()}" reads like a transfer between your own accounts.`) : withAi(c, link, base);
+    if (!found.kind && ownAccountTransfer(c.categoryDetailed)) found = transferFromBank(fromHistory, "The bank marks this line as a transfer between your own accounts.");
+    if (paidBills && found.kind === "expense") found = guessAfterBills(found, fromHistory);
+    // Still empty although the AI was asked: say which it was.
+    if ((!found.kind || found.kind === "bill") && aiAllowed && c.aiPick) found = { ...found, ai: c.aiPick.status === "failed" ? "failed" : "none" };
     const s = { ...(mode === "suggest" ? suggestOnly(found) : found), rules: SCORING_RULES };
     if (shownChanged(c.suggestion, s)) shown.push(shownEvent(qbConnectionId, c._id, s));
     if (s.autoCoded) {

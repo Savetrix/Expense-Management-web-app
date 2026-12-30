@@ -25,8 +25,12 @@ export interface LineSuggestion {
   checks: Record<"legibility" | "completeness" | "history", { ok: boolean; detail: string }>;
   autoCoded: boolean;
   basis: { agreeing: number; total: number; lines: number };
-  /** Which step found it: this payee's history (here or in the books), similar past items (step 3), or the AI (step 4). */
-  step?: "history" | "similar" | "ai";
+  /** Which step found it: this payee's history (here or in the books), the vendor's saved account, similar past items (step 3), or the AI (step 4). */
+  step?: "history" | "vendor_default" | "similar" | "ai";
+  /** Earlier lines for this payee paid bills: the account is a guess. */
+  paidBills?: boolean;
+  /** Why the AI shows nothing: no account fits, or it didn't answer. Absent = not asked. */
+  ai?: "none" | "failed";
   /** Step 2: the top 3 accounts, best first. Absent on lines scored before step 2. */
   picks?: SuggestionPick[];
   /** The vendor comes from the payee's link to a vendor a person picked. */
@@ -130,7 +134,7 @@ export interface Prefill {
   taxSource?: "vendor" | "similar";
   /** The hover text: the same reason the dropdown shows. */
   reason: string;
-  step: "history" | "similar" | "ai";
+  step: "history" | "vendor_default" | "similar" | "ai";
 }
 
 export interface PrefillContext {
@@ -142,6 +146,33 @@ export interface PrefillContext {
   vendorIdByName: (name: string) => string | undefined;
   /** The reason the dropdown shows for this account, history dates hidden. */
   reasonFor?: (txn: BankTransaction, glAccountId: string) => string | undefined;
+}
+
+/**
+ * The short text under a line's GL box: why it is empty, or that what it shows
+ * is only a guess (30 Dec: Saurabh couldn't tell why most lines were blank).
+ * Null when the box needs no explanation.
+ */
+export function lineNote(
+  txn: BankTransaction,
+  ctx: { mode: AutoClassification; aiPicksOn: boolean; shownGl: string | undefined; prefilled: boolean; paired: boolean; accountName: (id: string) => string | undefined },
+): string | null {
+  if (txn.status !== "review") return null;
+  const s = suggestionOf(txn);
+  if (ctx.shownGl) {
+    if (!ctx.prefilled || s?.kind !== "expense") return null;
+    if (s.paidBills) return "A guess. Earlier ones paid a bill: check Match first.";
+    return s.confidence === "low" ? "A guess: low confidence. Please check." : null;
+  }
+  if (ctx.paired) return "In Suggested transfers above.";
+  if (ctx.mode === "off") return "Suggestions are switched off.";
+  // An answer that isn't in the box (pre-filling is off, or a person cleared it) is still named.
+  const offered = codingFor(txn).offered?.glAccountId;
+  if (offered) return `Suggested: ${ctx.accountName(offered) ?? "see the list"}.`;
+  if (s?.kind === "transfer") return s.transferLabel ? `Usually a transfer to ${s.transferLabel}.` : "Looks like a transfer between your accounts.";
+  if (s?.kind === "exclude") return "Earlier ones were excluded.";
+  const ai = !ctx.aiPicksOn ? "AI picks are off." : s?.ai === "none" ? "AI found no account that fits." : s?.ai === "failed" ? "AI didn't answer. It will be asked again." : "AI hasn't looked at it yet.";
+  return `${s?.kind === "bill" ? "Earlier ones paid a bill: check Match." : "Nothing like it posted yet."} ${ai}`;
 }
 
 /** What ScanTrix fills into an untouched line's boxes, or null. */

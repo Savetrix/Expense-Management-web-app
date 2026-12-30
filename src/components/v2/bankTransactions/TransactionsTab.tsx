@@ -20,7 +20,7 @@ import { taxCodeId, taxCodeLabel } from "@/lib/quickbooks/taxCode";
 import { ConfidenceLabel } from "@/components/v2/suggestions/ConfidenceLabel";
 
 import { codingFor, isSuggestedField, isSureLine, picksFor, surePatch, type Lookups } from "./coding";
-import { aiFillReport, ownerPrefill, prefillFor, shareholderAccountIn, shownCoding, vendorNameKey, type Prefill } from "./lineCoding";
+import { aiFillReport, lineNote, ownerPrefill, prefillFor, shareholderAccountIn, shownCoding, vendorNameKey, type Prefill } from "./lineCoding";
 import type { TransferPair } from "./transferPairs";
 import type { AutoClassification } from "@/lib/suggestions/match";
 import type { FeaturesDto } from "@/store/bankFeeds/bankFeedsApi";
@@ -256,8 +256,8 @@ export function TransactionsTab({
   }, [rows, view, mode]);
   // The best suggestion shown in the boxes of untouched lines, with an AI sign (24 Nov). A line in a suggested transfer isn't filled.
   const vendorIdByName = useMemo(() => new Map(lookups.vendors.map((v) => [vendorNameKey(v.displayName), v._id])), [lookups.vendors]);
+  const paired = useMemo(() => new Set(pairs.flatMap((p) => [p.out.id, p.in.id])), [pairs]);
   const prefills = useMemo(() => {
-    const paired = new Set(pairs.flatMap((p) => [p.out.id, p.in.id]));
     const ctx = {
       mode,
       enabled: features.aiPrefill,
@@ -271,7 +271,7 @@ export function TransactionsTab({
         .filter((t) => !paired.has(t.id))
         .map((t) => [t.id, prefillFor(t, ctx) ?? (features.aiPrefill ? ownerPrefill(t, { ownerName, shareholderAccount, touched: !!(t.categoryId || t.customerId || t.vendorId) }) : null)]),
     );
-  }, [rows, pairs, mode, features.aiPrefill, lookups, vendorIdByName, ledgerNameById, ledger.accounts, ownerName]);
+  }, [rows, paired, mode, features.aiPrefill, lookups, vendorIdByName, ledgerNameById, ledger.accounts, ownerName]);
   const prefillOf = (t: BankTransaction) => prefills.get(t.id) ?? null;
   const sureIds = useMemo(() => new Set(sureLines.map((t) => t.id)), [sureLines]);
   // One list: the lines ScanTrix picked first, lightly highlighted, then the rest (Saurabh, 13 Nov).
@@ -582,7 +582,6 @@ export function TransactionsTab({
             ariaLabel={`GL account or match for ${t.description}`}
             value={shown.glAccountId ?? ""}
             tone={glAi ? "suggested" : fieldTone(t)}
-            // Why a box is empty (#54): an unexplained blank looked like a fault.
             title={
               shown.glAccountId
                   ? (c.reason ?? undefined)
@@ -596,13 +595,20 @@ export function TransactionsTab({
             footerAction={refreshAction}
           />
         );
-        return glAi && pre ? (
-          <div className="relative">
-            {glBox}
-            <AiSign reason={pre.reason} />
-          </div>
-        ) : (
-          glBox
+        // Why a box is empty, or that it holds a guess, on the line itself (30 Dec; on hover only, nobody saw it).
+        const note = lineNote(t, { mode, aiPicksOn, shownGl: shown.glAccountId, prefilled: glAi, paired: paired.has(t.id), accountName: glName });
+        return (
+          <>
+            {glAi && pre ? (
+              <div className="relative">
+                {glBox}
+                <AiSign reason={pre.reason} />
+              </div>
+            ) : (
+              glBox
+            )}
+            {note && <span className="mt-[var(--space-xs)] block whitespace-normal text-caption text-content-secondary">{note}</span>}
+          </>
         );
       },
     },
