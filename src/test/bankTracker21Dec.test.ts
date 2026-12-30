@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { tabOf } from "../components/v2/bankTransactions/listView";
-import { dialogCandidates, findStrongSuggestions, payWords, withLedgerInvoices } from "../components/v2/bankTransactions/matching";
+import { dialogCandidates, findStrongSuggestions, matchTitle, withLedgerInvoices } from "../components/v2/bankTransactions/matching";
 import { ownerPrefill, shareholderAccountIn } from "../components/v2/bankTransactions/lineCoding";
 import { buildXeroRequest } from "../lib/bankFeeds/ledger/xero";
 import type { BankTransaction } from "../components/v2/bankTransactions/types";
@@ -56,13 +56,11 @@ describe("#48: a match QuickBooks refused stays in To review", () => {
   });
 });
 
-describe("#3: the match button says it pays the bill", () => {
+// "Pay bill" became "Match" on 28 Dec (it read as if ScanTrix makes a payment); the tooltip still says what happens.
+describe("#3: the Match tooltip says what is recorded", () => {
   it("names the bill and the accounting software", () => {
-    assert.deepEqual(payWords({ number: "0000499102", vendor: "Hydro One" }, "QuickBooks", true), {
-      label: "Pay bill",
-      title: "Records this payment against bill #0000499102 in QuickBooks",
-    });
-    assert.equal(payWords({ number: "", vendor: "Hydro One" }, "Xero", false).label, "Match");
+    assert.equal(matchTitle({ number: "0000499102", vendor: "Hydro One" }, "QuickBooks", true), "Matches this line to bill #0000499102 and records the payment on it in QuickBooks");
+    assert.match(matchTitle({ number: "", vendor: "Hydro One" }, "Xero", false), /the Hydro One bill; the payment is recorded in Xero when you send it/);
   });
 });
 
@@ -107,7 +105,7 @@ describe("#55/#56: money in pays a customer invoice", () => {
     const recent = withLedgerInvoices([], open.slice(0, 1));
     const [s1] = findStrongSuggestions([deposit], recent);
     assert.equal(s1?.invoice.number, "1042");
-    assert.equal(payWords(s1.invoice, "QuickBooks", true).label, "Record payment");
+    assert.match(matchTitle(s1.invoice, "QuickBooks", true), /invoice #1042 and records the payment/);
     const twin = withLedgerInvoices([], [open[0], { ...open[0], invoiceId: "203", number: "1044" }]);
     assert.equal(findStrongSuggestions([deposit], twin).length, 0);
     assert.equal(findStrongSuggestions([{ ...deposit, amount: 2519.99 } as BankTransaction], recent).length, 0, "a different amount is never suggested");

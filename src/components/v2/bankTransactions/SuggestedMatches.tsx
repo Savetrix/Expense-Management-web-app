@@ -2,23 +2,24 @@
 
 import { AlertTriangle, Paperclip, Sparkles } from "lucide-react";
 import Link from "next/link";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/Button";
+import { Spinner } from "@/components/ui/Spinner";
 import { DataTable } from "@/components/v2/ui";
 import type { DataTableColumn } from "@/components/v2/ui";
 import { taxCodeLabel } from "@/lib/quickbooks/taxCode";
 
 import type { Lookups } from "./coding";
 import { formatAmount } from "./format";
-import { payWords, type StrongSuggestion } from "./matching";
+import { matchTitle, type StrongSuggestion } from "./matching";
 
 /**
  * Column widths shared with the lines table below (TransactionsTab), so a
  * suggested match lines up with the same Date / Description / Amount / Vendor /
- * GL account / Tax columns. "select" is the lines table's checkbox column.
+ * GL account / Tax columns. Both tables start with DataTable's tick box column.
  */
 export const LINE_COLUMN_WIDTH = {
-  select: "2.5rem",
   date: "96px",
   description: "22%",
   amount: "104px",
@@ -43,51 +44,39 @@ interface SuggestedMatchesProps {
   suggestions: StrongSuggestion[];
   lookups: Lookups;
   providerName: string;
-  /** True when Accept also sends the payment to QuickBooks/Xero. */
+  /** True when Match also records the payment in QuickBooks/Xero. */
   sends: boolean;
-  onAccept: (s: StrongSuggestion) => void;
+  /** One row's own button, or the ticked rows / all of them from the button on top. */
+  onMatch: (picked: StrongSuggestion[]) => void;
   onDismiss: (txnId: string) => void;
-  onAcceptAll: () => void;
-  /** "Bill not in QuickBooks yet": post the ScanTrix bill, then pay it with the line (absent when switched off). */
-  onPostBillAndPay?: (s: StrongSuggestion) => void;
+  /** "Bill not in QuickBooks yet": Match may post the ScanTrix bill first (off when the feature is switched off). */
+  postsBills: boolean;
+  /** Why a ScanTrix bill can't be posted yet, or null when it can. */
   billWaiting?: (invoiceId: string) => string | null;
+  /** Lines being matched now: their buttons are off, so a second click does nothing. */
+  busyIds: ReadonlySet<string>;
+  /** Why a line couldn't be matched, by line id. */
+  errors: ReadonlyMap<string, string>;
 }
 
 /**
- * Box above the "To review" list: bank lines whose best bill matches on amount,
- * date and vendor. Each one shows the same details as a line below — the bill's
- * vendor, GL account and tax code — so the person sees where the money goes.
+ * Box above the "To review" list: bank lines whose best bill or customer
+ * invoice matches on amount, date and name. Each one shows the same details as
+ * a line below, so the person sees where the money goes.
  */
-export function SuggestedMatches({
-  suggestions,
-  lookups,
-  providerName,
-  sends,
-  onAccept,
-  onDismiss,
-  onAcceptAll,
-  onPostBillAndPay,
-  billWaiting,
-}: SuggestedMatchesProps) {
+export function SuggestedMatches({ suggestions, lookups, providerName, sends, onMatch, onDismiss, postsBills, billWaiting, busyIds, errors }: SuggestedMatchesProps) {
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   if (suggestions.length === 0) return null;
-  const n = suggestions.length;
-  // Only what can really be paid now: a bill not in QuickBooks/Xero yet is posted from its own row (23 Dec).
-  const payable = sends ? suggestions.filter((s) => s.invoice.billId).length : n;
+  /** The bill isn't in QuickBooks/Xero yet and ScanTrix posts it first. */
+  const postsFirst = (s: StrongSuggestion) => sends && !s.invoice.billId && postsBills;
+  const waiting = (s: StrongSuggestion) => (postsFirst(s) ? (billWaiting?.(s.invoice.id) ?? null) : null);
+  const canMatch = (s: StrongSuggestion) => !waiting(s) && !busyIds.has(s.txn.id);
+  const matchable = suggestions.filter(canMatch);
+  // A ticked row that has gone (matched, or hidden by the filters) no longer counts.
+  const picked = matchable.filter((s) => ticked.has(s.txn.id));
+  const working = suggestions.some((s) => busyIds.has(s.txn.id));
 
   const columns: DataTableColumn<StrongSuggestion>[] = [
-    {
-      key: "select",
-      header: "",
-      width: LINE_COLUMN_WIDTH.select,
-      render: () => (
-        <Sparkles
-          size={14}
-          strokeWidth={2.25}
-          className="text-accent"
-          aria-hidden
-        />
-      ),
-    },
     {
       key: "date",
       header: "Date",
@@ -106,6 +95,12 @@ export function SuggestedMatches({
           <span className="block truncate text-content-secondary">
             {s.txn.accountName || "—"}
           </span>
+          {errors.has(s.txn.id) && (
+            <span role="alert" className="flex items-start gap-0.5 font-semibold text-status-danger-text">
+              <AlertTriangle size={12} strokeWidth={2.25} className="mt-0.5 shrink-0" />
+              <span className="whitespace-normal break-words">Not matched: {errors.get(s.txn.id)}</span>
+            </span>
+          )}
         </>
       ),
     },
@@ -115,7 +110,7 @@ export function SuggestedMatches({
       width: LINE_COLUMN_WIDTH.amount,
       align: "right",
       render: (s) => (
-        <span className="font-semibold text-status-danger-text">
+        <span className={`font-semibold ${s.txn.amount < 0 ? "text-status-danger-text" : "text-status-success-text"}`}>
           {formatAmount(s.txn.amount)}
         </span>
       ),
@@ -137,8 +132,8 @@ export function SuggestedMatches({
         // Customer payments read differently from bill payments (#56, 21 Dec).
         const bill =
           s.invoice.kind === "invoice"
-            ? `Customer payment · invoice${s.invoice.number ? ` #${s.invoice.number}` : ""} · ${s.invoice.date}`
-            : `Pays bill${s.invoice.number ? ` #${s.invoice.number}` : ""} · ${s.invoice.date}`;
+            ? `Customer invoice${s.invoice.number ? ` #${s.invoice.number}` : ""} · ${s.invoice.date}`
+            : `Bill${s.invoice.number ? ` #${s.invoice.number}` : ""} · ${s.invoice.date}`;
         return (
           <>
             <span className="block truncate">{gl || "—"}</span>
@@ -152,7 +147,7 @@ export function SuggestedMatches({
             ) : (
               <span
                 className="flex items-center gap-0.5 truncate font-semibold text-status-warning-text"
-                title={`Post the bill to ${providerName} first; until then this payment can't be sent.`}
+                title={`The bill has to be in ${providerName} before this line can be matched to it there.`}
               >
                 <AlertTriangle
                   size={12}
@@ -208,50 +203,37 @@ export function SuggestedMatches({
       header: "",
       width: LINE_COLUMN_WIDTH.actions,
       align: "right",
-      render: (s) => {
-        const sendsThis = sends && Boolean(s.invoice.billId);
-        return (
-          <span className="inline-flex items-center gap-[var(--space-sm)]">
-            {sends &&
-            !s.invoice.billId &&
-            onPostBillAndPay &&
-            billWaiting?.(s.invoice.id) ? (
-              <Link
-                href={`/invoices/${s.invoice.id}`}
-                className="text-caption font-semibold text-accent hover:underline"
-                title={billWaiting(s.invoice.id) ?? undefined}
-              >
-                Bill waiting in ScanTrix
-              </Link>
-            ) : sends && !s.invoice.billId && onPostBillAndPay ? (
-              <button
-                type="button"
-                className={ROW_PRIMARY}
-                onClick={() => onPostBillAndPay(s)}
-                title={`Post this bill to ${providerName}, then pay it with this bank line`}
-              >
-                Post bill &amp; pay
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={ROW_PRIMARY}
-                onClick={() => onAccept(s)}
-                title={payWords(s.invoice, providerName, sendsThis).title}
-              >
-                {payWords(s.invoice, providerName, sendsThis).label}
-              </button>
-            )}
+      render: (s) => (
+        <span className="inline-flex items-center gap-[var(--space-sm)]">
+          {waiting(s) ? (
+            <Link
+              href={`/invoices/${s.invoice.id}`}
+              className="text-caption font-semibold text-accent hover:underline"
+              title={waiting(s) ?? undefined}
+            >
+              Bill waiting in ScanTrix
+            </Link>
+          ) : (
             <button
               type="button"
-              className={ROW_BTN}
-              onClick={() => onDismiss(s.txn.id)}
+              className={ROW_PRIMARY}
+              disabled={busyIds.has(s.txn.id)}
+              onClick={() => onMatch([s])}
+              title={
+                postsFirst(s)
+                  ? `Posts this bill to ${providerName}, then matches this bank line to it`
+                  : matchTitle(s.invoice, providerName, sends && Boolean(s.invoice.billId))
+              }
             >
-              Not this
+              {busyIds.has(s.txn.id) && <Spinner size="sm" />}
+              {postsFirst(s) ? "Post bill & match" : "Match"}
             </button>
-          </span>
-        );
-      },
+          )}
+          <button type="button" className={ROW_BTN} disabled={busyIds.has(s.txn.id)} onClick={() => onDismiss(s.txn.id)}>
+            Not this
+          </button>
+        </span>
+      ),
     },
   ];
 
@@ -264,18 +246,18 @@ export function SuggestedMatches({
         <div>
           <h3 className="flex items-center gap-[var(--space-xs)] text-body-sm font-bold text-content-primary">
             <Sparkles size={16} strokeWidth={2.25} />
-            Suggested matches ({n})
+            Suggested matches ({suggestions.length})
           </h3>
           <p className="text-caption text-content-secondary">
-            Same amount, within 7 days, same vendor.{" "}
+            Same amount, within 7 days, same name.{" "}
             {sends
-              ? `Pay bill records the payment against that bill in ${providerName} straight away.`
-              : `Match links the line to the bill; send it to ${providerName} from Matched.`}
+              ? `Match records the payment on that bill or invoice in ${providerName} straight away.`
+              : `Match links the line to the bill or invoice; send it to ${providerName} from Matched.`}
           </p>
         </div>
-        {payable > 0 && (
-          <Button size="sm" onClick={onAcceptAll}>
-            {sends ? `Pay all ${payable} bill${payable === 1 ? "" : "s"}` : `Match all ${n}`}
+        {matchable.length > 0 && (
+          <Button size="sm" disabled={working} onClick={() => onMatch(picked.length > 0 ? picked : matchable)}>
+            {picked.length > 0 ? `Match ${picked.length} selected` : `Match all ${matchable.length}`}
           </Button>
         )}
       </div>
@@ -286,6 +268,16 @@ export function SuggestedMatches({
         bordered={false}
         // No inner scroll: "Suggested matches (8)" showed five rows (23 Dec). The count is the rows.
         minWidthClassName={LINE_TABLE_MIN_WIDTH}
+        selectedKeys={new Set(picked.map((s) => s.txn.id))}
+        isRowSelectable={canMatch}
+        onToggleRow={(s) =>
+          setTicked((prev) => {
+            const next = new Set(prev);
+            if (!next.delete(s.txn.id)) next.add(s.txn.id);
+            return next;
+          })
+        }
+        onToggleAll={(checked) => setTicked(new Set(checked ? matchable.map((s) => s.txn.id) : []))}
       />
     </section>
   );

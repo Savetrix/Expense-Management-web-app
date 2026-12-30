@@ -46,6 +46,7 @@ import type { BankAccount, BankTransaction, BankTxnStatus, CustomersStatus, Invo
 // line. The detail dialog (click the description) holds everything else.
 
 interface TransactionsTabProps {
+  /** The lines of the account picked on the cards above (accountFilter.ts), or every line. */
   txns: BankTransaction[];
   providerName: string;
   onImportFile: () => void;
@@ -60,8 +61,11 @@ interface TransactionsTabProps {
   onBulkUpdate: (ids: string[], patch: Partial<BankTransaction>) => void;
   /** Posts lines: saves each as ready and sends it to QuickBooks/Xero when it can. */
   onPost: (items: { txn: BankTransaction; patch: Partial<BankTransaction> }[]) => void;
-  /** Accepts suggested matches; the parent also sends them when it can. */
+  /** Matches suggested lines (after its question); the parent posts a bill first when needed and sends the payments when it can. */
   onAcceptMatches: (picked: StrongSuggestion[]) => void;
+  /** Lines being matched now, and why the last try failed, by line id. */
+  matchingIds?: ReadonlySet<string>;
+  matchErrors?: ReadonlyMap<string, string>;
   /** "Not this" on a line ScanTrix found already entered in QuickBooks/Xero. */
   onUnlinkFound?: (id: string) => void;
   lookups: Lookups;
@@ -88,8 +92,6 @@ interface TransactionsTabProps {
   pairs: TransferPair[];
   onPostPair: (pair: TransferPair) => void;
   onRefusePair: (pair: TransferPair) => void;
-  /** "Bill not in QuickBooks yet": post the ScanTrix bill, then pay it with this line. */
-  onPostBillAndPay?: (s: StrongSuggestion) => void;
   /** Why a ScanTrix bill can't be posted yet ("Bill waiting in ScanTrix"), or null when it can. */
   billWaiting?: (invoiceId: string) => string | null;
   /** Money in: the Payee box lists customers (#56, 21 Dec). */
@@ -154,7 +156,8 @@ export function TransactionsTab({
   pairs,
   onPostPair,
   onRefusePair,
-  onPostBillAndPay,
+  matchingIds = new Set(),
+  matchErrors = new Map(),
   billWaiting,
   customers = [],
   customersStatus = { state: "ready" },
@@ -166,14 +169,12 @@ export function TransactionsTab({
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [view, setView] = useState<ListTab>("review");
   const [search, setSearch] = useState("");
-  const [account, setAccount] = useState("");
   // QuickBooks-style periods, or Custom from–to dates; applies to every tab.
   const [period, setPeriod] = useState<DatePeriod>("all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const lastClicked = useRef<string | null>(null);
-  // An invoice picked in the GL account / Match box, until Record payment (not saved: shortcut, lost on reload; save it on the line if people ask).
   const [adding, setAdding] = useState<{ txnId: string; kind: "vendor" | "gl"; name: string } | null>(null);
   const [requesting, setRequesting] = useState<BankTransaction[] | null>(null);
   const [emailing, setEmailing] = useState(false);
@@ -218,12 +219,12 @@ export function TransactionsTab({
   const invoiceById = useMemo(() => new Map(invoices.map((i) => [i.id, i])), [invoices]);
 
   const bounds = dateBounds(period, { from, to }, localToday());
-  // Every count and suggestion on the page follows the account and date filters (#2, #34, 21 Dec):
+  // Every count and suggestion on the page follows the account cards and the date filter (#2, #34, 21 Dec):
   // with Wise CAD picked, the tabs, suggested matches, transfers and the "sure" group show Wise CAD only.
   const filtered = useMemo(
-    () => txns.filter((t) => (!account || t.accountName === account) && inDates(t.date, bounds)),
+    () => txns.filter((t) => inDates(t.date, bounds)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [txns, account, bounds?.from, bounds?.to],
+    [txns, bounds?.from, bounds?.to],
   );
   const counts = useMemo(() => {
     const by = (tab: ListTab) => filtered.filter((t) => tabOf(t) === tab).length;
@@ -237,7 +238,6 @@ export function TransactionsTab({
     const ids = new Set(filtered.map((t) => t.id));
     return pairs.filter((p) => ids.has(p.out.id) || ids.has(p.in.id));
   }, [pairs, filtered]);
-  const accountNames = useMemo(() => Array.from(new Set(txns.map((t) => t.accountName).filter(Boolean))).sort(), [txns]);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -311,19 +311,24 @@ export function TransactionsTab({
   // Post and Accept also send to QuickBooks/Xero (Saurabh, 11 Nov: "nothing in
   // between"), when sending works now; a match also needs its bill there.
   const sendsNow = Boolean(onSend) && !blocked;
-  const acceptAll = async () => {
-    // "Pay all" pays only what it can: a bill not in QuickBooks/Xero yet keeps its own "Post bill & pay" (23 Dec).
-    const list = sendsNow ? suggestions.filter((s) => s.invoice.billId) : suggestions;
+  // One line already in the books goes straight through; several, or a bill to post first, are asked about once.
+  const matchPicked = async (list: StrongSuggestion[]) => {
     const n = list.length;
-    if (n === 0) return;
-    const ok = await confirmDialog({
-      title: sendsNow ? `Pay ${n} bill${n === 1 ? "" : "s"} in ${providerName}?` : `Match ${n} line${n === 1 ? "" : "s"} to their bills?`,
-      message: sendsNow
-        ? `Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days, and the payment is sent to ${providerName} on that bill. A sent line can only be changed in ${providerName}.`
-        : "Each bank line is matched to the bill from the same vendor with the same amount, dated within 7 days. You can still change a match afterwards.",
-      confirmLabel: sendsNow ? `Pay all ${n} bill${n === 1 ? "" : "s"}` : `Match all ${n}`,
-    });
-    if (!ok) return;
+    const bills = sendsNow && features.autoMatch ? list.filter((s) => !s.invoice.billId) : [];
+    if (n > 1 || bills.length > 0) {
+      const one = n === 1 ? list[0].invoice : null;
+      const ok = await confirmDialog({
+        title: one ? "Post the bill and match it?" : `Match ${n} lines?`,
+        message: one
+          ? `ScanTrix posts ${one.vendor}${one.number ? ` #${one.number}` : ""} to ${providerName} as a bill, then matches this bank line to it as its payment: one bill and one payment.`
+          : sendsNow
+            ? `Each line is matched to the bill or invoice shown on its row, and the payment is recorded on it in ${providerName}.${bills.length > 0 ? ` ${bills.length} of the bills ${bills.length === 1 ? "is" : "are"} posted to ${providerName} first.` : ""} A sent line can only be changed in ${providerName}.`
+            : "Each line is matched to the bill or invoice shown on its row. You can still change a match afterwards.",
+        confirmLabel: one ? "Post bill & match" : `Match ${n}`,
+        cancelLabel: "Go back",
+      });
+      if (!ok) return;
+    }
     onAcceptMatches(list);
   };
 
@@ -874,14 +879,6 @@ export function TransactionsTab({
             onChange={(v) => setView(v as ListTab)}
           />
           <SearchInput value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search transactions…" widthClassName="w-full lg:w-72" />
-          <SelectDropdown uiSize="sm" aria-label="Account" value={account} onChange={(e) => setAccount(e.target.value)}>
-            <option value="">All accounts</option>
-            {accountNames.map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </SelectDropdown>
           <SelectDropdown uiSize="sm" aria-label="Dates" value={period} onChange={(e) => setPeriod(e.target.value as DatePeriod)}>
             {(Object.keys(PERIOD_LABEL) as DatePeriod[]).map((p) => (
               <option key={p} value={p}>
@@ -1018,11 +1015,12 @@ export function TransactionsTab({
           lookups={lookups}
           providerName={providerName}
           sends={sendsNow}
-          onAccept={(s) => onAcceptMatches([s])}
+          onMatch={(picked) => void matchPicked(picked)}
           onDismiss={(id) => setDismissed((prev) => new Set(prev).add(id))}
-          onAcceptAll={acceptAll}
-          onPostBillAndPay={features.autoMatch ? onPostBillAndPay : undefined}
+          postsBills={features.autoMatch}
           billWaiting={billWaiting}
+          busyIds={matchingIds}
+          errors={matchErrors}
         />
       )}
 

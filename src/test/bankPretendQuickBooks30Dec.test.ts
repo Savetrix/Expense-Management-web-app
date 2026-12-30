@@ -150,4 +150,22 @@ describe("30 Dec, against a pretend QuickBooks", { skip: URL ? false : "BANK_TES
       assert.match(r.ok ? "" : r.error, /already matched to another bank line/);
     });
   });
+
+  describe("item 3: several suggested matches at once", () => {
+    it("one that fails keeps its own reason; the others are matched, each paid once", async () => {
+      const ids: string[] = [];
+      for (const [i, account] of ["Wise CAD", "New account", "Wise CAD"].entries()) {
+        qb.add("Bill", { Id: `60${i}`, DocNumber: `B-${i}`, VendorRef: { value: "57", name: "Hydro One" }, TxnDate: "2026-12-10", CurrencyRef: { value: "CAD" }, TotalAmt: 50 + i, Balance: 50 + i });
+        const id = await line(account, -(50 + i), "2026-12-10");
+        await set(id, { status: "matched", matchedInvoiceId: `ledger:60${i}:57` });
+        ids.push(id);
+      }
+      const answers = (await Promise.all([send(...ids), send(...ids)])).flat();
+      assert.match(answers.find((r) => r.id === ids[1])?.error ?? "", /Choose which bank account in QuickBooks "New account" posts to/);
+      assert.deepEqual(qb.tables.Bill.filter((b) => b.Id !== "501").map((b) => b.Balance), [0, 51, 0]);
+      assert.equal(qb.tables.BillPayment.length, 2);
+      const lines = await listTransactions(db, QB);
+      assert.deepEqual(ids.map((id) => lines.find((t) => t.id === id)?.postingStatus), ["posted", "failed", "posted"]);
+    });
+  });
 });

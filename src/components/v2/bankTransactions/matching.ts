@@ -275,20 +275,13 @@ export function findStrongSuggestions(txns: BankTransaction[], candidates: Invoi
 }
 
 /**
- * What the button on a suggested match does, in words (#3, 21 Dec: "Accept &
- * send" didn't say it pays the bill in QuickBooks).
+ * What Match does, for the button's tooltip. The button always says "Match":
+ * "Pay bill" read as if ScanTrix was about to make a payment (Saurabh, 28 Dec).
  */
-export function payWords(c: Pick<InvoiceCandidate, "number" | "vendor" | "kind">, providerName: string, sends: boolean): { label: string; title: string } {
-  if (c.kind === "invoice") {
-    const invoice = c.number ? `invoice #${c.number}` : `the ${c.vendor} invoice`;
-    return sends
-      ? { label: "Record payment", title: `Records this customer payment against ${invoice} in ${providerName}` }
-      : { label: "Match", title: `Matches this line to ${invoice}; the payment is recorded in ${providerName} when you send it from Matched` };
-  }
-  const bill = c.number ? `bill #${c.number}` : `the ${c.vendor} bill`;
-  return sends
-    ? { label: "Pay bill", title: `Records this payment against ${bill} in ${providerName}` }
-    : { label: "Match", title: `Matches this line to ${bill}; it is paid in ${providerName} when you send it from Matched` };
+export function matchTitle(c: Pick<InvoiceCandidate, "number" | "vendor" | "kind">, providerName: string, sends: boolean): string {
+  const doc = c.kind === "invoice" ? "invoice" : "bill";
+  const which = c.number ? `${doc} #${c.number}` : `the ${c.vendor} ${doc}`;
+  return sends ? `Matches this line to ${which} and records the payment on it in ${providerName}` : `Matches this line to ${which}; the payment is recorded in ${providerName} when you send it`;
 }
 
 /** Link into the paperwork-request wizard, pre-filled from a money-out bank line. */
