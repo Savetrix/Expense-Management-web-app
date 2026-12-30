@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { Filter } from "mongodb";
 
 import type { Db } from "./db";
-import { matchParts, parseLedgerInvoiceRef } from "./ledger/types";
+import { parseLedgerInvoiceRef } from "./ledger/types";
 import type { FoundEntry, TxnDoc, TxnStatus } from "./schema";
 import { logEvent } from "./store";
 import { linkPayeeToVendor, payeeKey } from "./suggest";
@@ -68,10 +68,11 @@ const foundView = (e: FoundEntry): FoundEntryView => ({ key: e.key, label: e.lab
 /**
  * The To review tab on the server (listView.ts tabOf in the browser): lines to
  * decide, decided lines not in the books yet, and a match the accounting
- * software refused (#48, 21 Dec: it stays here with the reason, never in Matched).
+ * software refused (#48, 21 Dec: it stays here with the reason, never in
+ * Matched), also once its error was cleared by a new mapping (30 Dec).
  */
 export const TO_REVIEW_FILTER = {
-  $or: [{ status: "review" as const }, { status: "ready" as const, postingStatus: { $nin: ["posted" as const, "processing" as const] } }, { status: "matched" as const, postingStatus: "failed" as const }],
+  $or: [{ status: "review" as const }, { status: "ready" as const, postingStatus: { $nin: ["posted" as const, "processing" as const] } }, { status: "matched" as const, postingStatus: "failed" as const }, { status: "matched" as const, postingStatus: null, "posting.error": { $type: "string" as const } }],
 };
 
 export function toView(r: TxnDoc): BankTransactionView {
@@ -287,18 +288,12 @@ export async function decide(
     if (exists === 0) return { ok: false, status: 400, error: "Unknown account." };
   }
   if (next.status === "matched" && next.matchedInvoiceId) {
-    // One bank line per bill or invoice: one already matched to another line is not offered twice.
-    const invoiceMatch = next.matchedInvoiceId.startsWith("ledgerinv:");
-    const others = await db.txns
-      .find(
-        { qbConnectionId: args.qbConnectionId, matchedInvoiceId: invoiceMatch ? { $regex: "^ledgerinv:" } : next.matchedInvoiceId, _id: { $ne: args.id }, status: "matched", removedAt: null },
-        { projection: { matchedInvoiceId: 1 } },
-      )
-      .toArray();
-    const mine = new Set(matchParts(next.matchedInvoiceId));
-    if (others.some((o) => matchParts(o.matchedInvoiceId ?? "").some((p) => mine.has(p)))) {
-      return { ok: false, status: 409, error: invoiceMatch ? "That invoice is already matched to another bank line." : "That bill is already matched to another bank line." };
-    }
+    // One bank line per bill. A customer invoice may be paid by several (30 Dec);
+    // posting.ts never lets them pay more than is still owed.
+    const taken = next.matchedInvoiceId.startsWith("ledgerinv:")
+      ? null
+      : await db.txns.findOne({ qbConnectionId: args.qbConnectionId, matchedInvoiceId: next.matchedInvoiceId, _id: { $ne: args.id }, status: "matched", removedAt: null }, { projection: { _id: 1 } });
+    if (taken) return { ok: false, status: 409, error: "That bill is already matched to another bank line." };
   }
 
   const set: Partial<TxnDoc> = {};
@@ -312,6 +307,9 @@ export async function decide(
     after[key] = value;
   }
   if (Object.keys(set).length === 0) return { ok: true, txn: toView(current) };
+  // Back in To review, a refused send is over: left as "failed" the line never got a suggestion again (30 Dec).
+  // The posting record stays, so the next send gets a new key; a send with no clear answer keeps its state.
+  if (next.status === "review" && current.postingStatus === "failed" && !current.posting?.uncertain) set.postingStatus = null;
   const updated = await db.txns.findOneAndUpdate(
     { _id: args.id, qbConnectionId: args.qbConnectionId, version: current.version },
     { $set: { ...set, ...decidedFields(current, set, args.userId) }, $inc: { version: 1 } },

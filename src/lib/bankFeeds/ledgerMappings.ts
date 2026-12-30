@@ -3,6 +3,8 @@
 // (AccountDoc); any other account — a CSV import, or the other side of a
 // transfer typed by hand — is mapped by its name (LedgerMappingDoc).
 import type { Db } from "./db";
+import type { TxnDoc } from "./schema";
+import { logEvent } from "./store";
 import { accountLabel } from "./sync";
 
 export interface MappedAccount {
@@ -62,6 +64,44 @@ export async function setNamedMapping(db: Db, args: { qbConnectionId: string; ac
     },
     { upsert: true },
   );
+}
+
+/** posting.ts refusals that a better mapping puts right. The first two say no account was chosen at all. */
+const NOT_MAPPED = /^Choose which (?:bank )?account in /;
+const WRONG_ACCOUNT =
+  /^Choose which (?:bank )?account in |isn't a bank or card account in .+ any more\. Map |^This line is in [A-Z]{3}, but ".+" in .+ is in [A-Z]{3}\. Map |^Both sides of this transfer map to the same account|allows only one foreign currency on an entry|^A customer payment can't go into a card account/;
+
+/**
+ * Takes the old error off lines whose account is mapped now (Saurabh, 28 Dec:
+ * "Choose which bank account…" stayed after he had chosen it). `saved` is the
+ * account just mapped: every mapping error on its lines goes. Without it, only
+ * lines that had no account chosen, and have one now. Nothing is sent and the
+ * decision stays: the person still presses the button. The posting record stays
+ * too, so the next send gets a new key. A send with no clear answer is left alone.
+ */
+export async function clearMappingErrors(db: Db, args: { qbConnectionId: string; saved?: { accountId?: string; label?: string }; userId: string }): Promise<number> {
+  const { qbConnectionId, saved } = args;
+  const failed = await db.txns
+    .find({ qbConnectionId, removedAt: null, postingStatus: "failed", "posting.uncertain": { $ne: true }, "posting.error": { $regex: (saved ? WRONG_ACCOUNT : NOT_MAPPED).source } })
+    .toArray();
+  if (failed.length === 0) return 0;
+  const plaid = await plaidLabels(db, qbConnectionId);
+  const keyOfRef = (accountId: string | null | undefined, label: string | null | undefined) => {
+    const l = label?.trim().toLowerCase() ?? "";
+    return accountId ?? plaid.get(l) ?? l;
+  };
+  const savedKey = saved ? keyOfRef(saved.accountId, saved.label) : null;
+  const sides = (t: TxnDoc) => [{ accountId: t.accountId, label: t.accountLabel }, ...(t.status === "transfer" ? [{ accountId: t.transferAccountId, label: t.transferLabel }] : [])];
+  let cleared = 0;
+  for (const t of failed) {
+    const fixed = savedKey ? sides(t).some((s) => keyOfRef(s.accountId, s.label) === savedKey) : (await Promise.all(sides(t).map((s) => ledgerAccountFor(db, qbConnectionId, s)))).every(Boolean);
+    if (!fixed) continue;
+    const r = await db.txns.updateOne({ _id: t._id, qbConnectionId, version: t.version, postingStatus: "failed" }, { $set: { postingStatus: null, updatedAt: new Date() }, $inc: { version: 1 } });
+    if (r.modifiedCount === 0) continue;
+    cleared += 1;
+    await logEvent(db, { qbConnectionId, transactionId: t._id, actor: args.userId, action: "bank.mapping_error_cleared", detail: { error: t.posting?.error ?? null } });
+  }
+  return cleared;
 }
 
 /** Imported-file accounts and hand-typed transfer accounts, with their mappings. */

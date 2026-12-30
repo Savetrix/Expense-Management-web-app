@@ -19,7 +19,8 @@ export async function ledgerFetch(url: string, init: RequestInit, attempt = 0): 
     res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS), cache: "no-store" });
   } catch (error) {
     // No answer: the entry may or may not exist. The caller keeps the same key.
-    throw new LedgerError(`The accounting software didn't answer (${(error as Error).name}). Try again.`, "unknown", "unavailable");
+    console.error("[bank] ledger call", (error as Error).name);
+    throw new LedgerError("The accounting software didn't answer. Try again.", "unknown", "unavailable");
   }
   if (res.status === 429 && attempt < MAX_RETRIES) {
     const seconds = Number(res.headers.get("Retry-After"));

@@ -45,7 +45,7 @@ const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const TAB_FILTERS: Record<string, Record<string, unknown>> = {
   to_review: TO_REVIEW_FILTER,
   posted: { postingStatus: "posted", status: { $in: ["ready", "review"] } },
-  matched: { status: "matched", postingStatus: { $ne: "failed" } },
+  matched: { status: "matched", postingStatus: { $ne: "failed" }, $nor: [{ postingStatus: null, "posting.error": { $type: "string" } }] },
   transfer: { status: "transfer" },
   excluded: { status: "excluded" },
   all: {},

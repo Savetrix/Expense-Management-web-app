@@ -39,12 +39,14 @@ import { useActiveProvider } from "@/store/quickBooks/useActiveProvider";
 import { selectActiveHomeCurrency } from "@/store/quickBooks/quickBooksSlice";
 import { requestAiPick, requestHistoryRead, requestSimilarSync } from "@/components/v2/suggestions/historyClient";
 
+import { AccountCards } from "./AccountCards";
+import { accountCards, accountKeyOf, readSavedAccount, saveAccount } from "./accountFilter";
 import { useBankLookups } from "./coding";
 import { ConnectBankModal } from "./ConnectBankModal";
 import { ConnectedAccountsTab } from "./ConnectedAccountsTab";
 import { tabOf } from "./listView";
 import { ImportFileModal } from "./ImportFileModal";
-import { closedBills, toCandidates, withLedgerBills, withLedgerInvoices, type StrongSuggestion } from "./matching";
+import { closedBills, invoicesLeft, toCandidates, withLedgerBills, withLedgerInvoices, type StrongSuggestion } from "./matching";
 import { fetchPaperwork } from "./paperworkClient";
 import { PaperworkTab } from "./PaperworkTab";
 import { TransactionModal } from "./TransactionModal";
@@ -110,6 +112,20 @@ export function BankTransactionsContentV2() {
   };
   const bankAccounts: BankAccount[] = bank.qbConnectionId === qbConnectionId ? bank.accounts : [];
   const txns: BankTransaction[] = bank.transactionsConnectionId === qbConnectionId ? bank.transactions : [];
+  // The account picked on the cards, remembered per company; one that is gone falls back to all accounts.
+  const cards = accountCards({ bankAccounts, named, chart: ledger.accounts, homeCurrency, txns });
+  const [pickedAccounts, setPickedAccounts] = useState<Record<string, string>>({});
+  const wantedAccount = qbConnectionId ? (pickedAccounts[qbConnectionId] ?? readSavedAccount(qbConnectionId)) : "";
+  const account = cards.some((c) => c.key === wantedAccount) ? wantedAccount : "";
+  const pickAccount = (key: string) => {
+    if (!qbConnectionId) return;
+    setPickedAccounts((prev) => ({ ...prev, [qbConnectionId]: key }));
+    saveAccount(qbConnectionId, key);
+  };
+  const accountTxns = useMemo(() => {
+    const keyOf = accountKeyOf(bankAccounts);
+    return account ? txns.filter((t) => keyOf(t) === account) : txns;
+  }, [txns, bankAccounts, account]);
   const [connectOpen, setConnectOpen] = useState(false);
   const [relogin, setRelogin] = useState<BankAccount | null>(null);
   const lookups = useBankLookups();
@@ -153,6 +169,8 @@ export function BankTransactionsContentV2() {
     return () => window.clearTimeout(timer);
   }, [dispatch, qbConnectionId, canPost]);
 
+  // Goes up after a payment is sent: the open bills and invoices are read again, so what is left to pay is right (30 Dec).
+  const [paidKey, setPaidKey] = useState(0);
   const sendLines = async (ids: string[]) => {
     const result = await dispatch(postBankTransactions({ ids }));
     if (!postBankTransactions.fulfilled.match(result)) {
@@ -163,6 +181,7 @@ export function BankTransactionsContentV2() {
     const { results } = result.payload;
     const sent = results.filter((r) => r.ok).length;
     const failed = results.filter((r) => !r.ok);
+    if (results.some((r) => r.transaction?.status === "matched")) setPaidKey((n) => n + 1);
     if (failed.length === 0) showToast(sent === 1 ? `Sent to ${provider.name}.` : `${sent} lines sent to ${provider.name}.`, "success");
     else showToast(`${sent > 0 ? `${sent} sent. ` : ""}${failed.length} not sent: ${failed[0].error ?? "try again"}`, sent > 0 ? "warning" : "error");
     if (failed.some((r) => r.code === "scope" || r.code === "reconnect" || r.code === "not_configured")) dispatch(fetchLedgerAccounts());
@@ -212,10 +231,12 @@ export function BankTransactionsContentV2() {
   const [ledgerBills, setLedgerBills] = useState<OpenBillDto[]>([]);
   // Money in is matched to open customer invoices (#55, 21 Dec), read alongside the bills.
   const [ledgerInvoices, setLedgerInvoices] = useState<OpenInvoiceDto[]>([]);
-  const candidates = useMemo(
+  const allCandidates = useMemo(
     () => withLedgerInvoices(withLedgerBills(toCandidates(pendingInvoices, autoPostedInvoices, manualPostedInvoices), ledgerBills), ledgerInvoices),
     [pendingInvoices, autoPostedInvoices, manualPostedInvoices, ledgerBills, ledgerInvoices],
   );
+  // Customer invoices with what is left after the lines already matched to them (30 Dec).
+  const candidates = useMemo(() => invoicesLeft(allCandidates, txns), [allCandidates, txns]);
   // The Payee box on money in lists customers (#56); a new one is added in QuickBooks/Xero.
   const [customers, setCustomers] = useState<CustomerDto[]>([]);
   // Read when the page opens, retried once by itself and then from the box. A failure is
@@ -308,7 +329,7 @@ export function BankTransactionsContentV2() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [dispatch, qbConnectionId, canPost, features.autoMatch]);
+  }, [dispatch, qbConnectionId, canPost, features.autoMatch, paidKey]);
   // Suggested transfers: one clean pair between two mapped accounts (transferPairs.ts).
   const pairs = useMemo(
     () =>
@@ -344,23 +365,28 @@ export function BankTransactionsContentV2() {
   // its version, so a teammate's newer change isn't overwritten. A line that
   // can't go yet (a match whose bill isn't in the books, sending switched off)
   // stays in To review or Matched, with the reason.
-  const saveAndSend = async (items: { txn: BankTransaction; patch: Partial<BankTransaction>; sendable: boolean }[], kind: "post" | "match") => {
+  const saveAndSend = async (items: { txn: BankTransaction; patch: Partial<BankTransaction>; sendable: boolean }[], kind: "post" | "match", onRefused?: (id: string, why: string) => void) => {
     let saved: string[];
     if (items.length === 1) {
       const [x] = items;
       const result = await dispatch(updateBankTransaction({ id: x.txn.id, patch: x.patch as BankTxnPatch, version: x.txn.version }));
       if (updateBankTransaction.rejected.match(result)) {
-        showToast(result.payload?.message ?? "Couldn't save that change.", "error");
+        const why = result.payload?.message ?? "Couldn't save that change.";
+        onRefused?.(x.txn.id, why);
+        showToast(why, "error");
         return;
       }
       saved = [x.txn.id];
     } else {
       const result = await dispatch(bulkUpdateBankTransactions({ items: items.map((x) => ({ id: x.txn.id, ...(x.patch as BankTxnPatch) })) }));
       if (!bulkUpdateBankTransactions.fulfilled.match(result)) {
-        showToast(result.payload?.message ?? "Couldn't save those changes.", "error");
+        const why = result.payload?.message ?? "Couldn't save those changes.";
+        for (const x of items) onRefused?.(x.txn.id, why);
+        showToast(why, "error");
         return;
       }
       const { updated, failed } = result.payload;
+      for (const f of failed) onRefused?.(f.id, f.error);
       if (failed.length > 0) showToast(`${failed.length} not saved: ${failed[0].error}`, "warning");
       saved = updated.map((t) => t.id);
     }
@@ -376,11 +402,6 @@ export function BankTransactionsContentV2() {
     if (held > 0) showToast(`${held} matched but not sent: post the bill to ${provider.name} first, then send it from Matched.`, "info");
     if (toSend.length > 0) await sendLines(toSend);
   };
-  const acceptMatches = (picked: StrongSuggestion[]) =>
-    saveAndSend(
-      picked.map((x) => ({ txn: x.txn, patch: { status: "matched" as const, matchedInvoiceId: x.invoice.id }, sendable: Boolean(x.invoice.billId) })),
-      "match",
-    );
   // Money in matched to one customer's invoices: saved and sent as one payment (23 Dec).
   const matchInvoices = (txn: BankTransaction, ref: string) => saveAndSend([{ txn, patch: { status: "matched", matchedInvoiceId: ref }, sendable: true }], "match");
   const postLines = (items: { txn: BankTransaction; patch: Partial<BankTransaction> }[]) =>
@@ -467,7 +488,6 @@ export function BankTransactionsContentV2() {
       showToast("Both lines stay in To review. ScanTrix won't pair them again.", "info");
     } else showToast(result.payload?.message ?? "Couldn't save that.", "error");
   };
-  // "Bill not in QuickBooks yet": post the bill as the invoice screen would, then pay it with the line (billPay.ts).
   // A bill's vendor name that is exactly one of the company's vendors counts as confirmed (billPay.ts).
   const vendorIdByName = useMemo(() => {
     const byKey = new Map<string, string | null>();
@@ -481,27 +501,53 @@ export function BankTransactionsContentV2() {
     const r = billReadiness(pendingInvoices.find((i) => i._id === invoiceId), { vendorIdByName });
     return r.ok ? null : r.reason;
   };
-  const postBillAndPay = async (s: StrongSuggestion) => {
-    const ready = billReadiness(pendingInvoices.find((i) => i._id === s.invoice.id), { vendorIdByName });
-    if (!ready.ok) {
-      showToast(`Bill waiting in ScanTrix: ${ready.reason} Open it from the paperclip to finish it.`, "info");
-      return;
+  // Match, on one suggested row or the ticked ones (30 Dec). A bill that isn't in QuickBooks/Xero yet is posted
+  // first, as the invoice screen would (billPay.ts), one at a time. A row that fails keeps its own reason; the rest go on.
+  const [matchingIds, setMatchingIds] = useState<ReadonlySet<string>>(new Set());
+  const [matchErrors, setMatchErrors] = useState<ReadonlyMap<string, string>>(new Map());
+  const matching = useRef(new Set<string>());
+  const acceptMatches = async (all: StrongSuggestion[]) => {
+    // A second click while the first still runs does nothing.
+    const picked = all.filter((s) => !matching.current.has(s.txn.id));
+    if (picked.length === 0) return;
+    const ids = picked.map((s) => s.txn.id);
+    for (const id of ids) matching.current.add(id);
+    setMatchingIds(new Set(matching.current));
+    setMatchErrors((prev) => new Map([...prev].filter(([id]) => !ids.includes(id))));
+    const refused = (id: string, why: string) => setMatchErrors((prev) => new Map(prev).set(id, why));
+    try {
+      const canSend = canPost && !ledgerBlock(ledger.reason, ledger.error, provider.name);
+      const go: { s: StrongSuggestion; inBooks: boolean }[] = [];
+      let billsPosted = 0;
+      for (const s of picked) {
+        if (s.invoice.billId || !canSend || !features.autoMatch) {
+          go.push({ s, inBooks: Boolean(s.invoice.billId) });
+          continue;
+        }
+        const ready = billReadiness(pendingInvoices.find((i) => i._id === s.invoice.id), { vendorIdByName });
+        if (!ready.ok) {
+          refused(s.txn.id, `Bill waiting in ScanTrix: ${ready.reason} Open it from the paperclip to finish it.`);
+          continue;
+        }
+        const posted = await dispatch(postInvoiceToQuickBooks(ready.payload as Parameters<typeof postInvoiceToQuickBooks>[0]));
+        if (postInvoiceToQuickBooks.fulfilled.match(posted)) {
+          billsPosted += 1;
+          go.push({ s, inBooks: true });
+        } else refused(s.txn.id, typeof posted.payload === "string" ? posted.payload : `Couldn't post the bill to ${provider.name}.`);
+      }
+      if (billsPosted > 0) dispatch(getInvoices());
+      if (go.length < picked.length) showToast(`${picked.length - go.length} not matched. The reason is on the line.`, "warning");
+      if (go.length > 0) {
+        await saveAndSend(
+          go.map(({ s, inBooks }) => ({ txn: s.txn, patch: { status: "matched" as const, matchedInvoiceId: s.invoice.id }, sendable: inBooks })),
+          "match",
+          refused,
+        );
+      }
+    } finally {
+      for (const id of ids) matching.current.delete(id);
+      setMatchingIds(new Set(matching.current));
     }
-    const ok = await confirmDialog({
-      title: `Post the bill and pay it?`,
-      message: `ScanTrix posts ${s.invoice.vendor}${s.invoice.number ? ` #${s.invoice.number}` : ""} to ${provider.name} as a bill, then sends this bank line as its payment: one bill and one payment.`,
-      confirmLabel: "Post bill & pay",
-      cancelLabel: "Go back",
-    });
-    if (!ok) return;
-    const posted = await dispatch(postInvoiceToQuickBooks(ready.payload as Parameters<typeof postInvoiceToQuickBooks>[0]));
-    if (!postInvoiceToQuickBooks.fulfilled.match(posted)) {
-      const msg = typeof posted.payload === "string" ? posted.payload : `Couldn't post the bill to ${provider.name}.`;
-      showToast(`${msg} Nothing was paid.`, "error");
-      return;
-    }
-    dispatch(getInvoices());
-    await saveAndSend([{ txn: s.txn, patch: { status: "matched", matchedInvoiceId: s.invoice.id }, sendable: true }], "match");
   };
   const linkFound = async (id: string, key: string) => {
     const result = await dispatch(linkFoundEntry({ id, key }));
@@ -515,6 +561,8 @@ export function BankTransactionsContentV2() {
   };
   const [openFocus, setOpenFocus] = useState<"match" | "transfer" | "payBill" | undefined>(undefined);
   const openTxn = txns.find((t) => t.id === openId) ?? null;
+  // The open line's own money isn't counted against the invoice it is matched to.
+  const openCandidates = openTxn ? invoicesLeft(allCandidates, txns, openTxn.id) : candidates;
   // Step 4: a line opened with no suggestion at all asks the AI once (the server
   // keeps the answer, so opening it again sends nothing).
   const askedAi = useRef(new Set<string>());
@@ -597,7 +645,7 @@ export function BankTransactionsContentV2() {
         <div className="border-b border-border bg-page p-[var(--space-md)]">
           <Tabs
             items={[
-              { value: "transactions", label: "Transactions", count: txns.filter((t) => tabOf(t) === "review").length },
+              { value: "transactions", label: "Transactions", count: accountTxns.filter((t) => tabOf(t) === "review").length },
               { value: "accounts", label: "Connected accounts", count: bankAccounts.length },
               { value: "requests", label: "Paperwork requests", ...(openRequests !== undefined ? { count: openRequests } : {}) },
             ]}
@@ -606,9 +654,10 @@ export function BankTransactionsContentV2() {
           />
         </div>
 
+        {tab === "transactions" && cards.length > 0 && <AccountCards cards={cards} value={account} onChange={pickAccount} />}
         {tab === "transactions" ? (
           <TransactionsTab
-            txns={txns}
+            txns={accountTxns}
             providerName={provider.name}
             onImportFile={() => setImportOpen(true)}
             onConnect={canConnect ? () => setConnectOpen(true) : undefined}
@@ -626,7 +675,8 @@ export function BankTransactionsContentV2() {
             pairs={pairs}
             onPostPair={(p) => void postPair(p)}
             onRefusePair={(p) => void refusePair(p)}
-            onPostBillAndPay={(x) => void postBillAndPay(x)}
+            matchingIds={matchingIds}
+            matchErrors={matchErrors}
             billWaiting={billWaiting}
             customers={customers}
             customersStatus={customersStatus}
@@ -660,6 +710,13 @@ export function BankTransactionsContentV2() {
             onRelogin={setRelogin}
             busyAccountId={bank.busyAccountId}
             onSynced={() => dispatch(fetchBankTransactions())}
+            onMapped={() => {
+              dispatch(fetchBankTransactions());
+              // Steps 3 and 4 for the lines whose old error is gone.
+              void requestSimilarSync(qbConnectionId ?? "", { afterImport: true }).then((changed) => {
+                if (changed > 0) dispatch(fetchBankTransactions());
+              });
+            }}
             ledgerAccounts={ledger.accounts}
             named={bank.qbConnectionId === qbConnectionId ? bank.named : []}
           />
@@ -712,8 +769,8 @@ export function BankTransactionsContentV2() {
         <TransactionModal
           key={`${openTxn.id}-${openFocus ?? "details"}`}
           txn={openTxn}
-          invoices={candidates}
-          closedBills={closed}
+          invoices={openCandidates}
+          closedBills={closedBills(txns, openCandidates, paidBills)}
           lookups={lookups}
           bankAccounts={bankAccounts}
           initialFocus={openFocus}

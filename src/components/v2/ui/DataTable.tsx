@@ -22,7 +22,9 @@ interface DataTableProps<T> {
   getRowKey: (row: T) => string;
   onRowClick?: (row: T) => void;
   /** Renders a leading checkbox column (dashboard's bulk-select pattern). */
-  selectedKeys?: Set<string>;
+  selectedKeys?: ReadonlySet<string>;
+  /** false: the row's box is off, and select-all leaves the row out. */
+  isRowSelectable?: (row: T) => boolean;
   /** shiftKey: the person shift-clicked, to select a range (#9, 21 Dec). */
   onToggleRow?: (row: T, shiftKey: boolean) => void;
   /** Shows a select-all box in the header. */
@@ -56,6 +58,7 @@ export function DataTable<T>({
   getRowKey,
   onRowClick,
   selectedKeys,
+  isRowSelectable = () => true,
   onToggleRow,
   onToggleAll,
   emptyState,
@@ -65,6 +68,8 @@ export function DataTable<T>({
   minWidthClassName = "",
 }: DataTableProps<T>) {
   const selectable = Boolean(selectedKeys && onToggleRow);
+  const tickable = selectable ? rows.filter(isRowSelectable) : [];
+  const allTicked = tickable.length > 0 && tickable.every((r) => selectedKeys?.has(getRowKey(r)));
   const wrapperClassName = bordered ? "rounded-lg border border-border bg-surface" : "";
 
   if (rows.length === 0 && emptyState) {
@@ -86,14 +91,22 @@ export function DataTable<T>({
         }`}
       >
         {selectable && (
-          <td className="px-[var(--space-sm)] py-[var(--space-sm)]" onClick={(event) => event.stopPropagation()}>
+          // The whole cell ticks the box, so the tap area is 44px wide.
+          <td
+            className="px-[var(--space-md)] py-[var(--space-sm)]"
+            onClick={(event) => {
+              event.stopPropagation();
+              if (event.target === event.currentTarget && isRowSelectable(row)) onToggleRow?.(row, event.shiftKey);
+            }}
+          >
             <input
               type="checkbox"
               checked={selected}
+              disabled={!isRowSelectable(row)}
               aria-label="Select line"
               onChange={() => {}}
               onClick={(event) => onToggleRow?.(row, event.shiftKey)}
-              className="rounded border-border-strong text-accent focus:ring-accent"
+              className="rounded border-border-strong text-accent focus:ring-accent disabled:opacity-40"
             />
           </td>
         )}
@@ -117,7 +130,7 @@ export function DataTable<T>({
     >
       <table className={`w-full table-fixed border-collapse text-left ${minWidthClassName}`}>
         <colgroup>
-          {selectable && <col className="w-10" />}
+          {selectable && <col className="w-12" />}
           {columns.map((col) => (
             <col key={col.key} style={col.width ? { width: col.width } : undefined} />
           ))}
@@ -125,12 +138,15 @@ export function DataTable<T>({
         <thead className="border-b border-border bg-page">
           <tr>
             {selectable && (
-              <th className="sticky top-0 z-10 bg-page px-[var(--space-sm)] py-[var(--space-sm)]">
-                {onToggleAll && rows.length > 0 && (
+              <th
+                className="sticky top-0 z-10 bg-page px-[var(--space-md)] py-[var(--space-sm)]"
+                onClick={(event) => event.target === event.currentTarget && tickable.length > 0 && onToggleAll?.(!allTicked)}
+              >
+                {onToggleAll && tickable.length > 0 && (
                   <input
                     type="checkbox"
                     aria-label="Select all"
-                    checked={rows.every((r) => selectedKeys?.has(getRowKey(r)))}
+                    checked={allTicked}
                     onChange={(event) => onToggleAll(event.target.checked)}
                     className="rounded border-border-strong text-accent focus:ring-accent"
                   />

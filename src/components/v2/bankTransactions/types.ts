@@ -109,7 +109,10 @@ export interface InvoiceCandidate {
   vendor: string;
   number: string;
   date: string;
+  /** What a bank line can pay. For a customer invoice: what is left of it (matching.ts invoicesLeft). */
   total: number | null;
+  /** Customer invoices: the whole invoice, to show "2,000.00 left of 4,520.00" (30 Dec). */
+  fullTotal?: number | null;
   /** The bill's id in QuickBooks/Xero once posted; null before. */
   billId?: string | null;
   /** The bill's own GL account and tax code, to show where a match goes. */
