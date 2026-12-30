@@ -3,8 +3,9 @@
 // account, posts to. Body: { accountLabel, ledgerAccountId, ledgerAccountName }.
 // An empty ledgerAccountId removes the mapping.
 import { bankContext, errorResponse, fail, json, readJson } from "@/lib/bankFeeds/http";
-import { listNamedAccounts, setNamedMapping } from "@/lib/bankFeeds/ledgerMappings";
+import { clearMappingErrors, listNamedAccounts, setNamedMapping } from "@/lib/bankFeeds/ledgerMappings";
 import { logEvent } from "@/lib/bankFeeds/store";
+import { refreshSuggestions } from "@/lib/bankFeeds/suggest";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -20,6 +21,7 @@ export async function PUT(request: Request) {
   try {
     await setNamedMapping(ctx.db, { qbConnectionId: ctx.connection.id, accountLabel: label, ledger: ledgerId ? { id: ledgerId, name: ledgerName || ledgerId } : null, userId: ctx.caller.userId });
     await logEvent(ctx.db, { qbConnectionId: ctx.connection.id, actor: ctx.caller.userId, action: "bank.mapping_saved", detail: { accountLabel: label, ledgerId, ledgerName } });
+    if (ledgerId && (await clearMappingErrors(ctx.db, { qbConnectionId: ctx.connection.id, saved: { label }, userId: ctx.caller.userId })) > 0) await refreshSuggestions(ctx.db, ctx.connection.id);
     return json({ named: await listNamedAccounts(ctx.db, ctx.connection.id) });
   } catch (error) {
     return errorResponse("named mapping", error);

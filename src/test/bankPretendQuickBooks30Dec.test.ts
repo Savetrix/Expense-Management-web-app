@@ -4,13 +4,15 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { closedBills, dialogCandidates, invoicesLeft, withLedgerInvoices } from "../components/v2/bankTransactions/matching";
+import { tabOf } from "../components/v2/bankTransactions/listView";
 import type { BankTransaction } from "../components/v2/bankTransactions/types";
 import { __closeBankDbForTests, type Db } from "../lib/bankFeeds/db";
-import { setNamedMapping } from "../lib/bankFeeds/ledgerMappings";
+import { clearMappingErrors, setNamedMapping } from "../lib/bankFeeds/ledgerMappings";
 import { quickbooks } from "../lib/bankFeeds/ledger/quickbooks";
 import { parseLedgerBillRef, type LedgerContext } from "../lib/bankFeeds/ledger/types";
 import { postLines, type PostingServices } from "../lib/bankFeeds/posting";
-import { decide, importCsv, listTransactions } from "../lib/bankFeeds/transactions";
+import { refreshSuggestions } from "../lib/bankFeeds/suggest";
+import { decide, importCsv, listTransactions, TO_REVIEW_FILTER } from "../lib/bankFeeds/transactions";
 
 import { BANK_TEST_DATABASE_URL as URL, clearBankTestData, openTestDb, resetBankTestDatabase } from "./helpers/bankTestDb";
 import { seedSaurabhsCase, startPretendQuickBooks, type PretendQuickBooks } from "./helpers/pretendQuickBooks";
@@ -166,6 +168,109 @@ describe("30 Dec, against a pretend QuickBooks", { skip: URL ? false : "BANK_TES
       assert.equal(qb.tables.BillPayment.length, 2);
       const lines = await listTransactions(db, QB);
       assert.deepEqual(ids.map((id) => lines.find((t) => t.id === id)?.postingStatus), ["posted", "failed", "posted"]);
+    });
+  });
+
+  describe("item 6: the old error goes once the account is mapped", () => {
+    const view = async (id: string) => (await listTransactions(db, QB)).find((t) => t.id === id) as unknown as BankTransaction;
+    const map = async (label: string, id: string) => {
+      await setNamedMapping(db, { qbConnectionId: QB, accountLabel: label, ledger: { id, name: label }, userId: "u1" });
+      const cleared = await clearMappingErrors(db, { qbConnectionId: QB, saved: { label }, userId: "u1" });
+      await refreshSuggestions(db, QB);
+      return cleared;
+    };
+
+    it("his Make line: refused, undone, mapped: no error, a suggestion again, nothing sent by itself", async () => {
+      const id = await line("New CAD", -20, "2026-11-04", "MAKE.COM");
+      const other = await line("Another account", -20, "2026-11-04", "MAKE.COM");
+      for (const x of [id, other]) {
+        await set(x, { status: "ready", glAccountId: "7" });
+        assert.match((await send(x))[0].error ?? "", /Choose which bank account in QuickBooks/);
+      }
+      assert.equal(await map("New CAD", "35"), 1);
+      const ready = await view(id);
+      assert.equal(ready.postingStatus, undefined);
+      assert.equal(ready.status, "ready", "his choice stays; he presses the button");
+      assert.equal((await view(other)).postingStatus, "failed", "another account's line keeps its error");
+      assert.equal(qb.writes.length, 0);
+      const [r] = await send(id);
+      assert.ok(r.ok, r.error);
+      assert.equal(qb.tables.Purchase.length, 1);
+    });
+
+    it("a refused match stays in To review after the mapping, with its match, until it is sent", async () => {
+      qb.add("Bill", { Id: "610", DocNumber: "B-1", VendorRef: { value: "57", name: "Hydro One" }, TxnDate: "2026-12-10", CurrencyRef: { value: "CAD" }, TotalAmt: 50, Balance: 50 });
+      const id = await line("New CAD", -50, "2026-12-10");
+      await set(id, { status: "matched", matchedInvoiceId: "ledger:610:57" });
+      await send(id);
+      assert.equal(tabOf(await view(id)), "review");
+      await map("New CAD", "35");
+      const after = await view(id);
+      assert.equal(after.postingStatus, undefined);
+      assert.equal(after.matchedInvoiceId, "ledger:610:57");
+      assert.equal(tabOf(after), "review");
+      assert.equal(await db.txns.countDocuments({ _id: id, ...TO_REVIEW_FILTER }), 1, "the server's To review agrees");
+      assert.ok((await send(id))[0].ok);
+      assert.equal(tabOf(await view(id)), "matched");
+    });
+
+    it("an account mapped earlier: the error goes when the page opens; an unclear send keeps its state and key", async () => {
+      const id = await line("New CAD", -20, "2026-11-04");
+      await set(id, { status: "ready", glAccountId: "7" });
+      await send(id);
+      await setNamedMapping(db, { qbConnectionId: QB, accountLabel: "New CAD", ledger: { id: "35", name: "Wise CAD" }, userId: "u1" });
+      const lost = await line("Wise CAD", -30, "2026-11-05");
+      await set(lost, { status: "ready", glAccountId: "7" });
+      qb.loseNextAnswer = true;
+      await send(lost);
+      assert.equal(await clearMappingErrors(db, { qbConnectionId: QB, userId: "u1" }), 1);
+      assert.equal((await view(id)).postingStatus, undefined);
+      await set(lost, { status: "review" });
+      await refreshSuggestions(db, QB);
+      assert.equal((await view(lost)).postingStatus, "failed");
+      await set(lost, { status: "ready", glAccountId: "7" });
+      assert.ok((await send(lost))[0].ok);
+      assert.equal(qb.tables.Purchase.length, 1, "the entry already made is linked, not made again");
+    });
+
+    it("a refused line put back in To review is scored again, one from before this release too", async () => {
+      const id = await line("Wise CAD", -20, "2026-11-04", "HEYGEN");
+      await set(id, { status: "ready", glAccountId: "7" });
+      qb.refuseWith = "Something is wrong.";
+      await send(id);
+      await set(id, { status: "review", glAccountId: null });
+      assert.equal((await view(id)).postingStatus, undefined);
+      // As the old release left it.
+      await db.txns.updateOne({ _id: id }, { $set: { postingStatus: "failed", suggestion: null } });
+      await refreshSuggestions(db, QB);
+      const healed = await view(id);
+      assert.equal(healed.postingStatus, undefined);
+      assert.ok(healed.suggestion);
+    });
+
+    it("Match and Post pressed on the same line, from two places: one charge in the books", async () => {
+      qb.add("Bill", { Id: "611", DocNumber: "B-2", VendorRef: { value: "57", name: "Hydro One" }, TxnDate: "2026-12-10", CurrencyRef: { value: "CAD" }, TotalAmt: 70, Balance: 70 });
+      const id = await line("Wise CAD", -70, "2026-12-10");
+      const { version } = await view(id);
+      const press = async (patch: Parameters<typeof decide>[1]["patch"], expectedVersion?: number) => {
+        const r = await decide(db, { qbConnectionId: QB, id, userId: "u1", patch, expectedVersion });
+        if (r.ok) await send(id);
+        return r.ok;
+      };
+      const match = { status: "matched" as const, matchedInvoiceId: "ledger:611:57" };
+      const post = { status: "ready" as const, glAccountId: "7" };
+      const pressed = await Promise.all([press(match, version), press(post, version)]);
+      assert.equal(pressed.filter(Boolean).length, 1, "the second one is refused: the line changed");
+      // "Match all" and "Post selected" send no version: the line's own state still stops the second.
+      const second = await line("Wise CAD", -71, "2026-12-10");
+      qb.add("Bill", { Id: "612", DocNumber: "B-3", VendorRef: { value: "57", name: "Hydro One" }, TxnDate: "2026-12-10", CurrencyRef: { value: "CAD" }, TotalAmt: 71, Balance: 71 });
+      await Promise.all(
+        [{ status: "matched" as const, matchedInvoiceId: "ledger:612:57" }, post].map(async (patch) => {
+          const r = await decide(db, { qbConnectionId: QB, id: second, userId: "u1", patch });
+          if (r.ok) await send(second);
+        }),
+      );
+      assert.equal((qb.tables.BillPayment?.length ?? 0) + (qb.tables.Purchase?.length ?? 0), 2, "one entry for each of the two lines");
     });
   });
 });

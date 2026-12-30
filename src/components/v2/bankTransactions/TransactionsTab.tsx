@@ -230,9 +230,13 @@ export function TransactionsTab({
     const by = (tab: ListTab) => filtered.filter((t) => tabOf(t) === tab).length;
     return { all: filtered.length, review: by("review"), posted: by("posted"), matched: by("matched"), transfers: by("transfers") };
   }, [filtered]);
+  const searched = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q ? filtered.filter((t) => `${t.description} ${t.accountName} ${t.payee ?? ""} ${t.merchantName ?? ""}`.toLowerCase().includes(q)) : filtered;
+  }, [filtered, search]);
   const suggestions = useMemo(
-    () => findStrongSuggestions(filtered, invoices, closedBills).filter((s) => !dismissed.has(s.txn.id)),
-    [filtered, invoices, closedBills, dismissed],
+    () => findStrongSuggestions(searched, invoices, closedBills).filter((s) => !dismissed.has(s.txn.id)),
+    [searched, invoices, closedBills, dismissed],
   );
   const shownPairs = useMemo(() => {
     const ids = new Set(filtered.map((t) => t.id));
@@ -240,20 +244,16 @@ export function TransactionsTab({
   }, [pairs, filtered]);
 
   const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return filtered
-      .filter((t) => inTab(t, view))
-      .filter((t) => !q || `${t.description} ${t.accountName} ${t.payee ?? ""} ${t.merchantName ?? ""}`.toLowerCase().includes(q))
-      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-  }, [filtered, view, search]);
+    // A line in Suggested matches is offered there only, never for Post below as well (Saurabh, 28 Dec). "Not this" brings it back.
+    const matching = new Set(view === "review" ? suggestions.map((s) => s.txn.id) : []);
+    return searched.filter((t) => inTab(t, view) && !matching.has(t.id)).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  }, [searched, view, suggestions]);
   // "ScanTrix is sure": lines to review it filled in, or would ("Suggest only"),
-  // shown in their own section on top and not again below. A line in the
-  // suggested bill matches stays there instead.
+  // shown in their own section on top and not again below.
   const sureLines = useMemo(() => {
     if (view !== "review") return [];
-    const matching = new Set(suggestions.map((s) => s.txn.id));
-    return rows.filter((t) => isSureLine(t, mode) && !matching.has(t.id));
-  }, [rows, view, suggestions, mode]);
+    return rows.filter((t) => isSureLine(t, mode));
+  }, [rows, view, mode]);
   // The best suggestion shown in the boxes of untouched lines, with an AI sign (24 Nov). A line in a suggested transfer isn't filled.
   const vendorIdByName = useMemo(() => new Map(lookups.vendors.map((v) => [vendorNameKey(v.displayName), v._id])), [lookups.vendors]);
   const prefills = useMemo(() => {
@@ -276,6 +276,8 @@ export function TransactionsTab({
   const sureIds = useMemo(() => new Set(sureLines.map((t) => t.id)), [sureLines]);
   // One list: the lines ScanTrix picked first, lightly highlighted, then the rest (Saurabh, 13 Nov).
   const listRows = useMemo(() => (sureIds.size === 0 ? rows : [...sureLines, ...rows.filter((t) => !sureIds.has(t.id))]), [rows, sureIds, sureLines]);
+  // Exports and the email hold every line on screen, the ones in Suggested matches included.
+  const exportRows = useMemo(() => (view === "review" ? [...suggestions.map((s) => s.txn), ...listRows] : listRows), [view, suggestions, listRows]);
 
   if (txns.length === 0 && loading) {
     return (
@@ -833,7 +835,7 @@ export function TransactionsTab({
 
   // Export what's on screen: this tab, with its filters and search (#4, 21 Dec).
   const download = (kind: "csv" | "xlsx") => {
-    const lines = listRows.map((t) => {
+    const lines = exportRows.map((t) => {
       const c = codingFor(t);
       const tax = c.taxCodeId ? lookups.taxById.get(c.taxCodeId) : undefined;
       return {
@@ -894,7 +896,7 @@ export function TransactionsTab({
             </div>
           )}
           {bounds && period !== "custom" && <span className="text-caption text-content-secondary">{bounds.from} to {bounds.to}</span>}
-          {listRows.length > 0 && (
+          {exportRows.length > 0 && (
             <div className="flex items-center gap-[var(--space-xs)] lg:ml-auto">
               <Button size="sm" variant="outline" onClick={() => download("csv")} title="Download the lines on screen as a CSV file">
                 <Download size={13} strokeWidth={2.25} />
@@ -1017,6 +1019,7 @@ export function TransactionsTab({
           sends={sendsNow}
           onMatch={(picked) => void matchPicked(picked)}
           onDismiss={(id) => setDismissed((prev) => new Set(prev).add(id))}
+          onOpen={(id) => onOpen(id)}
           postsBills={features.autoMatch}
           billWaiting={billWaiting}
           busyIds={matchingIds}
@@ -1068,7 +1071,7 @@ export function TransactionsTab({
       )}
 
       {rows.length === 0 ? (
-        <div className="p-[var(--space-lg)] text-center text-body-sm text-content-secondary">No transactions match these filters.</div>
+        <div className="p-[var(--space-lg)] text-center text-body-sm text-content-secondary">{view === "review" && suggestions.length > 0 ? "No other lines to review: the rest are in Suggested matches above." : "No transactions match these filters."}</div>
       ) : (
         <DataTable
           columns={columns}
@@ -1084,7 +1087,7 @@ export function TransactionsTab({
         />
       )}
 
-      {emailing && <EmailInvoiceListModal invoiceIds={listRows.map((t) => t.id)} endpoint="/api/bank-transactions/email-list" idsField="ids" noun="bank line" onClose={() => setEmailing(false)} />}
+      {emailing && <EmailInvoiceListModal invoiceIds={exportRows.map((t) => t.id)} endpoint="/api/bank-transactions/email-list" idsField="ids" noun="bank line" onClose={() => setEmailing(false)} />}
 
       {requesting && (
         <RequestPaperworkModal

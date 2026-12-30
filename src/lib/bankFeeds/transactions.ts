@@ -68,10 +68,11 @@ const foundView = (e: FoundEntry): FoundEntryView => ({ key: e.key, label: e.lab
 /**
  * The To review tab on the server (listView.ts tabOf in the browser): lines to
  * decide, decided lines not in the books yet, and a match the accounting
- * software refused (#48, 21 Dec: it stays here with the reason, never in Matched).
+ * software refused (#48, 21 Dec: it stays here with the reason, never in
+ * Matched), also once its error was cleared by a new mapping (30 Dec).
  */
 export const TO_REVIEW_FILTER = {
-  $or: [{ status: "review" as const }, { status: "ready" as const, postingStatus: { $nin: ["posted" as const, "processing" as const] } }, { status: "matched" as const, postingStatus: "failed" as const }],
+  $or: [{ status: "review" as const }, { status: "ready" as const, postingStatus: { $nin: ["posted" as const, "processing" as const] } }, { status: "matched" as const, postingStatus: "failed" as const }, { status: "matched" as const, postingStatus: null, "posting.error": { $type: "string" as const } }],
 };
 
 export function toView(r: TxnDoc): BankTransactionView {
@@ -306,6 +307,9 @@ export async function decide(
     after[key] = value;
   }
   if (Object.keys(set).length === 0) return { ok: true, txn: toView(current) };
+  // Back in To review, a refused send is over: left as "failed" the line never got a suggestion again (30 Dec).
+  // The posting record stays, so the next send gets a new key; a send with no clear answer keeps its state.
+  if (next.status === "review" && current.postingStatus === "failed" && !current.posting?.uncertain) set.postingStatus = null;
   const updated = await db.txns.findOneAndUpdate(
     { _id: args.id, qbConnectionId: args.qbConnectionId, version: current.version },
     { $set: { ...set, ...decidedFields(current, set, args.userId) }, $inc: { version: 1 } },

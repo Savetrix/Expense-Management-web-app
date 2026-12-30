@@ -22,15 +22,16 @@ export const TAB_LABEL: Record<ListTab, string> = {
   all: "All",
 };
 
-export function tabOf(t: Pick<BankTransaction, "status" | "postingStatus">): Exclude<ListTab, "all"> {
-  // A match QuickBooks/Xero refused stays to review, with the reason (#48, 21 Dec).
-  if (t.status === "matched") return t.postingStatus === "failed" ? "review" : "matched";
+export function tabOf(t: Pick<BankTransaction, "status" | "postingStatus" | "posting">): Exclude<ListTab, "all"> {
+  // A match QuickBooks/Xero refused stays to review, with the reason (#48, 21 Dec), and
+  // still does once a new mapping cleared that reason, until it is sent (30 Dec).
+  if (t.status === "matched") return t.postingStatus === "failed" || (!t.postingStatus && t.posting?.error) ? "review" : "matched";
   if (t.status === "transfer" || t.status === "excluded") return "transfers";
   if (t.status === "ready" && (t.postingStatus === "posted" || t.postingStatus === "processing")) return "posted";
   return "review";
 }
 
-export const inTab = (t: Pick<BankTransaction, "status" | "postingStatus">, tab: ListTab) => tab === "all" || tabOf(t) === tab;
+export const inTab = (t: Pick<BankTransaction, "status" | "postingStatus" | "posting">, tab: ListTab) => tab === "all" || tabOf(t) === tab;
 
 // ------------------------------------------------------------------ dates
 

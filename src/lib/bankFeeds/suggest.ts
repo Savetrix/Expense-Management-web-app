@@ -422,6 +422,8 @@ export async function refreshSuggestions(
     );
   }
   const keyFilter = onlyKeys ? { payeeKey: { $in: onlyKeys } } : {};
+  // A refused send undone before 30 Dec left "failed" on a line back in To review, which kept it from ever being scored.
+  await db.txns.updateMany({ qbConnectionId, removedAt: null, status: "review", postingStatus: "failed", "posting.uncertain": { $ne: true } }, { $set: { postingStatus: null, updatedAt: new Date() }, $inc: { version: 1 } });
 
   // 2. Votes: lines POSTED to QuickBooks/Xero (or matched and paid there) in
   //    the last year. "Jo posted hai, usi se suggestion lega" (Saurabh, 18 Nov):

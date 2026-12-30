@@ -24,6 +24,7 @@ const html = (over: Partial<Parameters<typeof SuggestedMatches>[0]> = {}) =>
       sends: true,
       onMatch: () => {},
       onDismiss: () => {},
+      onOpen: () => {},
       postsBills: true,
       billWaiting: (id: string) => (id === "inv-waiting" ? "Its vendor isn't confirmed yet." : null),
       busyIds: new Set<string>(),

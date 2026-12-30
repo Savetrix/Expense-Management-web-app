@@ -29,13 +29,15 @@ interface ConnectedAccountsTabProps {
   busyAccountId: string | null;
   /** Called after a sync brought new lines, so the transactions list reloads. */
   onSynced?: () => void;
+  /** Called after a mapping is saved: old mapping errors are gone from its lines and they may have new suggestions. */
+  onMapped?: () => void;
   /** The company's chart in QuickBooks/Xero (empty until it loads, or if sending is off). */
   ledgerAccounts: LedgerAccountDto[];
   /** Imported (CSV) accounts and hand-typed transfer accounts, mapped by name. */
   named: NamedAccountDto[];
 }
 
-export function ConnectedAccountsTab({ accounts, glAccounts, providerName, onConnect, canConnect = true, onRelogin, busyAccountId, onSynced, ledgerAccounts, named }: ConnectedAccountsTabProps) {
+export function ConnectedAccountsTab({ accounts, glAccounts, providerName, onConnect, canConnect = true, onRelogin, busyAccountId, onSynced, onMapped, ledgerAccounts, named }: ConnectedAccountsTabProps) {
   const dispatch = useAppDispatch();
   // The real bank and card accounts from QuickBooks/Xero when the chart has
   // loaded; otherwise the bank-type GL accounts the backend lists, if any.
@@ -52,8 +54,10 @@ export function ConnectedAccountsTab({ accounts, glAccounts, providerName, onCon
   const saveNamed = async (row: NamedAccountDto, ledgerId: string) => {
     const ledger = glOptions.find((g) => g.id === ledgerId);
     const result = await dispatch(saveNamedMapping({ accountLabel: row.accountLabel, ledgerAccountId: ledgerId, ledgerAccountName: ledger?.name ?? ledgerId }));
-    if (saveNamedMapping.fulfilled.match(result)) showToast("Mapping saved.", "success");
-    else showToast(result.payload?.message ?? "Couldn't save the mapping.", "error");
+    if (saveNamedMapping.fulfilled.match(result)) {
+      showToast("Mapping saved.", "success");
+      onMapped?.();
+    } else showToast(result.payload?.message ?? "Couldn't save the mapping.", "error");
   };
   const namedSection =
     named.length > 0 ? (
@@ -144,8 +148,10 @@ export function ConnectedAccountsTab({ accounts, glAccounts, providerName, onCon
   const saveMapping = async (acct: BankAccount, ledgerId: string) => {
     const ledger = glOptions.find((g) => g.id === ledgerId);
     const result = await dispatch(saveBankMapping({ accountId: acct.id, ledgerAccountId: ledgerId, ledgerAccountName: ledger?.name ?? ledgerId }));
-    if (saveBankMapping.fulfilled.match(result)) showToast("Mapping saved.", "success");
-    else showToast(result.payload?.message ?? "Couldn't save the mapping.", "error");
+    if (saveBankMapping.fulfilled.match(result)) {
+      showToast("Mapping saved.", "success");
+      onMapped?.();
+    } else showToast(result.payload?.message ?? "Couldn't save the mapping.", "error");
   };
 
   return (

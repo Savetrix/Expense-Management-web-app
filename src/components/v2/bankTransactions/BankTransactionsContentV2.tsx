@@ -710,6 +710,13 @@ export function BankTransactionsContentV2() {
             onRelogin={setRelogin}
             busyAccountId={bank.busyAccountId}
             onSynced={() => dispatch(fetchBankTransactions())}
+            onMapped={() => {
+              dispatch(fetchBankTransactions());
+              // Steps 3 and 4 for the lines whose old error is gone.
+              void requestSimilarSync(qbConnectionId ?? "", { afterImport: true }).then((changed) => {
+                if (changed > 0) dispatch(fetchBankTransactions());
+              });
+            }}
             ledgerAccounts={ledger.accounts}
             named={bank.qbConnectionId === qbConnectionId ? bank.named : []}
           />

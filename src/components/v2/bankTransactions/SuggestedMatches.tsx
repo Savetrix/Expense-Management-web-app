@@ -49,6 +49,8 @@ interface SuggestedMatchesProps {
   /** One row's own button, or the ticked rows / all of them from the button on top. */
   onMatch: (picked: StrongSuggestion[]) => void;
   onDismiss: (txnId: string) => void;
+  /** Opens the line's details: a line shown here isn't in the list below. */
+  onOpen: (txnId: string) => void;
   /** "Bill not in QuickBooks yet": Match may post the ScanTrix bill first (off when the feature is switched off). */
   postsBills: boolean;
   /** Why a ScanTrix bill can't be posted yet, or null when it can. */
@@ -64,7 +66,7 @@ interface SuggestedMatchesProps {
  * invoice matches on amount, date and name. Each one shows the same details as
  * a line below, so the person sees where the money goes.
  */
-export function SuggestedMatches({ suggestions, lookups, providerName, sends, onMatch, onDismiss, postsBills, billWaiting, busyIds, errors }: SuggestedMatchesProps) {
+export function SuggestedMatches({ suggestions, lookups, providerName, sends, onMatch, onDismiss, onOpen, postsBills, billWaiting, busyIds, errors }: SuggestedMatchesProps) {
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   if (suggestions.length === 0) return null;
   /** The bill isn't in QuickBooks/Xero yet and ScanTrix posts it first. */
@@ -89,12 +91,10 @@ export function SuggestedMatches({ suggestions, lookups, providerName, sends, on
       width: LINE_COLUMN_WIDTH.description,
       render: (s) => (
         <>
-          <span className="block truncate font-semibold text-content-primary">
-            {s.txn.description || "—"}
-          </span>
-          <span className="block truncate text-content-secondary">
-            {s.txn.accountName || "—"}
-          </span>
+          <button type="button" onClick={() => onOpen(s.txn.id)} className="block w-full min-w-0 text-left" title="Open details">
+            <span className="block truncate font-semibold text-content-primary hover:underline">{s.txn.description || "—"}</span>
+            <span className="block truncate text-content-secondary">{s.txn.accountName || "—"}</span>
+          </button>
           {errors.has(s.txn.id) && (
             <span role="alert" className="flex items-start gap-0.5 font-semibold text-status-danger-text">
               <AlertTriangle size={12} strokeWidth={2.25} className="mt-0.5 shrink-0" />
